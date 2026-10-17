@@ -19,6 +19,7 @@
 #include <ow_engine.hpp>
 
 #include "physics_body.hpp"
+#include "physics_query.hpp"
 #include "spin_component.hpp"
 #include "water_component.hpp"
 
@@ -160,6 +161,7 @@ int main(int argc, char** argv) {
     float camera_pitch = 0.0f;  // 俯仰（弧度）
     float camera_fov = 60.0f;
     float last_seconds = 0.0f;
+    float splash_timer = 1.0f;  // 水面涟漪计时
 
     while (!window.closeRequested()) {
         // 输入采集：先开新帧，再把事件全部喂给输入系统
@@ -232,8 +234,25 @@ int main(int argc, char** argv) {
         if (input.keyDown(ow::input::Key::LeftShift)) {
             speed *= 3.0f;  // 冲刺
         }
+        // 移动：分轴碰撞滑动（相机半径 0.35m，被刚体阻挡时沿墙滑行）
+        constexpr float CAMERA_RADIUS = 0.35f;
         if (glm::length(move) > 0.0f) {
-            camera_position += glm::normalize(move) * speed * delta_seconds;
+            const glm::vec3 delta = glm::normalize(move) * speed * delta_seconds;
+            if (!physics_plugin::overlapSphere(
+                    {camera_position.x + delta.x, camera_position.y, camera_position.z},
+                    CAMERA_RADIUS)) {
+                camera_position.x += delta.x;
+            }
+            if (!physics_plugin::overlapSphere(
+                    {camera_position.x, camera_position.y, camera_position.z + delta.z},
+                    CAMERA_RADIUS)) {
+                camera_position.z += delta.z;
+            }
+            if (!physics_plugin::overlapSphere(
+                    {camera_position.x, camera_position.y + delta.y, camera_position.z},
+                    CAMERA_RADIUS)) {
+                camera_position.y += delta.y;
+            }
         }
         camera_position.y = std::max(camera_position.y, 0.2f);  // 不许穿到地面下
 
@@ -244,6 +263,18 @@ int main(int argc, char** argv) {
         camera.setPosition(camera_position);
         camera.setTarget(camera_position + forward);
         camera.setPerspective(camera_fov, 0.1f, 200.0f);
+
+        // 水体：每 2 秒在水面投下一处涟漪
+        splash_timer -= delta_seconds;
+        if (splash_timer <= 0.0f) {
+            splash_timer = 2.0f;
+            if (ow::scene::Entity* pond_entity = scene.getEntity(pond)) {
+                if (auto* water = pond_entity->get<water_plugin::Water>()) {
+                    water_plugin::splash(*water, std::sin(seconds * 1.7f) * 3.0f,
+                                         std::cos(seconds * 2.3f) * 3.0f, 0.15f);
+                }
+            }
+        }
 
         // 8. 渲染
         if (!device->beginFrame()) {

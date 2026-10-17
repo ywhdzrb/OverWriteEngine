@@ -1,13 +1,17 @@
-// 水体模拟插件：驱动水面实体的波浪动画。
+// 水体模拟插件：高度场浅水方程数值求解。
 // 组件：water_plugin::Water（见 water_component.hpp）。
-// 实现：每组正弦波按时间推进，逐顶点更新高度与颜色（波峰亮、波谷暗），
-//       经动态网格上传。水面朝 +Y，绕序与引擎其它朝上面一致。
-// 说明：当前为视觉波浪（不参与碰撞/浮力）；浮力与流体求解待物理系统升级时扩展。
+// 实现：波动方程 h_tt = c²∇²h - damping·h_t 的显式中心差分积分
+//       （二阶时间 + 五点拉普拉斯），边界固定为 0 产生反射；
+//       高度场逐帧同步到动态网格顶点（波谷深蓝、波峰亮青）。
+// 说明：这是浅水近似（单层高度场），能表现波传播/干涉/边界反射；
+//       更重的 SPH 粒子流体需要粒子系统与点渲染支持，暂不引入。
 
 #include "water_component.hpp"
 
+#include <algorithm>
 #include <cmath>
 #include <cstdint>
+#include <cstddef>
 #include <vector>
 
 #include <ow/log.hpp>
@@ -17,9 +21,58 @@
 namespace water_plugin {
 namespace {
 
-// 两组异向正弦叠加（返回值归一化到 [-1, 1]）
-float waveHeight(float x, float z, float time) {
-    return std::sin(x * 1.3f + time * 2.1f) * 0.5f + std::sin(z * 1.7f + time * 1.7f) * 0.5f;
+// 高度 → 顶点颜色（波谷深蓝、波峰亮青，线性空间）
+glm::vec3 heightColor(float world_height) {
+    const float level = std::clamp(world_height * 3.0f * 0.5f + 0.5f, 0.0f, 1.0f);
+    return {0.10f + 0.15f * level, 0.35f + 0.30f * level, 0.60f + 0.30f * level};
+}
+
+// 波动方程显式积分一步（双缓冲交换）
+void integrate(Water& water, float dt) {
+    const int side = water.grid_size_ + 1;
+    const float spacing = water.extent_ / static_cast<float>(water.grid_size_);
+    const float c2 = water.wave_speed_ * water.wave_speed_;
+    const float inv_spacing2 = 1.0f / (spacing * spacing);
+    const float damp = 1.0f - water.damping_;
+
+    auto& height = water.height_;
+    auto& height_prev = water.height_prev_;
+
+    for (int z = 1; z < side - 1; ++z) {
+        for (int x = 1; x < side - 1; ++x) {
+            const std::size_t index = static_cast<std::size_t>(z) * static_cast<std::size_t>(side) +
+                                      static_cast<std::size_t>(x);
+            const float laplacian = (height[index - 1] + height[index + 1] +
+                                     height[index - static_cast<std::size_t>(side)] +
+                                     height[index + static_cast<std::size_t>(side)] -
+                                     4.0f * height[index]) *
+                                    inv_spacing2;
+            const float next = 2.0f * height[index] - height_prev[index] +
+                               c2 * laplacian * dt * dt -
+                               damp * (height[index] - height_prev[index]);
+            height_prev[index] = next;
+        }
+    }
+    std::swap(height, height_prev);
+}
+
+// 高度场 → 渲染顶点（无网格时跳过，便于纯 CPU 测试）
+void syncVertices(Water& water) {
+    if (water.mesh_ == nullptr) {
+        return;
+    }
+    const int side = water.grid_size_ + 1;
+    for (int z = 0; z < side; ++z) {
+        for (int x = 0; x < side; ++x) {
+            const std::size_t index = static_cast<std::size_t>(z) * static_cast<std::size_t>(side) +
+                                      static_cast<std::size_t>(x);
+            auto& vertex = water.vertices_[index];
+            const float world_height = water.height_[index] * water.height_scale_;
+            vertex.position_.y = world_height;
+            vertex.color_ = heightColor(world_height);
+        }
+    }
+    water.mesh_->updateVertices(water.vertices_);
 }
 
 } // namespace
@@ -29,16 +82,20 @@ void initializeWater(Water& water, ow::rhi::Device& device) {
     const float half = water.extent_ * 0.5f;
     const float step = water.extent_ / static_cast<float>(water.grid_size_);
 
-    // 顶点网格（共享角点）：初始为平静水面
-    water.vertices_.resize(static_cast<std::size_t>(side) * side);
+    water.vertices_.resize(static_cast<std::size_t>(side) * static_cast<std::size_t>(side));
     for (int z = 0; z < side; ++z) {
         for (int x = 0; x < side; ++x) {
-            auto& vertex = water.vertices_[static_cast<std::size_t>(z * side + x)];
+            auto& vertex = water.vertices_[static_cast<std::size_t>(z) * static_cast<std::size_t>(side) +
+                                           static_cast<std::size_t>(x)];
             vertex.position_ = {-half + static_cast<float>(x) * step, 0.0f,
                                 -half + static_cast<float>(z) * step};
-            vertex.color_ = {0.15f, 0.4f, 0.65f};
+            vertex.color_ = heightColor(0.0f);
         }
     }
+
+    water.height_.assign(water.vertices_.size(), 0.0f);
+    water.height_prev_.assign(water.vertices_.size(), 0.0f);
+    water.accumulator_ = 0.0f;
 
     // 索引：朝 +Y 的绕序（与棋盘地面一致）
     std::vector<std::uint32_t> indices;
@@ -59,6 +116,54 @@ void initializeWater(Water& water, ow::rhi::Device& device) {
                 water.grid_size_, water.extent_);
 }
 
+void splash(Water& water, float local_x, float local_z, float strength) {
+    if (water.height_.empty()) {
+        return;
+    }
+    const int side = water.grid_size_ + 1;
+    const float half = water.extent_ * 0.5f;
+    const float spacing = water.extent_ / static_cast<float>(water.grid_size_);
+
+    const int center_x =
+        std::clamp(static_cast<int>((local_x + half) / spacing), 1, side - 2);
+    const int center_z =
+        std::clamp(static_cast<int>((local_z + half) / spacing), 1, side - 2);
+
+    // 高斯形凹陷（半径约两格）
+    const float radius = spacing * 1.5f;
+    for (int dz = -2; dz <= 2; ++dz) {
+        for (int dx = -2; dx <= 2; ++dx) {
+            const int x = center_x + dx;
+            const int z = center_z + dz;
+            if (x <= 0 || x >= side - 1 || z <= 0 || z >= side - 1) {
+                continue;
+            }
+            const float distance2 =
+                static_cast<float>(dx * dx + dz * dz) * spacing * spacing;
+            water.height_[static_cast<std::size_t>(z) * static_cast<std::size_t>(side) +
+                          static_cast<std::size_t>(x)] -=
+                strength * std::exp(-distance2 / (radius * radius));
+        }
+    }
+}
+
+void stepWater(Water& water, float delta_seconds) {
+    if (water.height_.empty()) {
+        return;
+    }
+    constexpr float SUBSTEP = 1.0f / 120.0f;
+    water.accumulator_ += delta_seconds;
+    int steps = 0;
+    while (water.accumulator_ >= SUBSTEP && steps < 4) {
+        integrate(water, SUBSTEP);
+        water.accumulator_ -= SUBSTEP;
+        ++steps;
+    }
+    if (steps > 0) {
+        syncVertices(water);
+    }
+}
+
 } // namespace water_plugin
 
 namespace {
@@ -66,7 +171,7 @@ namespace {
 struct WaterModule final : ow::plugin::Module {
     void onStart(const ow::plugin::Context& context) override {
         (void)context;
-        OW_LOG_INFO("[water] 水体模拟启动");
+        OW_LOG_INFO("[water] 高度场浅水模拟启动");
     }
 
     void onUpdate(const ow::plugin::Context& context, float delta_seconds) override {
@@ -76,42 +181,16 @@ struct WaterModule final : ow::plugin::Module {
         context.scene->forEachEntity(
             [&](ow::life::Handle<ow::scene::Entity>, ow::scene::Entity& entity) {
                 auto* water = entity.get<water_plugin::Water>();
-                if (water == nullptr || water->mesh_ == nullptr) {
+                if (water == nullptr) {
                     return;
                 }
-                water->time_ += delta_seconds * water->wave_speed_;
-                updateSurface(*water);
+                water_plugin::stepWater(*water, delta_seconds);
             });
     }
 
     void onStop(const ow::plugin::Context& context) override {
         (void)context;
         OW_LOG_INFO("[water] 水体模拟关闭");
-    }
-
-private:
-    static void updateSurface(water_plugin::Water& water) {
-        const int side = water.grid_size_ + 1;
-        const float half = water.extent_ * 0.5f;
-        const float step = water.extent_ / static_cast<float>(water.grid_size_);
-
-        for (int z = 0; z < side; ++z) {
-            for (int x = 0; x < side; ++x) {
-                const float px = -half + static_cast<float>(x) * step;
-                const float pz = -half + static_cast<float>(z) * step;
-                const float wave = water_plugin::waveHeight(px, pz, water.time_);
-                const float height = wave * water.wave_amplitude_;
-
-                auto& vertex = water.vertices_[static_cast<std::size_t>(z * side + x)];
-                vertex.position_ = {px, height, pz};
-
-                // 高度着色：波谷深蓝 → 波峰亮青（线性空间）
-                const float level = wave * 0.5f + 0.5f;  // 0..1
-                vertex.color_ = {0.10f + 0.15f * level, 0.35f + 0.30f * level,
-                                 0.60f + 0.30f * level};
-            }
-        }
-        water.mesh_->updateVertices(water.vertices_);
     }
 };
 

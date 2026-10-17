@@ -2,6 +2,7 @@
 // 运行方式：ctest --test-dir build --output-on-failure
 
 #include "physics_body.hpp"
+#include "physics_query.hpp"
 
 #include <ow/plugin/plugin.hpp>
 #include <ow/scene/scene.hpp>
@@ -44,6 +45,13 @@ int main() {
     auto* static_entity = scene.getEntity(static_handle);
     static_entity->transform().position_ = {0.0f, 3.0f, 5.0f};
 
+    // 4. 碰撞查询靶体：无重力悬空（远离落体）
+    const auto blocker = scene.createEntity();
+    auto* blocker_entity = scene.getEntity(blocker);
+    blocker_entity->transform().position_ = {0.0f, 3.0f, 8.0f};
+    auto& blocker_body = blocker_entity->add<physics_plugin::RigidBody>();
+    blocker_body.gravity_ = false;
+
     ow::plugin::Context context{};
     context.scene = &scene;
     ow::plugin::PluginHost plugins(context);
@@ -56,6 +64,10 @@ int main() {
     const float falling_y = falling_entity->transform().position_.y;
     check(falling_y < 6.5f, "自由落体位置下降");
     check(falling_y > 4.0f, "自由落体下落距离符合重力");
+
+    // 碰撞查询：球体与刚体重叠/不重叠
+    check(physics_plugin::overlapSphere({0.0f, 3.0f, 8.0f}, 0.3f), "盒内球体检测为重叠");
+    check(!physics_plugin::overlapSphere({0.0f, 3.0f, 20.0f}, 0.3f), "远处球体不重叠");
 
     // 继续 5 秒：落地并静止（盒半高 0.5）
     for (int i = 0; i < 300; ++i) {

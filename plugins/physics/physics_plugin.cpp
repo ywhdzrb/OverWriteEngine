@@ -21,10 +21,16 @@
 #include <Jolt/Core/TempAllocator.h>
 #include <Jolt/Physics/Body/BodyCreationSettings.h>
 #include <Jolt/Physics/Body/BodyInterface.h>
+#include <Jolt/Physics/Collision/CollideShape.h>
+#include <Jolt/Physics/Collision/CollisionCollectorImpl.h>
+#include <Jolt/Physics/Collision/NarrowPhaseQuery.h>
 #include <Jolt/Physics/Collision/Shape/BoxShape.h>
 #include <Jolt/Physics/Collision/Shape/PlaneShape.h>
+#include <Jolt/Physics/Collision/Shape/SphereShape.h>
 #include <Jolt/Physics/PhysicsSystem.h>
 #include <Jolt/RegisterTypes.h>
+
+#include "physics_query.hpp"
 
 #include <ow/log.hpp>
 #include <ow/plugin/plugin.hpp>
@@ -208,6 +214,18 @@ public:
         return bodies_.size();
     }
 
+    // 球体与场景刚体是否重叠（相机/角色碰撞查询）
+    [[nodiscard]] bool overlapSphere(const glm::vec3& center, float radius) const {
+        const JPH::SphereShape sphere(radius);
+        const JPH::CollideShapeSettings settings;
+        JPH::AnyHitCollisionCollector<JPH::CollideShapeCollector> collector;
+        physics_.GetNarrowPhaseQuery().CollideShape(
+            &sphere, JPH::Vec3::sReplicate(1.0f),
+            JPH::RMat44::sTranslation(JPH::RVec3(center.x, center.y, center.z)), settings,
+            JPH::RVec3::sZero(), collector);
+        return collector.HadHit();
+    }
+
 private:
     void createBody(std::uint64_t key, ow::scene::Entity& entity,
                     const physics_plugin::RigidBody& configuration) {
@@ -243,6 +261,9 @@ private:
     float accumulator_ = 0.0f;
 };
 
+// 当前活跃的物理世界（供 physics_query 导出函数使用；插件生命周期内有效）
+PhysicsWorld* g_active_world = nullptr;
+
 struct PhysicsModule final : ow::plugin::Module {
     void onStart(const ow::plugin::Context& context) override {
         (void)context;
@@ -250,6 +271,7 @@ struct PhysicsModule final : ow::plugin::Module {
         JPH::Factory::sInstance = new JPH::Factory();
         JPH::RegisterTypes();
         world_ = std::make_unique<PhysicsWorld>();
+        g_active_world = world_.get();
         OW_LOG_INFO("[physics] Jolt 物理启动（固定步长 1/60，重力 -9.81 m/s²）");
     }
 
@@ -264,6 +286,7 @@ struct PhysicsModule final : ow::plugin::Module {
 
     void onStop(const ow::plugin::Context& context) override {
         (void)context;
+        g_active_world = nullptr;
         world_.reset();
         JPH::UnregisterTypes();
         delete JPH::Factory::sInstance;
@@ -276,6 +299,14 @@ private:
 };
 
 } // namespace
+
+namespace physics_plugin {
+
+bool overlapSphere(const glm::vec3& center, float radius) {
+    return g_active_world != nullptr && g_active_world->overlapSphere(center, radius);
+}
+
+} // namespace physics_plugin
 
 OW_PLUGIN(physics, PhysicsModule);
 OW_REGISTER_COMPONENT(physics_body, physics_plugin::RigidBody);
