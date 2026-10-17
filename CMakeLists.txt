@@ -128,8 +128,7 @@ target_compile_definitions(ow_sandbox PRIVATE OW_SHADER_DIR="${OW_SHADER_DIR}")
 
 # 第一人称示例：棋盘场景 + 鼠标视角 + WASD 移动 + 物理/旋转/水体插件
 add_executable(ow_first_person examples/first_person/main.cpp)
-target_link_libraries(ow_first_person PRIVATE ow_engine ow_plugin_physics ow_plugin_spin
-    ow_plugin_water)
+target_link_libraries(ow_first_person PRIVATE ow_engine ow_plugin_physics ow_plugin_spin)
 target_compile_options(ow_first_person PRIVATE ${OW_WARNINGS})
 add_dependencies(ow_first_person ow_shaders)
 target_compile_definitions(ow_first_person PRIVATE OW_SHADER_DIR="${OW_SHADER_DIR}")

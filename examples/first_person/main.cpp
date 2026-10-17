@@ -21,7 +21,6 @@
 #include "physics_body.hpp"
 #include "physics_query.hpp"
 #include "spin_component.hpp"
-#include "water_component.hpp"
 
 #include <glm/glm.hpp>
 #include <glm/gtc/quaternion.hpp>
@@ -118,15 +117,6 @@ int main(int argc, char** argv) {
         entity->transform().scale_ = {1.8f, 1.8f, 1.8f};
         auto& spin = entity->add<spin_plugin::SpinComponent>();
         spin.angular_velocity_ = {0.15f, 0.9f, 0.25f};
-    }
-
-    // 水塘：SPH 粒子流体（水柱从空中落下摊开）
-    const auto pond = scene.createEntity();
-    {
-        auto* entity = scene.getEntity(pond);
-        auto& water = entity->add<water_plugin::Water>();
-        water_plugin::initializeWater(water, *device);
-        entity->add<ow::gfx::MeshComponent>(water.mesh_);
     }
 
     ow::gfx::Renderer renderer(*device, OW_SHADER_DIR);
