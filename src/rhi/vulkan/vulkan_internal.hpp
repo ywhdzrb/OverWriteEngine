@@ -1,0 +1,169 @@
+// Vulkan 后端内部结构（不对外暴露）。
+// Context：实例/调试信使/物理与逻辑设备/队列；Swapchain：帧交换与深度附件。
+// 适配自早期 gfx 模块的 VulkanInstance/VulkanDevice/Swapchain（2026-10-17 RHI 重构）。
+
+#pragma once
+
+#include <array>
+#include <atomic>
+#include <cstdint>
+#include <vector>
+
+#include <vulkan/vulkan.h>
+
+#include "ow/rhi/rhi.hpp"
+
+namespace ow::rhi::vulkan_backend {
+
+// VkResult 符号名（日志与异常用）
+inline const char* vkResultName(VkResult result) noexcept {
+    switch (result) {
+        case VK_SUCCESS:
+            return "VK_SUCCESS";
+        case VK_NOT_READY:
+            return "VK_NOT_READY";
+        case VK_TIMEOUT:
+            return "VK_TIMEOUT";
+        case VK_INCOMPLETE:
+            return "VK_INCOMPLETE";
+        case VK_ERROR_OUT_OF_HOST_MEMORY:
+            return "VK_ERROR_OUT_OF_HOST_MEMORY";
+        case VK_ERROR_OUT_OF_DEVICE_MEMORY:
+            return "VK_ERROR_OUT_OF_DEVICE_MEMORY";
+        case VK_ERROR_INITIALIZATION_FAILED:
+            return "VK_ERROR_INITIALIZATION_FAILED";
+        case VK_ERROR_DEVICE_LOST:
+            return "VK_ERROR_DEVICE_LOST";
+        case VK_ERROR_MEMORY_MAP_FAILED:
+            return "VK_ERROR_MEMORY_MAP_FAILED";
+        case VK_ERROR_LAYER_NOT_PRESENT:
+            return "VK_ERROR_LAYER_NOT_PRESENT";
+        case VK_ERROR_EXTENSION_NOT_PRESENT:
+            return "VK_ERROR_EXTENSION_NOT_PRESENT";
+        case VK_ERROR_FEATURE_NOT_PRESENT:
+            return "VK_ERROR_FEATURE_NOT_PRESENT";
+        case VK_ERROR_INCOMPATIBLE_DRIVER:
+            return "VK_ERROR_INCOMPATIBLE_DRIVER";
+        case VK_ERROR_TOO_MANY_OBJECTS:
+            return "VK_ERROR_TOO_MANY_OBJECTS";
+        case VK_ERROR_FORMAT_NOT_SUPPORTED:
+            return "VK_ERROR_FORMAT_NOT_SUPPORTED";
+        case VK_ERROR_SURFACE_LOST_KHR:
+            return "VK_ERROR_SURFACE_LOST_KHR";
+        case VK_ERROR_NATIVE_WINDOW_IN_USE_KHR:
+            return "VK_ERROR_NATIVE_WINDOW_IN_USE_KHR";
+        case VK_SUBOPTIMAL_KHR:
+            return "VK_SUBOPTIMAL_KHR";
+        case VK_ERROR_OUT_OF_DATE_KHR:
+            return "VK_ERROR_OUT_OF_DATE_KHR";
+        case VK_ERROR_INCOMPATIBLE_DISPLAY_KHR:
+            return "VK_ERROR_INCOMPATIBLE_DISPLAY_KHR";
+        case VK_ERROR_VALIDATION_FAILED_EXT:
+            return "VK_ERROR_VALIDATION_FAILED_EXT";
+        default:
+            return "VK_RESULT_UNKNOWN";
+    }
+}
+
+// Vulkan 上下文：实例、调试信使、物理/逻辑设备、队列
+class Context {
+public:
+    // native_window：SDL_Window*
+    Context(void* native_window, bool enable_validation);
+    ~Context();
+    Context(const Context&) = delete;
+    Context& operator=(const Context&) = delete;
+    Context(Context&&) = delete;
+    Context& operator=(Context&&) = delete;
+
+    [[nodiscard]] VkInstance instance() const noexcept;
+    [[nodiscard]] VkPhysicalDevice physicalDevice() const noexcept;
+    [[nodiscard]] VkDevice device() const noexcept;
+    [[nodiscard]] VkSurfaceKHR surface() const noexcept;
+    [[nodiscard]] std::uint32_t graphicsFamily() const noexcept;
+    [[nodiscard]] std::uint32_t presentFamily() const noexcept;
+    [[nodiscard]] VkQueue graphicsQueue() const noexcept;
+    [[nodiscard]] VkQueue presentQueue() const noexcept;
+    [[nodiscard]] std::uint32_t validationErrorCount() const noexcept;
+
+    // 查找满足类型位掩码与属性要求的内存类型；失败抛异常
+    [[nodiscard]] std::uint32_t findMemoryType(std::uint32_t type_bits,
+                                               VkMemoryPropertyFlags properties) const;
+
+private:
+    VkInstance instance_ = VK_NULL_HANDLE;
+    VkDebugUtilsMessengerEXT debug_messenger_ = VK_NULL_HANDLE;
+    PFN_vkDestroyDebugUtilsMessengerEXT destroy_debug_messenger_ = nullptr;
+    VkSurfaceKHR surface_ = VK_NULL_HANDLE;
+
+    VkPhysicalDevice physical_device_ = VK_NULL_HANDLE;
+    VkPhysicalDeviceMemoryProperties memory_properties_{};
+    VkDevice device_ = VK_NULL_HANDLE;
+    std::uint32_t graphics_family_ = 0;
+    std::uint32_t present_family_ = 0;
+    VkQueue graphics_queue_ = VK_NULL_HANDLE;
+    VkQueue present_queue_ = VK_NULL_HANDLE;
+
+    std::atomic<std::uint32_t> validation_errors_{0};
+};
+
+// 交换链：帧交换、图像视图、深度附件与重建
+class Swapchain {
+public:
+    static constexpr VkFormat DEPTH_FORMAT = VK_FORMAT_D32_SFLOAT;
+
+    // native_window：SDL_Window*（尺寸查询用）
+    Swapchain(Context& context, void* native_window);
+    ~Swapchain();
+    Swapchain(const Swapchain&) = delete;
+    Swapchain& operator=(const Swapchain&) = delete;
+    Swapchain(Swapchain&&) = delete;
+    Swapchain& operator=(Swapchain&&) = delete;
+
+    // 帧开始：等待帧槽、获取图像、开启命令录制（含清屏与深度）；false = 本帧跳过
+    [[nodiscard]] bool beginFrame(const ClearColor& clear_color);
+    void endFrame();
+    void waitIdle();
+
+    // beginFrame 之后有效：当前录制中的命令缓冲
+    [[nodiscard]] VkCommandBuffer commandBuffer() const noexcept;
+    [[nodiscard]] VkExtent2D extent() const noexcept;
+    [[nodiscard]] VkFormat format() const noexcept;
+
+private:
+    struct FrameSlot {
+        VkCommandPool pool_ = VK_NULL_HANDLE;
+        VkCommandBuffer commands_ = VK_NULL_HANDLE;
+        VkSemaphore image_available_ = VK_NULL_HANDLE;
+        VkFence in_flight_ = VK_NULL_HANDLE;
+    };
+
+    void createFrameSlots();
+    void destroyFrameSlots();
+    void createSwapchainResources();
+    void destroySwapchainResources();
+    void createDepthResources();
+    void destroyDepthResources();
+    void rebuild();
+
+    Context& context_;
+    void* window_ = nullptr;
+
+    VkSwapchainKHR swapchain_ = VK_NULL_HANDLE;
+    VkFormat format_ = VK_FORMAT_UNDEFINED;
+    VkExtent2D extent_{0, 0};
+    VkImage depth_image_ = VK_NULL_HANDLE;
+    VkDeviceMemory depth_memory_ = VK_NULL_HANDLE;
+    VkImageView depth_view_ = VK_NULL_HANDLE;
+    std::vector<VkImage> images_;
+    std::vector<VkImageView> image_views_;
+    std::vector<VkSemaphore> render_finished_;
+    std::array<FrameSlot, 2> frames_{};
+    std::uint32_t frame_slot_ = 0;
+    std::uint32_t image_index_ = 0;
+    bool in_frame_ = false;
+    bool rebuild_pending_ = false;
+    ClearColor clear_color_{};
+};
+
+} // namespace ow::rhi::vulkan_backend

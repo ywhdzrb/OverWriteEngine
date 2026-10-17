@@ -1,0 +1,126 @@
+// SDL3 窗口实现。
+
+#include "ow/gfx/window.hpp"
+
+#include <format>
+#include <stdexcept>
+#include <string>
+
+#include <SDL3/SDL.h>
+
+#include "ow/log.hpp"
+
+namespace ow::gfx {
+
+Window::Window(std::string_view title, int width, int height) {
+    const std::string owned_title(title);
+    handle_ = SDL_CreateWindow(owned_title.c_str(), width, height,
+                               SDL_WINDOW_VULKAN | SDL_WINDOW_RESIZABLE |
+                                   SDL_WINDOW_HIGH_PIXEL_DENSITY);
+    if (handle_ == nullptr) {
+        throw std::runtime_error(std::format("窗口创建失败：{}", SDL_GetError()));
+    }
+    OW_LOG_INFO("窗口已创建：{}（逻辑 {}x{}，像素 {}x{}）", owned_title, width, height, pixelWidth(),
+                pixelHeight());
+}
+
+Window::~Window() {
+    if (handle_ != nullptr) {
+        SDL_DestroyWindow(handle_);
+    }
+}
+
+bool Window::pollEvent(WindowEvent& event) noexcept {
+    SDL_Event raw;
+    while (SDL_PollEvent(&raw)) {
+        switch (raw.type) {
+            case SDL_EVENT_QUIT:
+            case SDL_EVENT_WINDOW_CLOSE_REQUESTED:
+                close_requested_ = true;
+                event = {.type_ = WindowEvent::Type::QuitRequested};
+                return true;
+            case SDL_EVENT_WINDOW_RESIZED:
+            case SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED:
+                event = {.type_ = WindowEvent::Type::Resized};
+                return true;
+            case SDL_EVENT_KEY_DOWN:
+                if (!raw.key.repeat) {
+                    event = {.type_ = WindowEvent::Type::KeyDown,
+                             .key_ = static_cast<std::uint32_t>(raw.key.scancode)};
+                    return true;
+                }
+                break;
+            case SDL_EVENT_KEY_UP:
+                event = {.type_ = WindowEvent::Type::KeyUp,
+                         .key_ = static_cast<std::uint32_t>(raw.key.scancode)};
+                return true;
+            case SDL_EVENT_MOUSE_MOTION:
+                event = {.type_ = WindowEvent::Type::MouseMoved,
+                         .x_ = raw.motion.x,
+                         .y_ = raw.motion.y,
+                         .delta_x_ = raw.motion.xrel,
+                         .delta_y_ = raw.motion.yrel};
+                return true;
+            case SDL_EVENT_MOUSE_BUTTON_DOWN:
+                event = {.type_ = WindowEvent::Type::MouseButtonDown,
+                         .button_ = raw.button.button,
+                         .x_ = raw.button.x,
+                         .y_ = raw.button.y};
+                return true;
+            case SDL_EVENT_MOUSE_BUTTON_UP:
+                event = {.type_ = WindowEvent::Type::MouseButtonUp,
+                         .button_ = raw.button.button,
+                         .x_ = raw.button.x,
+                         .y_ = raw.button.y};
+                return true;
+            case SDL_EVENT_MOUSE_WHEEL:
+                event = {.type_ = WindowEvent::Type::MouseWheel,
+                         .wheel_x_ = raw.wheel.x,
+                         .wheel_y_ = raw.wheel.y};
+                return true;
+            default:
+                break;
+        }
+    }
+    return false;
+}
+
+bool Window::closeRequested() const noexcept {
+    return close_requested_;
+}
+
+void Window::requestClose() noexcept {
+    close_requested_ = true;
+}
+
+int Window::pixelWidth() const noexcept {
+    int width = 0;
+    int height = 0;
+    if (!SDL_GetWindowSizeInPixels(handle_, &width, &height)) {
+        return 0;
+    }
+    return width;
+}
+
+int Window::pixelHeight() const noexcept {
+    int width = 0;
+    int height = 0;
+    if (!SDL_GetWindowSizeInPixels(handle_, &width, &height)) {
+        return 0;
+    }
+    return height;
+}
+
+void Window::setRelativeMouseMode(bool enabled) noexcept {
+    SDL_SetWindowRelativeMouseMode(handle_, enabled);
+}
+
+bool Window::relativeMouseMode() const noexcept {
+    return SDL_GetWindowRelativeMouseMode(handle_);
+}
+
+void* Window::nativeHandle() const noexcept {
+    return handle_;
+}
+
+} // namespace ow::gfx

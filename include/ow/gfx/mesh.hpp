@@ -1,0 +1,64 @@
+// 网格：顶点/索引数据的 GPU 持有者（基于 RHI 缓冲，无图形 API 细节）。
+// 职责：把顶点/索引上传为后端无关的 GPU 缓冲；提供绘制所需的缓冲引用。
+// 所有权：工厂返回 shared_ptr——可被多个实体（MeshComponent）复用，生命周期共享。
+// 依赖：rhi::Device（构造与工厂需要，用于创建缓冲）。
+// 线程安全：创建限主线程。
+
+#pragma once
+
+#include <cstdint>
+#include <memory>
+#include <span>
+
+#include <glm/glm.hpp>
+
+#include "ow/rhi/rhi.hpp"
+
+namespace ow::gfx {
+
+// 顶点格式：位置 + 颜色（与 object.vert 的输入布局一致）
+struct Vertex {
+    glm::vec3 position_;
+    glm::vec3 color_;
+};
+
+class Mesh {
+public:
+    // 上传几何数据（后端内部经暂存缓冲拷贝到设备内存）；dynamic = 顶点每帧可变
+    Mesh(rhi::Device& device, std::span<const Vertex> vertices,
+         std::span<const std::uint32_t> indices, bool dynamic = false);
+    ~Mesh();
+    Mesh(const Mesh&) = delete;
+    Mesh& operator=(const Mesh&) = delete;
+    Mesh(Mesh&&) = delete;
+    Mesh& operator=(Mesh&&) = delete;
+
+    // 内置几何：等边三角形（红绿蓝三顶点）；返回共享指针，可被多实体复用
+    [[nodiscard]] static std::shared_ptr<Mesh> createTriangle(rhi::Device& device);
+    // 内置几何：单位立方体（每面一色，便于辨认朝向与旋转）
+    [[nodiscard]] static std::shared_ptr<Mesh> createCube(rhi::Device& device);
+    // 内置几何：棋盘格地面（y=0 平面，蓝灰双色交替；size 为边长，cells 为每边格数）
+    [[nodiscard]] static std::shared_ptr<Mesh> createCheckerboard(rhi::Device& device,
+                                                                  float size = 20.0f,
+                                                                  int cells = 20);
+
+    // 动态网格（顶点每帧可变）：水体/粒子等使用；顶点数创建后不可变
+    [[nodiscard]] static std::shared_ptr<Mesh> createDynamic(rhi::Device& device,
+                                                             std::span<const Vertex> vertices,
+                                                             std::span<const std::uint32_t> indices);
+    // 更新顶点（仅动态网格；顶点数须与创建时一致）
+    void updateVertices(std::span<const Vertex> vertices);
+
+    [[nodiscard]] rhi::Buffer& vertexBuffer() noexcept;
+    [[nodiscard]] rhi::Buffer& indexBuffer() noexcept;
+    [[nodiscard]] std::uint32_t indexCount() const noexcept;
+
+private:
+    std::unique_ptr<rhi::Buffer> vertex_buffer_;
+    std::unique_ptr<rhi::Buffer> index_buffer_;
+    std::uint32_t index_count_ = 0;
+    std::uint32_t vertex_count_ = 0;
+    bool dynamic_ = false;
+};
+
+} // namespace ow::gfx
