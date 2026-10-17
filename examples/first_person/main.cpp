@@ -105,19 +105,16 @@ int main(int argc, char** argv) {
         auto* entity = scene.getEntity(handle);
         entity->add<ow::gfx::MeshComponent>(cube_mesh);
         entity->transform().position_ = position;
-        auto& body = entity->add<physics_plugin::RigidBody>();
-        body.ground_height_ = 0.5f;  // 单位立方体半高
+        (void)entity->add<physics_plugin::RigidBody>();  // 默认 0.5 半尺寸
     }
 
-    // 中心旋转体：放大、由旋转插件驱动
+    // 中心旋转体：放大、由旋转插件驱动（不参与物理）
     const auto spinning = scene.createEntity();
     {
         auto* entity = scene.getEntity(spinning);
         entity->add<ow::gfx::MeshComponent>(cube_mesh);
         entity->transform().position_ = {0.0f, 0.9f, 8.0f};
         entity->transform().scale_ = {1.8f, 1.8f, 1.8f};
-        auto& body = entity->add<physics_plugin::RigidBody>();
-        body.ground_height_ = 0.9f;  // 1.8 倍立方体半高
         auto& spin = entity->add<spin_plugin::SpinComponent>();
         spin.angular_velocity_ = {0.15f, 0.9f, 0.25f};
     }

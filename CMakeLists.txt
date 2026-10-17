@@ -22,6 +22,18 @@ find_package(Vulkan REQUIRED)
 find_package(SDL3 REQUIRED CONFIG)
 find_package(glm REQUIRED)
 
+# Jolt Physics（vendored 源码，v5.6.0；仅保留 Jolt/ 与 Build/）
+# 关闭 -Werror、LTO 与 GPU compute 后端，避免污染主工程构建配置
+set(USE_ASSERTS OFF CACHE BOOL "" FORCE)
+set(INTERPROCEDURAL_OPTIMIZATION OFF CACHE BOOL "" FORCE)
+set(OVERRIDE_CXX_FLAGS OFF CACHE BOOL "" FORCE)
+set(ENABLE_ALL_WARNINGS OFF CACHE BOOL "" FORCE)
+set(JPH_USE_DX12 OFF CACHE BOOL "" FORCE)
+set(JPH_USE_VK OFF CACHE BOOL "" FORCE)
+set(JPH_USE_MTL OFF CACHE BOOL "" FORCE)
+set(JPH_USE_CPU_COMPUTE ON CACHE BOOL "" FORCE)
+add_subdirectory(third_party/JoltPhysics/Build)
+
 # 统一警告策略（面向 clang/gcc；移植 MSVC 时另做分支）
 set(OW_WARNINGS -Wall -Wextra -Wpedantic)
 
@@ -89,7 +101,7 @@ add_custom_target(ow_shaders DEPENDS ${OW_SHADER_OUTPUTS})
 
 # 内置插件：物理模拟（重力 + 地面碰撞）与自动旋转（组件注册随插件生效）
 add_library(ow_plugin_physics OBJECT plugins/physics/physics_plugin.cpp)
-target_link_libraries(ow_plugin_physics PUBLIC ow_engine)
+target_link_libraries(ow_plugin_physics PUBLIC ow_engine Jolt)
 target_include_directories(ow_plugin_physics PUBLIC plugins/physics)
 target_compile_options(ow_plugin_physics PRIVATE ${OW_WARNINGS})
 

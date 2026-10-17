@@ -1,5 +1,6 @@
-// 物理插件组件：刚体。
-// 最小实现：仅 y 轴重力 + 地面平面碰撞（无形状间碰撞；Jolt 级物理留待后续）。
+// 物理插件组件：刚体（Jolt Physics 驱动）。
+// 实体以盒形刚体参与物理模拟；组件创建后由物理插件接管其变换，
+// 不要在外部逐帧修改 Transform（移除组件后恢复自由）。
 
 #pragma once
 
@@ -10,10 +11,11 @@
 namespace physics_plugin {
 
 struct RigidBody final : ow::scene::Component {
-    glm::vec3 velocity_{0.0f};
-    float restitution_ = 0.35f;   // 反弹系数（0 = 完全不弹）
-    float ground_height_ = 0.0f;  // 静止时质心高度（通常为半高）
-    bool gravity_ = true;
+    glm::vec3 half_extent_{0.5f};      // 盒形碰撞半尺寸（米）
+    glm::vec3 initial_velocity_{0.0f};  // 创建时的初速度
+    float restitution_ = 0.2f;          // 反弹系数 [0, 1]
+    float friction_ = 0.5f;             // 摩擦系数
+    bool gravity_ = true;               // false = 不受重力（漂浮体）
 };
 
 } // namespace physics_plugin
