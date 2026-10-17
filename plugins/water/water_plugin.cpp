@@ -289,30 +289,59 @@ void simulate(Water& water, float dt) {
 
 // ===== 渲染：每粒子一个 icosahedron =====
 
-// 归一化 icosahedron 顶点方向（12 个）
-const std::vector<glm::vec3>& icosahedronDirections() {
-    static const std::vector<glm::vec3> directions = [] {
+// 细分一次的 icosphere：42 个归一化方向 + 80 个三角形面（每粒子圆润水珠）
+struct SphereMesh {
+    std::vector<glm::vec3> directions_;
+    std::vector<std::uint32_t> faces_;  // 三角形索引（相对每粒子顶点）
+};
+
+const SphereMesh& icosphere() {
+    static const SphereMesh mesh = [] {
+        // 基础 icosahedron
         const float t = (1.0f + std::sqrt(5.0f)) / 2.0f;
-        std::vector<glm::vec3> vertices = {
+        std::vector<glm::vec3> directions = {
             {-1, t, 0},  {1, t, 0},  {-1, -t, 0}, {1, -t, 0},
             {0, -1, t},  {0, 1, t},  {0, -1, -t}, {0, 1, -t},
             {t, 0, -1},  {t, 0, 1},  {-t, 0, -1}, {-t, 0, 1},
         };
-        for (glm::vec3& vertex : vertices) {
-            vertex = glm::normalize(vertex);
+        for (glm::vec3& direction : directions) {
+            direction = glm::normalize(direction);
         }
-        return vertices;
-    }();
-    return directions;
-}
+        const std::uint32_t base_faces[20][3] = {
+            {0, 11, 5}, {0, 5, 1},  {0, 1, 7},  {0, 7, 10}, {0, 10, 11},
+            {1, 5, 9},  {5, 11, 4}, {11, 10, 2},{10, 7, 6}, {7, 1, 8},
+            {3, 9, 4},  {3, 4, 2},  {3, 2, 6},  {3, 6, 8},  {3, 8, 9},
+            {4, 9, 5},  {2, 4, 11}, {6, 2, 10}, {8, 6, 7},  {9, 8, 1},
+        };
 
-// 20 面（见 icosahedron 标准拓扑）
-constexpr std::uint32_t ICO_FACES[20][3] = {
-    {0, 11, 5}, {0, 5, 1},  {0, 1, 7},  {0, 7, 10}, {0, 10, 11},
-    {1, 5, 9},  {5, 11, 4}, {11, 10, 2},{10, 7, 6}, {7, 1, 8},
-    {3, 9, 4},  {3, 4, 2},  {3, 2, 6},  {3, 6, 8},  {3, 8, 9},
-    {4, 9, 5},  {2, 4, 11}, {6, 2, 10}, {8, 6, 7},  {9, 8, 1},
-};
+        // 每边中点归一化后一分为四
+        std::vector<std::pair<std::uint64_t, std::uint32_t>> midpoint_cache;
+        auto midpoint = [&](std::uint32_t a, std::uint32_t b) {
+            const std::uint64_t key =
+                (static_cast<std::uint64_t>(std::min(a, b)) << 32) | std::max(a, b);
+            for (const auto& [existing_key, index] : midpoint_cache) {
+                if (existing_key == key) {
+                    return index;
+                }
+            }
+            directions.push_back(glm::normalize(directions[a] + directions[b]));
+            const std::uint32_t index = static_cast<std::uint32_t>(directions.size() - 1);
+            midpoint_cache.emplace_back(key, index);
+            return index;
+        };
+
+        std::vector<std::uint32_t> faces;
+        faces.reserve(20 * 12);
+        for (const auto& base : base_faces) {
+            const std::uint32_t a = midpoint(base[0], base[1]);
+            const std::uint32_t b = midpoint(base[1], base[2]);
+            const std::uint32_t c = midpoint(base[2], base[0]);
+            faces.insert(faces.end(), {base[0], a, c, base[1], b, a, base[2], c, b, a, b, c});
+        }
+        return SphereMesh{std::move(directions), std::move(faces)};
+    }();
+    return mesh;
+}
 
 // 高度/速度 → 水色（低速深蓝、高速亮青白）
 glm::vec3 dropletColor(const Water::Particle& particle) {
@@ -323,7 +352,7 @@ glm::vec3 dropletColor(const Water::Particle& particle) {
 
 // 填充渲染顶点（不依赖网格，初始化时也用）
 void fillVertices(Water& water) {
-    const auto& directions = icosahedronDirections();
+    const auto& directions = icosphere().directions_;
     const float radius = water.render_radius_;
     for (std::size_t i = 0; i < water.particles_.size(); ++i) {
         const Water::Particle& particle = water.particles_[i];
@@ -396,18 +425,17 @@ void resetParticles(Water& water) {
 void initializeWater(Water& water, ow::rhi::Device& device) {
     resetParticles(water);
 
-    // 顶点：每粒子 12 个（icosahedron）；索引固定
-    const auto& directions = icosahedronDirections();
-    water.vertices_.assign(water.particles_.size() * directions.size(), ow::gfx::Vertex{});
+    // 顶点：每粒子 42 个（细分 icosphere）；索引固定
+    const SphereMesh& sphere = icosphere();
+    water.vertices_.assign(water.particles_.size() * sphere.directions_.size(),
+                           ow::gfx::Vertex{});
 
     std::vector<std::uint32_t> indices;
-    indices.reserve(water.particles_.size() * 20 * 3);
+    indices.reserve(water.particles_.size() * sphere.faces_.size());
     for (std::size_t i = 0; i < water.particles_.size(); ++i) {
-        const std::uint32_t base = static_cast<std::uint32_t>(i * directions.size());
-        for (const auto& face : ICO_FACES) {
-            indices.push_back(base + face[0]);
-            indices.push_back(base + face[1]);
-            indices.push_back(base + face[2]);
+        const std::uint32_t base = static_cast<std::uint32_t>(i * sphere.directions_.size());
+        for (const std::uint32_t face_index : sphere.faces_) {
+            indices.push_back(base + face_index);
         }
     }
 
