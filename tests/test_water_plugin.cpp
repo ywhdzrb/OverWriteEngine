@@ -49,7 +49,7 @@ int main() {
     for (int i = 0; i < 60; ++i) {
         water_plugin::stepWater(water, STEP);
     }
-    check(meanHeight(water) < initial_mean - 0.8f, "粒子在重力作用下下落");
+    check(meanHeight(water) < initial_mean - 0.3f, "粒子在重力作用下下落");
 
     // 2. 落地与摊开：再模拟 4 秒
     for (int i = 0; i < 120; ++i) {

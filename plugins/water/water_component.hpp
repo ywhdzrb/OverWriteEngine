@@ -30,16 +30,16 @@ struct Water final : ow::scene::Component {
     std::vector<ow::gfx::Vertex> vertices_;
 
     // 初始水柱（局部坐标）
-    glm::vec3 spawn_center_{4.0f, 2.5f, 5.0f};
+    glm::vec3 spawn_center_{2.0f, 0.9f, 5.0f};
     int particles_per_axis_ = 7;      // 7^3 = 343 个粒子
     float particle_spacing_ = 0.1f;   // 初始间距
-    float render_radius_ = 0.06f;     // 水珠半径（也是地面碰撞半径）
+    float render_radius_ = 0.085f;    // 水珠半径（也是地面碰撞半径；加大以融合成连续水面）
 
     // PBF 参数
     float kernel_radius_ = 0.3f;      // 平滑核半径 h
     float rest_density_ = 1.0f;       // 参考密度（resetParticles 按初始排列自动标定）
     int solver_iterations_ = 2;       // 密度约束迭代次数
-    float viscosity_ = 0.03f;         // XSPH 粘性系数
+    float viscosity_ = 0.06f;         // XSPH 粘性系数
     float gravity_ = -9.81f;
     float max_speed_ = 6.0f;          // 速度钳制（数值安全 + 限制溅射距离）
     float boundary_extent_ = 8.0f;    // 水平边界（±extent）

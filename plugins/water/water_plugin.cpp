@@ -145,7 +145,7 @@ void simulate(Water& water, float dt) {
             particle.density_ = particleDensity(water, grid, kernel, i);
             // 弱内聚力：允许轻微的负压吸引（水珠抱团），下限防止表面过度塌缩
             const float constraint =
-                std::max(particle.density_ / rho0 - 1.0f, -0.05f);
+                std::max(particle.density_ / rho0 - 1.0f, -0.12f);
 
             // ∇C_i 与其模方（自身项 + 邻居逐项；仅用和的模方会在对称排列时抵消→数值爆炸）
             glm::vec3 gradient(0.0f);
@@ -351,16 +351,23 @@ glm::vec3 dropletColor(const Water::Particle& particle) {
 }
 
 // 填充渲染顶点（不依赖网格，初始化时也用）
+// 球面伪光照：管线没有光照/透明，靠顶点色按法线做漫反射 + 高光，
+// 让每颗水珠呈现上亮下暗的球体感（否则纯色球会像塑料珠）。
 void fillVertices(Water& water) {
     const auto& directions = icosphere().directions_;
     const float radius = water.render_radius_;
+    const glm::vec3 light_direction = glm::normalize(glm::vec3(0.35f, 1.0f, 0.25f));
     for (std::size_t i = 0; i < water.particles_.size(); ++i) {
         const Water::Particle& particle = water.particles_[i];
-        const glm::vec3 color = dropletColor(particle);
+        const glm::vec3 base_color = dropletColor(particle);
         for (std::size_t v = 0; v < directions.size(); ++v) {
             ow::gfx::Vertex& vertex = water.vertices_[i * directions.size() + v];
             vertex.position_ = particle.position_ + directions[v] * radius;
-            vertex.color_ = color;
+            const float diffuse =
+                0.45f + 0.55f * std::max(glm::dot(directions[v], light_direction), 0.0f);
+            const float specular =
+                std::pow(std::max(glm::dot(directions[v], light_direction), 0.0f), 18.0f) * 0.45f;
+            vertex.color_ = base_color * diffuse + glm::vec3(specular);
         }
     }
 }
