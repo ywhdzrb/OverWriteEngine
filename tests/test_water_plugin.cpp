@@ -1,5 +1,5 @@
-// 水体插件自检（纯 CPU）：浅水波动方程——splash 扰动、波传播、边界与阻尼。
-// 不创建渲染网格（syncVertices 在无网格时跳过），完全脱离 GPU。
+// 水体插件自检（纯 CPU）：SPH/PBF 粒子流体——初始化、重力、地面与防塌缩。
+// 不创建渲染网格，完全脱离 GPU。
 // 运行方式：ctest --test-dir build --output-on-failure
 
 #include "water_component.hpp"
@@ -21,15 +21,13 @@ void check(bool condition, const char* what) {
 }
 
 constexpr float STEP = 1.0f / 60.0f;
-constexpr int GRID = 16;
 
-// 高度场总能量（用于衰减断言）
-float totalEnergy(const water_plugin::Water& water) {
+float meanHeight(const water_plugin::Water& water) {
     float sum = 0.0f;
-    for (const float value : water.height_) {
-        sum += std::abs(value);
+    for (const auto& particle : water.particles_) {
+        sum += particle.position_.y;
     }
-    return sum;
+    return sum / static_cast<float>(water.particles_.size());
 }
 
 } // namespace
@@ -38,59 +36,64 @@ int main() {
     ow::scene::Scene scene;
     const auto pond = scene.createEntity();
     auto& water = scene.getEntity(pond)->add<water_plugin::Water>();
-    water.grid_size_ = GRID;
-    water.extent_ = 8.0f;
 
-    // 手动初始化高度场（无 GPU 网格；stepWater 会跳过顶点同步）
-    const int side = GRID + 1;
-    water.height_.assign(static_cast<std::size_t>(side) * side, 0.0f);
-    water.height_prev_.assign(static_cast<std::size_t>(side) * side, 0.0f);
-    const std::size_t center = static_cast<std::size_t>(GRID / 2) * side + GRID / 2;
+    // 纯 CPU 初始化（不建渲染网格）
+    water_plugin::resetParticles(water);
+    check(water.particles_.size() == 343, "初始化 7³ = 343 个粒子");
+    check(water.rest_density_ > 0.0f, "参考密度已按初始排列标定");
 
-    // 1. splash 产生下压
-    water_plugin::splash(water, 0.0f, 0.0f, 0.2f);
-    check(water.height_[center] < -0.1f, "splash 在水面中心产生凹陷");
-    check(totalEnergy(water) > 0.2f, "splash 引入初始能量");
+    const float initial_mean = meanHeight(water);
+    constexpr float INITIAL_SPREAD = 0.7f;  // 初始水柱宽度约 0.6m
 
-    // 2. 波向四周传播：记录距中心 5 格处的最大振幅
-    float max_at_ring = 0.0f;
-    for (int step = 0; step < 120; ++step) {
-        water_plugin::stepWater(water, STEP);
-        max_at_ring = std::max(max_at_ring,
-                               std::abs(water.height_[center + 5]));
-        max_at_ring = std::max(max_at_ring,
-                               std::abs(water.height_[center - 5]));
-    }
-    check(max_at_ring > 1e-4f, "波沿网格传播到 5 格之外");
-
-    // 3. 阻尼：能量随时间衰减（再推进 3 秒）
-    const float energy_mid = totalEnergy(water);
-    for (int step = 0; step < 180; ++step) {
+    // 1. 重力：1 秒后整体下落
+    for (int i = 0; i < 60; ++i) {
         water_plugin::stepWater(water, STEP);
     }
-    check(totalEnergy(water) < energy_mid, "阻尼使波能量衰减");
+    check(meanHeight(water) < initial_mean - 0.8f, "粒子在重力作用下下落");
 
-    // 4. 边界安全：长时间演进不产生 NaN / 发散
-    for (int step = 0; step < 300; ++step) {
+    // 2. 落地与摊开：再模拟 4 秒
+    for (int i = 0; i < 120; ++i) {
         water_plugin::stepWater(water, STEP);
     }
+
+    float max_spread = 0.0f;
     bool finite = true;
-    float peak = 0.0f;
-    for (const float value : water.height_) {
-        if (!std::isfinite(value)) {
+    bool above_ground = true;
+    for (const auto& particle : water.particles_) {
+        const glm::vec3& p = particle.position_;
+        if (!std::isfinite(p.x) || !std::isfinite(p.y) || !std::isfinite(p.z) ||
+            !std::isfinite(particle.velocity_.x) || !std::isfinite(particle.velocity_.y) ||
+            !std::isfinite(particle.velocity_.z)) {
             finite = false;
         }
-        peak = std::max(peak, std::abs(value));
+        if (p.y < water.render_radius_ - 0.02f) {
+            above_ground = false;
+        }
+        max_spread = std::max(max_spread, std::abs(p.x));
     }
-    check(finite, "长时间模拟数值有限（无 NaN）");
-    check(peak < 1.0f, "长时间模拟不发散");
+    check(finite, "长时间模拟数值有限（无 NaN/Inf）");
+    check(above_ground, "粒子不穿透地面");
+    check(max_spread > INITIAL_SPREAD, "水柱落地后摊开");
 
-    // 5. 越界 splash：坐标被钳制到网格内，不崩溃
-    water_plugin::splash(water, 1000.0f, -1000.0f, 0.2f);
-    check(true, "越界 splash 不崩溃");
+    // 3. 防塌缩：平均最近邻距离（不受个别墙边重叠影响）
+    float nearest_sum = 0.0f;
+    for (std::size_t i = 0; i < water.particles_.size(); ++i) {
+        float nearest = 1e9f;
+        for (std::size_t j = 0; j < water.particles_.size(); ++j) {
+            if (i == j) {
+                continue;
+            }
+            nearest = std::min(nearest,
+                               glm::length(water.particles_[i].position_ -
+                                           water.particles_[j].position_));
+        }
+        nearest_sum += nearest;
+    }
+    const float average_nearest = nearest_sum / static_cast<float>(water.particles_.size());
+    check(average_nearest > 0.03f, "粒子不整体塌缩（平均最近邻距离受约束）");
 
     if (g_failures == 0) {
-        std::fprintf(stderr, "[OK] 水体插件自检全部通过\n");
+        std::fprintf(stderr, "[OK] 水体插件自检全部通过（SPH/PBF）\n");
         return 0;
     }
     std::fprintf(stderr, "[FAIL] 共 %d 项检查失败\n", g_failures);

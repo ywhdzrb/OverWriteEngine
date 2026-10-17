@@ -33,6 +33,8 @@ set(JPH_USE_VK OFF CACHE BOOL "" FORCE)
 set(JPH_USE_MTL OFF CACHE BOOL "" FORCE)
 set(JPH_USE_CPU_COMPUTE ON CACHE BOOL "" FORCE)
 add_subdirectory(third_party/JoltPhysics/Build)
+# Jolt 是纯计算库：Debug 构建下也开优化（保留调用方调试符号）
+target_compile_options(Jolt PRIVATE -O2)
 
 # 统一警告策略（面向 clang/gcc；移植 MSVC 时另做分支）
 set(OW_WARNINGS -Wall -Wextra -Wpedantic)
@@ -114,7 +116,8 @@ target_compile_options(ow_plugin_spin PRIVATE ${OW_WARNINGS})
 add_library(ow_plugin_water OBJECT plugins/water/water_plugin.cpp)
 target_link_libraries(ow_plugin_water PUBLIC ow_engine)
 target_include_directories(ow_plugin_water PUBLIC plugins/water)
-target_compile_options(ow_plugin_water PRIVATE ${OW_WARNINGS})
+# SPH 是数值热点：Debug 构建下也开优化，避免示例帧率过低
+target_compile_options(ow_plugin_water PRIVATE ${OW_WARNINGS} -O2)
 
 # 最小示例：跑通"初始化 → 窗口 → 摄像机 → 主循环 → 渲染"的最短路径
 add_executable(ow_sandbox examples/sandbox/main.cpp)

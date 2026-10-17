@@ -120,14 +120,11 @@ int main(int argc, char** argv) {
         spin.angular_velocity_ = {0.15f, 0.9f, 0.25f};
     }
 
-    // 水塘：动态波浪水面（水体插件驱动）
+    // 水塘：SPH 粒子流体（水柱从空中落下摊开）
     const auto pond = scene.createEntity();
     {
         auto* entity = scene.getEntity(pond);
-        entity->transform().position_ = {0.0f, 0.12f, 14.0f};
         auto& water = entity->add<water_plugin::Water>();
-        water.grid_size_ = 32;
-        water.extent_ = 10.0f;
         water_plugin::initializeWater(water, *device);
         entity->add<ow::gfx::MeshComponent>(water.mesh_);
     }
@@ -161,7 +158,6 @@ int main(int argc, char** argv) {
     float camera_pitch = 0.0f;  // 俯仰（弧度）
     float camera_fov = 60.0f;
     float last_seconds = 0.0f;
-    float splash_timer = 1.0f;  // 水面涟漪计时
 
     while (!window.closeRequested()) {
         // 输入采集：先开新帧，再把事件全部喂给输入系统
@@ -263,18 +259,6 @@ int main(int argc, char** argv) {
         camera.setPosition(camera_position);
         camera.setTarget(camera_position + forward);
         camera.setPerspective(camera_fov, 0.1f, 200.0f);
-
-        // 水体：每 2 秒在水面投下一处涟漪
-        splash_timer -= delta_seconds;
-        if (splash_timer <= 0.0f) {
-            splash_timer = 2.0f;
-            if (ow::scene::Entity* pond_entity = scene.getEntity(pond)) {
-                if (auto* water = pond_entity->get<water_plugin::Water>()) {
-                    water_plugin::splash(*water, std::sin(seconds * 1.7f) * 3.0f,
-                                         std::cos(seconds * 2.3f) * 3.0f, 0.15f);
-                }
-            }
-        }
 
         // 8. 渲染
         if (!device->beginFrame()) {
