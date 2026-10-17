@@ -49,6 +49,13 @@ public:
     // 更新顶点（仅动态网格；顶点数须与创建时一致）
     void updateVertices(std::span<const Vertex> vertices);
 
+    // 动态几何（容量固定、顶点/索引数每帧可变）：等值面提取等场景使用。
+    // updateGeometry 刷新的数量即绘制数量（Renderer 读取 indexCount）。
+    [[nodiscard]] static std::shared_ptr<Mesh> createDynamicGeometry(
+        rhi::Device& device, std::uint32_t max_vertex_count, std::uint32_t max_index_count);
+    // 更新动态几何内容（数量不超过创建容量）
+    void updateGeometry(std::span<const Vertex> vertices, std::span<const std::uint32_t> indices);
+
     [[nodiscard]] rhi::Buffer& vertexBuffer() noexcept;
     [[nodiscard]] rhi::Buffer& indexBuffer() noexcept;
     [[nodiscard]] std::uint32_t indexCount() const noexcept;
@@ -58,6 +65,8 @@ private:
     std::unique_ptr<rhi::Buffer> index_buffer_;
     std::uint32_t index_count_ = 0;
     std::uint32_t vertex_count_ = 0;
+    std::uint32_t vertex_capacity_ = 0;
+    std::uint32_t index_capacity_ = 0;
     bool dynamic_ = false;
 };
 

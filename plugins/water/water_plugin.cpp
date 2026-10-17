@@ -1,9 +1,9 @@
-// 水体模拟插件：SPH 粒子流体（Position Based Fluids）。
+// 水体模拟插件：SPH 粒子流体（PBF）+ Surface Nets 等值面渲染。
 // 组件：water_plugin::Water（见 water_component.hpp）。
-// 算法（每固定子步）：
-//   外力 → 预测位置 → 邻域网格 → 密度约束求解（λ 迭代）→ 速度更新 → XSPH 粘性 → 边界
-// 渲染：每个粒子一个 icosahedron 水珠，顶点每帧重组进动态网格（索引固定）。
-// 参考：Macklin & Müller, "Position Based Fluids" (SIGGRAPH 2013)。
+// 物理（每固定子步）：外力 → 预测 → 邻域 → 密度约束（λ 迭代）→ 速度 → XSPH 粘性
+//                      → 位置分离 → 地面/边界
+// 渲染：从粒子密度场用 Surface Nets 提取连续水面网格（每步重建，容量固定缓冲）。
+// 参考：Macklin & Müller, "Position Based Fluids" (2013)；Surface Nets（等值面）
 
 #include "water_component.hpp"
 
@@ -24,12 +24,12 @@ namespace {
 
 constexpr float SUBSTEP = 1.0f / 60.0f;
 
-// 内核常数（每步按 h 计算一次）
+// ===== SPH 内核 =====
 struct KernelConstants {
     float h_ = 0.0f;
     float h2_ = 0.0f;
-    float poly6_ = 0.0f;   // 315 / (64πh⁹)
-    float spiky_ = 0.0f;   // -45 / (πh⁶)
+    float poly6_ = 0.0f;
+    float spiky_ = 0.0f;
 
     explicit KernelConstants(float h)
         : h_(h),
@@ -46,7 +46,6 @@ float kernelPoly6(const KernelConstants& kernel, float r2) {
     return kernel.poly6_ * diff * diff * diff;
 }
 
-// Spiky 梯度：∇W = r̂ · (spiky_ · (h-r)²)
 float kernelSpikyGradient(const KernelConstants& kernel, float r) {
     if (r >= kernel.h_ || r < 1e-6f) {
         return 0.0f;
@@ -55,7 +54,7 @@ float kernelSpikyGradient(const KernelConstants& kernel, float r) {
     return kernel.spiky_ * diff * diff;
 }
 
-// 空间哈希：cell = ⌊p/h⌋
+// ===== 邻域网格 =====
 std::uint64_t cellKey(int x, int y, int z) {
     const std::uint64_t ux = static_cast<std::uint64_t>(x + 1024) & 0x1FFFFFULL;
     const std::uint64_t uy = static_cast<std::uint64_t>(y + 1024) & 0x1FFFFFULL;
@@ -78,7 +77,6 @@ void buildNeighborGrid(const Water& water, NeighborGrid& grid, bool use_predicte
     }
 }
 
-// 遍历 3×3×3 邻域格（含自身格）
 template <typename F>
 void forEachNeighbor(const Water& water, const NeighborGrid& grid, const glm::vec3& position,
                      F&& callback) {
@@ -101,7 +99,7 @@ void forEachNeighbor(const Water& water, const NeighborGrid& grid, const glm::ve
     }
 }
 
-// 粒子密度（m = 1）
+// ===== PBF 物理 =====
 float particleDensity(const Water& water, const NeighborGrid& grid,
                       const KernelConstants& kernel, std::uint32_t index) {
     const glm::vec3& position = water.particles_[index].predicted_;
@@ -113,7 +111,6 @@ float particleDensity(const Water& water, const NeighborGrid& grid,
     return density;
 }
 
-// 一个固定子步的完整求解
 void simulate(Water& water, float dt) {
     if (water.particles_.empty()) {
         return;
@@ -124,7 +121,6 @@ void simulate(Water& water, float dt) {
     // 1. 外力与预测位置
     for (Water::Particle& particle : water.particles_) {
         particle.velocity_.y += water.gravity_ * dt;
-        // 速度钳制（数值安全）
         const float speed = glm::length(particle.velocity_);
         if (speed > water.max_speed_) {
             particle.velocity_ *= water.max_speed_ / speed;
@@ -138,16 +134,15 @@ void simulate(Water& water, float dt) {
 
     // 3. 密度约束迭代
     for (int iteration = 0; iteration < water.solver_iterations_; ++iteration) {
-        // 3a. 密度与 lambda
         std::vector<glm::vec3> deltas(water.particles_.size(), glm::vec3(0.0f));
         for (std::uint32_t i = 0; i < water.particles_.size(); ++i) {
             Water::Particle& particle = water.particles_[i];
             particle.density_ = particleDensity(water, grid, kernel, i);
-            // 弱内聚力：允许轻微的负压吸引（水珠抱团），下限防止表面过度塌缩
+            // 弱内聚力：允许轻微负压吸引（水抱团），下限防止表面过度塌缩
             const float constraint =
                 std::max(particle.density_ / rho0 - 1.0f, -0.12f);
 
-            // ∇C_i 与其模方（自身项 + 邻居逐项；仅用和的模方会在对称排列时抵消→数值爆炸）
+            // ∇C_i 与其模方（自身项 + 邻居逐项；仅用和的模方会在对称排列时抵消→爆炸）
             glm::vec3 gradient(0.0f);
             float gradient_sum = 0.0f;
             forEachNeighbor(water, grid, particle.predicted_, [&](std::uint32_t other) {
@@ -169,7 +164,6 @@ void simulate(Water& water, float dt) {
             particle.lambda_ = -constraint / (gradient_sum + 1e-6f);
         }
 
-        // 3b. 位置修正：Δp_i = 1/ρ0 Σ (λ_i + λ_j) ∇W_ij
         for (std::uint32_t i = 0; i < water.particles_.size(); ++i) {
             const Water::Particle& particle = water.particles_[i];
             glm::vec3 correction(0.0f);
@@ -202,7 +196,7 @@ void simulate(Water& water, float dt) {
 
     // 5. XSPH 粘性
     if (water.viscosity_ > 0.0f) {
-        buildNeighborGrid(water, grid, false);  // 按更新后的位置重建
+        buildNeighborGrid(water, grid, false);
         std::vector<glm::vec3> velocity_deltas(water.particles_.size(), glm::vec3(0.0f));
         for (std::uint32_t i = 0; i < water.particles_.size(); ++i) {
             const Water::Particle& particle = water.particles_[i];
@@ -219,7 +213,6 @@ void simulate(Water& water, float dt) {
                 sum += (water.particles_[other].velocity_ - particle.velocity_) *
                        kernelPoly6(kernel, r2);
             });
-            // 粘性按密度归一化（核未归一化，ΣW ≈ ρ0；否则增益过大导致数值爆炸）
             velocity_deltas[i] = sum * (water.viscosity_ / rho0);
         }
         for (std::uint32_t i = 0; i < water.particles_.size(); ++i) {
@@ -228,7 +221,6 @@ void simulate(Water& water, float dt) {
     }
 
     // 6. 防重叠：粒子位置分离（最小间距 = 初始间距的一半）
-    //    密度约束只处理局部高密度，无法阻止两三个粒子叠合（核加权密度反而偏低）
     {
         const float min_distance = water.particle_spacing_ * 0.5f;
         buildNeighborGrid(water, grid, false);
@@ -245,7 +237,6 @@ void simulate(Water& water, float dt) {
                     return;
                 }
                 if (distance < 1e-6f) {
-                    // 完全重合：给一个确定性的分离方向
                     offset = glm::vec3(static_cast<float>(i % 3) - 1.0f,
                                        static_cast<float>((i / 3) % 3) - 1.0f,
                                        static_cast<float>((i / 9) % 3) - 1.0f);
@@ -273,7 +264,7 @@ void simulate(Water& water, float dt) {
             if (particle.velocity_.y < 0.0f) {
                 particle.velocity_.y = 0.0f;
             }
-            particle.velocity_.x *= 0.98f;  // 地面摩擦
+            particle.velocity_.x *= 0.98f;
             particle.velocity_.z *= 0.98f;
         }
         particle.position_.x = std::clamp(particle.position_.x, -extent, extent);
@@ -287,100 +278,258 @@ void simulate(Water& water, float dt) {
     }
 }
 
-// ===== 渲染：每粒子一个 icosahedron =====
+// ===== Surface Nets 等值面提取 =====
 
-// 细分一次的 icosphere：42 个归一化方向 + 80 个三角形面（每粒子圆润水珠）
-struct SphereMesh {
-    std::vector<glm::vec3> directions_;
-    std::vector<std::uint32_t> faces_;  // 三角形索引（相对每粒子顶点）
+struct Field {
+    glm::ivec3 cells_{0};
+    glm::vec3 origin_{0.0f};
+    glm::vec3 cell_size_{0.0f};
+    std::vector<float> corner_density_;
 };
 
-const SphereMesh& icosphere() {
-    static const SphereMesh mesh = [] {
-        // 基础 icosahedron
-        const float t = (1.0f + std::sqrt(5.0f)) / 2.0f;
-        std::vector<glm::vec3> directions = {
-            {-1, t, 0},  {1, t, 0},  {-1, -t, 0}, {1, -t, 0},
-            {0, -1, t},  {0, 1, t},  {0, -1, -t}, {0, 1, -t},
-            {t, 0, -1},  {t, 0, 1},  {-t, 0, -1}, {-t, 0, 1},
-        };
-        for (glm::vec3& direction : directions) {
-            direction = glm::normalize(direction);
-        }
-        const std::uint32_t base_faces[20][3] = {
-            {0, 11, 5}, {0, 5, 1},  {0, 1, 7},  {0, 7, 10}, {0, 10, 11},
-            {1, 5, 9},  {5, 11, 4}, {11, 10, 2},{10, 7, 6}, {7, 1, 8},
-            {3, 9, 4},  {3, 4, 2},  {3, 2, 6},  {3, 6, 8},  {3, 8, 9},
-            {4, 9, 5},  {2, 4, 11}, {6, 2, 10}, {8, 6, 7},  {9, 8, 1},
-        };
+std::size_t cornerIndex(const Field& field, int x, int y, int z) {
+    return (static_cast<std::size_t>(z) * static_cast<std::size_t>(field.cells_.y + 1) +
+            static_cast<std::size_t>(y)) *
+               static_cast<std::size_t>(field.cells_.x + 1) +
+           static_cast<std::size_t>(x);
+}
 
-        // 每边中点归一化后一分为四
-        std::vector<std::pair<std::uint64_t, std::uint32_t>> midpoint_cache;
-        auto midpoint = [&](std::uint32_t a, std::uint32_t b) {
-            const std::uint64_t key =
-                (static_cast<std::uint64_t>(std::min(a, b)) << 32) | std::max(a, b);
-            for (const auto& [existing_key, index] : midpoint_cache) {
-                if (existing_key == key) {
-                    return index;
-                }
+float cornerDensity(const Field& field, int x, int y, int z) {
+    const int cx = std::clamp(x, 0, field.cells_.x);
+    const int cy = std::clamp(y, 0, field.cells_.y);
+    const int cz = std::clamp(z, 0, field.cells_.z);
+    return field.corner_density_[cornerIndex(field, cx, cy, cz)];
+}
+
+// 采样密度场（含边距的固定区域）
+void sampleField(const Water& water, const NeighborGrid& grid, const KernelConstants& kernel,
+                 Field& field) {
+    const int nx = field.cells_.x + 1;
+    const int ny = field.cells_.y + 1;
+    const int nz = field.cells_.z + 1;
+    field.corner_density_.resize(static_cast<std::size_t>(nx) * ny * nz);
+
+    for (int z = 0; z < nz; ++z) {
+        for (int y = 0; y < ny; ++y) {
+            for (int x = 0; x < nx; ++x) {
+                const glm::vec3 point =
+                    field.origin_ + glm::vec3(static_cast<float>(x), static_cast<float>(y),
+                                              static_cast<float>(z)) *
+                                        field.cell_size_;
+                float density = 0.0f;
+                forEachNeighbor(water, grid, point, [&](std::uint32_t index) {
+                    const glm::vec3 offset = point - water.particles_[index].position_;
+                    density += kernelPoly6(kernel, glm::dot(offset, offset));
+                });
+                field.corner_density_[cornerIndex(field, x, y, z)] = density;
             }
-            directions.push_back(glm::normalize(directions[a] + directions[b]));
-            const std::uint32_t index = static_cast<std::uint32_t>(directions.size() - 1);
-            midpoint_cache.emplace_back(key, index);
-            return index;
-        };
-
-        std::vector<std::uint32_t> faces;
-        faces.reserve(20 * 12);
-        for (const auto& base : base_faces) {
-            const std::uint32_t a = midpoint(base[0], base[1]);
-            const std::uint32_t b = midpoint(base[1], base[2]);
-            const std::uint32_t c = midpoint(base[2], base[0]);
-            faces.insert(faces.end(), {base[0], a, c, base[1], b, a, base[2], c, b, a, b, c});
-        }
-        return SphereMesh{std::move(directions), std::move(faces)};
-    }();
-    return mesh;
-}
-
-// 高度/速度 → 水色（低速深蓝、高速亮青白）
-glm::vec3 dropletColor(const Water::Particle& particle) {
-    const float speed = glm::length(particle.velocity_);
-    const float level = std::clamp(speed / 4.0f, 0.0f, 1.0f);
-    return {0.12f + 0.45f * level, 0.40f + 0.40f * level, 0.70f + 0.28f * level};
-}
-
-// 填充渲染顶点（不依赖网格，初始化时也用）
-// 球面伪光照：管线没有光照/透明，靠顶点色按法线做漫反射 + 高光，
-// 让每颗水珠呈现上亮下暗的球体感（否则纯色球会像塑料珠）。
-void fillVertices(Water& water) {
-    const auto& directions = icosphere().directions_;
-    const float radius = water.render_radius_;
-    const glm::vec3 light_direction = glm::normalize(glm::vec3(0.35f, 1.0f, 0.25f));
-    for (std::size_t i = 0; i < water.particles_.size(); ++i) {
-        const Water::Particle& particle = water.particles_[i];
-        const glm::vec3 base_color = dropletColor(particle);
-        for (std::size_t v = 0; v < directions.size(); ++v) {
-            ow::gfx::Vertex& vertex = water.vertices_[i * directions.size() + v];
-            vertex.position_ = particle.position_ + directions[v] * radius;
-            const float diffuse =
-                0.45f + 0.55f * std::max(glm::dot(directions[v], light_direction), 0.0f);
-            const float specular =
-                std::pow(std::max(glm::dot(directions[v], light_direction), 0.0f), 18.0f) * 0.45f;
-            vertex.color_ = base_color * diffuse + glm::vec3(specular);
         }
     }
 }
 
-void syncVertices(Water& water) {
+// Surface Nets：每个含表面的 cell 一个顶点，跨阈值体素边连接 4 个 cell 成 quad
+void extractSurface(const Field& field, float iso, std::vector<ow::gfx::Vertex>& vertices,
+                    std::vector<std::uint32_t>& indices) {
+    vertices.clear();
+    indices.clear();
+    const glm::ivec3 cells = field.cells_;
+    std::vector<std::int32_t> cell_vertices(
+        static_cast<std::size_t>(cells.x) * cells.y * cells.z, -1);
+    const auto cellIndex = [&](int x, int y, int z) {
+        return (static_cast<std::size_t>(z) * cells.y + y) * cells.x + x;
+    };
+
+    const glm::vec3 light = glm::normalize(glm::vec3(0.35f, 1.0f, 0.25f));
+    const glm::vec3 base_color(0.15f, 0.45f, 0.75f);
+
+    static const glm::ivec3 CORNERS[8] = {{0, 0, 0}, {1, 0, 0}, {1, 0, 1}, {0, 0, 1},
+                                          {0, 1, 0}, {1, 1, 0}, {1, 1, 1}, {0, 1, 1}};
+    static const int EDGES[12][2] = {{0, 1}, {1, 2}, {2, 3}, {3, 0}, {4, 5}, {5, 6},
+                                     {6, 7}, {7, 4}, {0, 4}, {1, 5}, {2, 6}, {3, 7}};
+
+    // 1. cell 顶点（8 角点跨越等值面时）
+    for (int z = 0; z < cells.z; ++z) {
+        for (int y = 0; y < cells.y; ++y) {
+            for (int x = 0; x < cells.x; ++x) {
+                float density[8];
+                bool all_inside = true;
+                bool all_outside = true;
+                for (int i = 0; i < 8; ++i) {
+                    const glm::ivec3 c = glm::ivec3(x, y, z) + CORNERS[i];
+                    density[i] = cornerDensity(field, c.x, c.y, c.z);
+                    if (density[i] > iso) {
+                        all_outside = false;
+                    } else {
+                        all_inside = false;
+                    }
+                }
+                if (all_inside || all_outside) {
+                    continue;
+                }
+
+                glm::vec3 position(0.0f);
+                int crossings = 0;
+                for (const auto& edge : EDGES) {
+                    const int a = edge[0];
+                    const int b = edge[1];
+                    if ((density[a] > iso) == (density[b] > iso)) {
+                        continue;
+                    }
+                    const glm::vec3 corner_a =
+                        field.origin_ +
+                        glm::vec3(glm::ivec3(x, y, z) + CORNERS[a]) * field.cell_size_;
+                    const glm::vec3 corner_b =
+                        field.origin_ +
+                        glm::vec3(glm::ivec3(x, y, z) + CORNERS[b]) * field.cell_size_;
+                    const float t = (iso - density[a]) / (density[b] - density[a]);
+                    position += corner_a + (corner_b - corner_a) * t;
+                    ++crossings;
+                }
+                position /= static_cast<float>(crossings);
+
+                const glm::vec3 gradient(
+                    cornerDensity(field, x + 1, y, z) - cornerDensity(field, x - 1, y, z),
+                    cornerDensity(field, x, y + 1, z) - cornerDensity(field, x, y - 1, z),
+                    cornerDensity(field, x, y, z + 1) - cornerDensity(field, x, y, z - 1));
+                const float gradient_length = glm::length(gradient);
+                const glm::vec3 normal =
+                    gradient_length > 1e-6f ? -gradient / gradient_length
+                                            : glm::vec3(0.0f, 1.0f, 0.0f);
+
+                const float diffuse = 0.5f + 0.5f * std::max(glm::dot(normal, light), 0.0f);
+                const float specular =
+                    std::pow(std::max(glm::dot(normal, light), 0.0f), 20.0f) * 0.35f;
+
+                ow::gfx::Vertex vertex;
+                vertex.position_ = position;
+                vertex.color_ = base_color * diffuse + glm::vec3(specular);
+                cell_vertices[cellIndex(x, y, z)] = static_cast<std::int32_t>(vertices.size());
+                vertices.push_back(vertex);
+            }
+        }
+    }
+
+    // 2. quads：对每条跨阈值的体素边，连接包围它的 4 个 cell 顶点
+    const auto emitQuad = [&](std::int32_t c0, std::int32_t c1, std::int32_t c2,
+                              std::int32_t c3) {
+        if (indices.size() + 6 > 196608) {
+            return;
+        }
+        indices.push_back(static_cast<std::uint32_t>(c0));
+        indices.push_back(static_cast<std::uint32_t>(c1));
+        indices.push_back(static_cast<std::uint32_t>(c2));
+        indices.push_back(static_cast<std::uint32_t>(c0));
+        indices.push_back(static_cast<std::uint32_t>(c2));
+        indices.push_back(static_cast<std::uint32_t>(c3));
+    };
+    const auto hasAll = [&](std::int32_t a, std::int32_t b, std::int32_t c, std::int32_t d) {
+        return a >= 0 && b >= 0 && c >= 0 && d >= 0;
+    };
+
+    // x 方向体素边：角点 (x,y,z)-(x+1,y,z)
+    for (int z = 1; z < cells.z; ++z) {
+        for (int y = 1; y < cells.y; ++y) {
+            for (int x = 0; x < cells.x; ++x) {
+                const bool inside_a = cornerDensity(field, x, y, z) > iso;
+                const bool inside_b = cornerDensity(field, x + 1, y, z) > iso;
+                if (inside_a == inside_b) {
+                    continue;
+                }
+                const std::int32_t c0 = cell_vertices[cellIndex(x, y - 1, z - 1)];
+                const std::int32_t c1 = cell_vertices[cellIndex(x, y, z - 1)];
+                const std::int32_t c2 = cell_vertices[cellIndex(x, y, z)];
+                const std::int32_t c3 = cell_vertices[cellIndex(x, y - 1, z)];
+                if (!hasAll(c0, c1, c2, c3)) {
+                    continue;
+                }
+                if (inside_a) {
+                    emitQuad(c0, c1, c2, c3);
+                } else {
+                    emitQuad(c3, c2, c1, c0);
+                }
+            }
+        }
+    }
+    // y 方向体素边：角点 (x,y,z)-(x,y+1,z)
+    for (int z = 1; z < cells.z; ++z) {
+        for (int y = 0; y < cells.y; ++y) {
+            for (int x = 1; x < cells.x; ++x) {
+                const bool inside_a = cornerDensity(field, x, y, z) > iso;
+                const bool inside_b = cornerDensity(field, x, y + 1, z) > iso;
+                if (inside_a == inside_b) {
+                    continue;
+                }
+                const std::int32_t c0 = cell_vertices[cellIndex(x - 1, y, z - 1)];
+                const std::int32_t c1 = cell_vertices[cellIndex(x, y, z - 1)];
+                const std::int32_t c2 = cell_vertices[cellIndex(x, y, z)];
+                const std::int32_t c3 = cell_vertices[cellIndex(x - 1, y, z)];
+                if (!hasAll(c0, c1, c2, c3)) {
+                    continue;
+                }
+                if (inside_a) {
+                    emitQuad(c0, c1, c2, c3);
+                } else {
+                    emitQuad(c3, c2, c1, c0);
+                }
+            }
+        }
+    }
+    // z 方向体素边：角点 (x,y,z)-(x,y,z+1)
+    for (int z = 0; z < cells.z; ++z) {
+        for (int y = 1; y < cells.y; ++y) {
+            for (int x = 1; x < cells.x; ++x) {
+                const bool inside_a = cornerDensity(field, x, y, z) > iso;
+                const bool inside_b = cornerDensity(field, x, y, z + 1) > iso;
+                if (inside_a == inside_b) {
+                    continue;
+                }
+                const std::int32_t c0 = cell_vertices[cellIndex(x - 1, y - 1, z)];
+                const std::int32_t c1 = cell_vertices[cellIndex(x, y - 1, z)];
+                const std::int32_t c2 = cell_vertices[cellIndex(x, y, z)];
+                const std::int32_t c3 = cell_vertices[cellIndex(x - 1, y, z)];
+                if (!hasAll(c0, c1, c2, c3)) {
+                    continue;
+                }
+                if (inside_a) {
+                    emitQuad(c0, c1, c2, c3);
+                } else {
+                    emitQuad(c3, c2, c1, c0);
+                }
+            }
+        }
+    }
+}
+
+// 重建水面网格（密度场 → 等值面 → 上传）
+void rebuildSurface(Water& water) {
     if (water.mesh_ == nullptr) {
         return;
     }
-    fillVertices(water);
-    water.mesh_->updateVertices(water.vertices_);
+    std::vector<ow::gfx::Vertex> vertices;
+    std::vector<std::uint32_t> indices;
+    buildSurface(water, vertices, indices);
+    water.mesh_->updateGeometry(vertices, indices);
 }
 
 } // namespace
+
+void buildSurface(const Water& water, std::vector<ow::gfx::Vertex>& vertices,
+                  std::vector<std::uint32_t>& indices) {
+    const KernelConstants kernel(water.kernel_radius_);
+    NeighborGrid grid;
+    buildNeighborGrid(water, grid, false);
+
+    Field field;
+    field.cells_ = {water.field_cells_xz_, water.field_cells_y_, water.field_cells_xz_};
+    field.cell_size_ = {water.field_extent_xz_ / static_cast<float>(field.cells_.x),
+                        water.field_extent_y_ / static_cast<float>(field.cells_.y),
+                        water.field_extent_xz_ / static_cast<float>(field.cells_.z)};
+    field.origin_ = {water.spawn_center_.x - water.field_extent_xz_ * 0.5f, 0.0f,
+                     water.spawn_center_.z - water.field_extent_xz_ * 0.5f};
+
+    sampleField(water, grid, kernel, field);
+    extractSurface(field, water.rest_density_ * water.iso_threshold_, vertices, indices);
+}
 
 void resetParticles(Water& water) {
     water.particles_.clear();
@@ -393,11 +542,11 @@ void resetParticles(Water& water) {
         for (int y = 0; y < per_axis; ++y) {
             for (int x = 0; x < per_axis; ++x) {
                 Water::Particle particle;
-                particle.position_ = water.spawn_center_ +
-                                     glm::vec3{static_cast<float>(x) - half,
-                                               static_cast<float>(y) - half,
-                                               static_cast<float>(z) - half} *
-                                         spacing;
+                particle.position_ =
+                    water.spawn_center_ +
+                    glm::vec3{static_cast<float>(x) - half, static_cast<float>(y) - half,
+                              static_cast<float>(z) - half} *
+                        spacing;
                 water.particles_.push_back(particle);
             }
         }
@@ -405,8 +554,7 @@ void resetParticles(Water& water) {
     water.accumulator_ = 0.0f;
 
     // 参考密度标定：取空间上最接近 spawn_center_ 的粒子（内部粒子）的初始密度。
-    // 注意不能用索引中点——排列顺序下它通常在边缘，邻居少、密度偏低，
-    // 会导致所有内部粒子 C > 0 而被强排斥（数值爆炸）。
+    // 不能用索引中点——排列顺序下它通常在边缘，密度低估会让内部粒子被强排斥（爆炸）。
     std::size_t center_index = 0;
     float best_distance2 = 1e9f;
     for (std::size_t i = 0; i < water.particles_.size(); ++i) {
@@ -431,26 +579,10 @@ void resetParticles(Water& water) {
 
 void initializeWater(Water& water, ow::rhi::Device& device) {
     resetParticles(water);
-
-    // 顶点：每粒子 42 个（细分 icosphere）；索引固定
-    const SphereMesh& sphere = icosphere();
-    water.vertices_.assign(water.particles_.size() * sphere.directions_.size(),
-                           ow::gfx::Vertex{});
-
-    std::vector<std::uint32_t> indices;
-    indices.reserve(water.particles_.size() * sphere.faces_.size());
-    for (std::size_t i = 0; i < water.particles_.size(); ++i) {
-        const std::uint32_t base = static_cast<std::uint32_t>(i * sphere.directions_.size());
-        for (const std::uint32_t face_index : sphere.faces_) {
-            indices.push_back(base + face_index);
-        }
-    }
-
-    // 初始顶点位置（避免首帧渲染在原点）
-    fillVertices(water);
-    water.mesh_ = ow::gfx::Mesh::createDynamic(device, water.vertices_, indices);
-    OW_LOG_INFO("[water] SPH 渲染网格：{} 顶点，{} 索引", water.vertices_.size(),
-                indices.size());
+    // Surface Nets 网格：容量固定、每步重建顶点/索引
+    water.mesh_ = ow::gfx::Mesh::createDynamicGeometry(device, 32768, 196608);
+    OW_LOG_INFO("[water] 等值面网格已创建（Surface Nets，{}×{}×{} 采样）",
+                water.field_cells_xz_, water.field_cells_y_, water.field_cells_xz_);
 }
 
 void stepWater(Water& water, float delta_seconds) {
@@ -465,7 +597,7 @@ void stepWater(Water& water, float delta_seconds) {
         ++steps;
     }
     if (steps > 0) {
-        syncVertices(water);
+        rebuildSurface(water);
     }
 }
 
@@ -476,7 +608,7 @@ namespace {
 struct WaterModule final : ow::plugin::Module {
     void onStart(const ow::plugin::Context& context) override {
         (void)context;
-        OW_LOG_INFO("[water] SPH 粒子流体启动（PBF）");
+        OW_LOG_INFO("[water] SPH 粒子流体启动（PBF + Surface Nets）");
     }
 
     void onUpdate(const ow::plugin::Context& context, float delta_seconds) override {

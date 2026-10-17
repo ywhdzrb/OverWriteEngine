@@ -92,6 +92,34 @@ int main() {
     const float average_nearest = nearest_sum / static_cast<float>(water.particles_.size());
     check(average_nearest > 0.03f, "粒子不整体塌缩（平均最近邻距离受约束）");
 
+    // 4. Surface Nets 等值面几何（纯 CPU）
+    {
+        std::vector<ow::gfx::Vertex> vertices;
+        std::vector<std::uint32_t> indices;
+        water_plugin::buildSurface(water, vertices, indices);
+        check(!vertices.empty(), "等值面应生成顶点");
+        check(!indices.empty() && indices.size() % 3 == 0, "等值面应生成完整三角形");
+        bool bounds_ok = true;
+        for (const auto& vertex : vertices) {
+            const glm::vec3& p = vertex.position_;
+            if (p.x < water.spawn_center_.x - water.field_extent_xz_ ||
+                p.x > water.spawn_center_.x + water.field_extent_xz_ ||
+                p.z < water.spawn_center_.z - water.field_extent_xz_ ||
+                p.z > water.spawn_center_.z + water.field_extent_xz_ || p.y < -0.5f ||
+                p.y > water.field_extent_y_ + 1.0f) {
+                bounds_ok = false;
+            }
+        }
+        check(bounds_ok, "等值面顶点应落在采样区域内");
+        bool indices_ok = true;
+        for (const std::uint32_t index : indices) {
+            if (index >= vertices.size()) {
+                indices_ok = false;
+            }
+        }
+        check(indices_ok, "三角形索引应在顶点范围内");
+    }
+
     if (g_failures == 0) {
         std::fprintf(stderr, "[OK] 水体插件自检全部通过（SPH/PBF）\n");
         return 0;
