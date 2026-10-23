@@ -39,7 +39,7 @@ int main() {
 
     // 纯 CPU 初始化（不建渲染网格）
     water_plugin::resetParticles(water);
-    check(water.particles_.size() == 343, "初始化 7³ = 343 个粒子");
+    check(water.particles_.size() == 1000, "初始化 10³ = 1000 个粒子");
     check(water.rest_density_ > 0.0f, "参考密度已按初始排列标定");
 
     const float initial_mean = meanHeight(water);

@@ -7,7 +7,7 @@ cmake_minimum_required(VERSION 3.28)
 project(OverWriteEngine
     VERSION 0.1.0
     DESCRIPTION "自研游戏引擎"
-    LANGUAGES CXX
+    LANGUAGES C CXX
 )
 
 set(CMAKE_CXX_STANDARD 20)
@@ -39,6 +39,36 @@ target_compile_options(Jolt PRIVATE -O2)
 # 统一警告策略（面向 clang/gcc；移植 MSVC 时另做分支）
 set(OW_WARNINGS -Wall -Wextra -Wpedantic)
 
+# Lua 5.4（vendored 源码，脚本系统用）；排除解释器/编译器入口
+file(GLOB LUA_SOURCES CONFIGURE_DEPENDS third_party/lua-src/src/*.c)
+list(FILTER LUA_SOURCES EXCLUDE REGEX "/(lua|luac|onelua)\\.c$")
+add_library(lua54 STATIC ${LUA_SOURCES})
+target_include_directories(lua54 PUBLIC third_party/lua-src/src)
+target_compile_definitions(lua54 PRIVATE LUA_USE_LINUX)
+target_compile_options(lua54 PRIVATE -w)
+target_link_libraries(lua54 PUBLIC ${CMAKE_DL_LIBS})
+
+# ufbx（vendored 单文件 C 库；FBX 二进制/ASCII 解析）
+add_library(ufbx STATIC third_party/ufbx/ufbx.c)
+target_include_directories(ufbx PUBLIC third_party/ufbx)
+target_compile_options(ufbx PRIVATE -w)
+
+# Dear ImGui（vendored；调试叠加层用 SDL3 + Vulkan 后端）
+add_library(imgui STATIC
+    third_party/imgui-src/imgui.cpp
+    third_party/imgui-src/imgui_draw.cpp
+    third_party/imgui-src/imgui_tables.cpp
+    third_party/imgui-src/imgui_widgets.cpp
+    third_party/imgui-src/backends/imgui_impl_sdl3.cpp
+    third_party/imgui-src/backends/imgui_impl_vulkan.cpp
+)
+target_include_directories(imgui PUBLIC
+    third_party/imgui-src
+    third_party/imgui-src/backends
+)
+target_link_libraries(imgui PUBLIC SDL3::SDL3 Vulkan::Vulkan)
+target_compile_options(imgui PRIVATE -w)
+
 # 无显式指定时默认 RelWithDebInfo：开发期兼顾优化与可调试
 if(NOT CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPES)
     set(CMAKE_BUILD_TYPE RelWithDebInfo CACHE STRING "构建类型" FORCE)
@@ -55,17 +85,38 @@ add_library(ow_engine STATIC
     src/input.cpp
     src/plugin/registry.cpp
     src/scene/scene.cpp
+    src/scene/serialize.cpp
+    src/physics/world.cpp
+    src/audio/audio.cpp
+    src/audio/miniaudio_impl.cpp
+    src/script/script_engine.cpp
     src/rhi/vulkan/vulkan_context.cpp
     src/rhi/vulkan/vulkan_swapchain.cpp
     src/rhi/vulkan/vulkan_device.cpp
     src/gfx/platform.cpp
     src/gfx/window.cpp
     src/gfx/mesh.cpp
+    src/gfx/mesh_loader.cpp
+    src/gfx/mesh_component.cpp
+    src/gfx/texture.cpp
     src/gfx/renderer.cpp
     src/gfx/camera.cpp
+    src/debug/overlay.cpp
 )
-target_include_directories(ow_engine PUBLIC include)
+target_include_directories(ow_engine
+    PUBLIC include
+    PUBLIC third_party
+    PUBLIC third_party/lua-src/src
+    PUBLIC third_party/sol2/include
+    PRIVATE third_party/stb third_party/tinyobj third_party/miniaudio third_party/cgltf
+            third_party/ufbx
+)
 target_compile_options(ow_engine PRIVATE ${OW_WARNINGS})
+# 第三方单头实现：关闭本文件警告（miniaudio 体积大、告警多）
+set_source_files_properties(src/audio/miniaudio_impl.cpp PROPERTIES COMPILE_OPTIONS "-w")
+# tinyobjloader 头文件在 C++20 下会产生少量第三方警告（非项目代码）
+set_source_files_properties(src/gfx/mesh_loader.cpp PROPERTIES
+    COMPILE_OPTIONS "-Wno-invalid-constexpr;-Wno-unused-function")
 
 # 版本宏以 project() VERSION 为唯一真相源，编译期注入（头文件不手写版本号）
 target_compile_definitions(ow_engine PUBLIC
@@ -80,13 +131,20 @@ target_link_libraries(ow_engine PUBLIC
     Vulkan::Vulkan
     SDL3::SDL3
     glm::glm
+    Jolt
+    lua54
+    ufbx
+    ${CMAKE_DL_LIBS}
+    pthread
+    m
 )
+target_link_libraries(ow_engine PRIVATE imgui)
 
 # 着色器：构建期编译 GLSL → SPIR-V，输出到 build/shaders（运行时按路径加载）
 find_program(GLSLC_EXECUTABLE glslc REQUIRED)
 set(OW_SHADER_DIR ${CMAKE_BINARY_DIR}/shaders)
 set(OW_SHADER_OUTPUTS)
-foreach(shader_file shaders/object.vert shaders/object.frag)
+foreach(shader_file shaders/object.vert shaders/object.frag shaders/pbr.frag shaders/toon.frag)
     get_filename_component(shader_name ${shader_file} NAME)
     set(spirv_file ${OW_SHADER_DIR}/${shader_name}.spv)
     add_custom_command(
@@ -103,7 +161,7 @@ add_custom_target(ow_shaders DEPENDS ${OW_SHADER_OUTPUTS})
 
 # 内置插件：物理模拟（重力 + 地面碰撞）与自动旋转（组件注册随插件生效）
 add_library(ow_plugin_physics OBJECT plugins/physics/physics_plugin.cpp)
-target_link_libraries(ow_plugin_physics PUBLIC ow_engine Jolt)
+target_link_libraries(ow_plugin_physics PUBLIC ow_engine)
 target_include_directories(ow_plugin_physics PUBLIC plugins/physics)
 target_compile_options(ow_plugin_physics PRIVATE ${OW_WARNINGS})
 
@@ -111,6 +169,33 @@ add_library(ow_plugin_spin OBJECT plugins/spin/spin_plugin.cpp)
 target_link_libraries(ow_plugin_spin PUBLIC ow_engine)
 target_include_directories(ow_plugin_spin PUBLIC plugins/spin)
 target_compile_options(ow_plugin_spin PRIVATE ${OW_WARNINGS})
+
+# 物理扩展插件：约束 / 触发区 / 角色控制器（共用 Context.physics）
+add_library(ow_plugin_joints OBJECT plugins/physics_joints/joints_plugin.cpp)
+target_link_libraries(ow_plugin_joints PUBLIC ow_engine)
+target_include_directories(ow_plugin_joints PUBLIC plugins/physics_joints)
+target_compile_options(ow_plugin_joints PRIVATE ${OW_WARNINGS})
+
+add_library(ow_plugin_sensor OBJECT plugins/physics_sensor/sensor_plugin.cpp)
+target_link_libraries(ow_plugin_sensor PUBLIC ow_engine)
+target_include_directories(ow_plugin_sensor PUBLIC plugins/physics_sensor)
+target_compile_options(ow_plugin_sensor PRIVATE ${OW_WARNINGS})
+
+add_library(ow_plugin_character OBJECT plugins/physics_character/character_plugin.cpp)
+target_link_libraries(ow_plugin_character PUBLIC ow_engine)
+target_include_directories(ow_plugin_character PUBLIC plugins/physics_character)
+target_compile_options(ow_plugin_character PRIVATE ${OW_WARNINGS})
+
+# 渲染风格插件：PBR（写实）与 NPR（Toon）材质预设 + 光照基线
+add_library(ow_plugin_render_pbr OBJECT plugins/render_pbr/render_pbr.cpp)
+target_link_libraries(ow_plugin_render_pbr PUBLIC ow_engine)
+target_include_directories(ow_plugin_render_pbr PUBLIC plugins/render_pbr)
+target_compile_options(ow_plugin_render_pbr PRIVATE ${OW_WARNINGS})
+
+add_library(ow_plugin_render_npr OBJECT plugins/render_npr/render_npr.cpp)
+target_link_libraries(ow_plugin_render_npr PUBLIC ow_engine)
+target_include_directories(ow_plugin_render_npr PUBLIC plugins/render_npr)
+target_compile_options(ow_plugin_render_npr PRIVATE ${OW_WARNINGS})
 
 # 内置插件：水体模拟（动态波浪水面）
 add_library(ow_plugin_water OBJECT plugins/water/water_plugin.cpp)
@@ -124,19 +209,83 @@ add_executable(ow_sandbox examples/sandbox/main.cpp)
 target_link_libraries(ow_sandbox PRIVATE ow_engine)
 target_compile_options(ow_sandbox PRIVATE ${OW_WARNINGS})
 add_dependencies(ow_sandbox ow_shaders)
-target_compile_definitions(ow_sandbox PRIVATE OW_SHADER_DIR="${OW_SHADER_DIR}")
+target_compile_definitions(ow_sandbox PRIVATE
+    OW_SHADER_DIR="${OW_SHADER_DIR}"
+    OW_ASSET_DIR="${CMAKE_CURRENT_SOURCE_DIR}/examples/assets"
+)
 
-# 第一人称示例：棋盘场景 + 鼠标视角 + WASD 移动 + 物理/旋转/水体插件
+# 第一人称示例：纹理/光照/透明 + 物理 + 旋转 + 音频 + 脚本 + 调试 UI + 场景存读
 add_executable(ow_first_person examples/first_person/main.cpp)
-target_link_libraries(ow_first_person PRIVATE ow_engine ow_plugin_physics ow_plugin_spin)
+target_link_libraries(ow_first_person PRIVATE ow_engine ow_plugin_physics ow_plugin_spin imgui)
 target_compile_options(ow_first_person PRIVATE ${OW_WARNINGS})
 add_dependencies(ow_first_person ow_shaders)
-target_compile_definitions(ow_first_person PRIVATE OW_SHADER_DIR="${OW_SHADER_DIR}")
+target_compile_definitions(ow_first_person PRIVATE
+    OW_SHADER_DIR="${OW_SHADER_DIR}"
+    OW_ASSET_DIR="${CMAKE_CURRENT_SOURCE_DIR}/examples/assets"
+)
+
+# 物理游乐场示例：刚体形状 / 距离约束 / 铰链 / 触发区 / 角色控制器
+add_executable(ow_physics_playground examples/physics_playground/main.cpp)
+target_link_libraries(ow_physics_playground PRIVATE
+    ow_engine ow_plugin_physics ow_plugin_joints ow_plugin_sensor ow_plugin_character)
+target_compile_options(ow_physics_playground PRIVATE ${OW_WARNINGS})
+add_dependencies(ow_physics_playground ow_shaders)
+target_compile_definitions(ow_physics_playground PRIVATE
+    OW_SHADER_DIR="${OW_SHADER_DIR}"
+    OW_ASSET_DIR="${CMAKE_CURRENT_SOURCE_DIR}/examples/assets"
+)
+
+# 水体 SPH 示例：PBF 粒子流体 + Surface Nets 等值面
+add_executable(ow_water_demo examples/water_demo/main.cpp)
+target_link_libraries(ow_water_demo PRIVATE ow_engine ow_plugin_water)
+target_compile_options(ow_water_demo PRIVATE ${OW_WARNINGS})
+add_dependencies(ow_water_demo ow_shaders)
+target_compile_definitions(ow_water_demo PRIVATE
+    OW_SHADER_DIR="${OW_SHADER_DIR}"
+    OW_ASSET_DIR="${CMAKE_CURRENT_SOURCE_DIR}/examples/assets"
+)
+
+# Demo 游戏：第一人称物理射击场（角色/刚体/水体/音频/脚本/HUD）
+add_executable(ow_shooter examples/shooter/main.cpp)
+target_link_libraries(ow_shooter PRIVATE
+    ow_engine ow_plugin_physics ow_plugin_character ow_plugin_water imgui)
+target_compile_options(ow_shooter PRIVATE ${OW_WARNINGS})
+add_dependencies(ow_shooter ow_shaders)
+target_compile_definitions(ow_shooter PRIVATE
+    OW_SHADER_DIR="${OW_SHADER_DIR}"
+    OW_ASSET_DIR="${CMAKE_CURRENT_SOURCE_DIR}/examples/assets"
+)
+
+# 渲染风格对比：PBR（写实）与 NPR/Toon（风格化）
+add_executable(ow_render_styles examples/render_styles/main.cpp)
+target_link_libraries(ow_render_styles PRIVATE
+    ow_engine ow_plugin_render_pbr ow_plugin_render_npr imgui)
+target_compile_options(ow_render_styles PRIVATE ${OW_WARNINGS})
+add_dependencies(ow_render_styles ow_shaders)
+target_compile_definitions(ow_render_styles PRIVATE
+    OW_SHADER_DIR="${OW_SHADER_DIR}"
+    OW_ASSET_DIR="${CMAKE_CURRENT_SOURCE_DIR}/examples/assets"
+)
+
+# 模型格式示例：OBJ / GLB / FBX 同场景加载
+add_executable(ow_model_viewer examples/model_viewer/main.cpp)
+target_link_libraries(ow_model_viewer PRIVATE ow_engine imgui)
+target_compile_options(ow_model_viewer PRIVATE ${OW_WARNINGS})
+add_dependencies(ow_model_viewer ow_shaders)
+target_compile_definitions(ow_model_viewer PRIVATE
+    OW_SHADER_DIR="${OW_SHADER_DIR}"
+    OW_ASSET_DIR="${CMAKE_CURRENT_SOURCE_DIR}/examples/assets"
+)
 
 # 示例插件：OBJECT 库（STATIC 归档会丢弃未被引用 TU 的静态初始化器，注册会丢失）
 add_library(ow_plugin_hello OBJECT examples/plugins/hello_plugin/hello_plugin.cpp)
 target_link_libraries(ow_plugin_hello PUBLIC ow_engine)
 target_compile_options(ow_plugin_hello PRIVATE ${OW_WARNINGS})
+
+# 性能基线工具（不注册为测试；改动前后对比用）
+add_executable(ow_bench_perf tools/bench_perf.cpp)
+target_link_libraries(ow_bench_perf PRIVATE ow_engine ow_plugin_water)
+target_compile_options(ow_bench_perf PRIVATE ${OW_WARNINGS})
 
 # 单元测试：include(CTest) 提供 BUILD_TESTING 开关（默认开启）
 include(CTest)
@@ -180,4 +329,48 @@ if(BUILD_TESTING)
     target_link_libraries(test_water_plugin PRIVATE ow_engine ow_plugin_water)
     target_compile_options(test_water_plugin PRIVATE ${OW_WARNINGS})
     add_test(NAME test_water_plugin COMMAND test_water_plugin)
+
+    add_executable(test_serialize tests/test_serialize.cpp)
+    target_link_libraries(test_serialize PRIVATE ow_engine)
+    target_compile_options(test_serialize PRIVATE ${OW_WARNINGS})
+    add_test(NAME test_serialize COMMAND test_serialize)
+
+    add_executable(test_script tests/test_script.cpp)
+    target_link_libraries(test_script PRIVATE ow_engine)
+    target_compile_options(test_script PRIVATE ${OW_WARNINGS})
+    add_test(NAME test_script COMMAND test_script)
+
+    add_executable(test_audio tests/test_audio.cpp)
+    target_link_libraries(test_audio PRIVATE ow_engine)
+    target_compile_options(test_audio PRIVATE ${OW_WARNINGS})
+    add_test(NAME test_audio COMMAND test_audio)
+
+    add_executable(test_physics_world tests/test_physics_world.cpp)
+    target_link_libraries(test_physics_world PRIVATE ow_engine)
+    target_compile_options(test_physics_world PRIVATE ${OW_WARNINGS})
+    add_test(NAME test_physics_world COMMAND test_physics_world)
+
+    add_executable(test_physics_extensions tests/test_physics_extensions.cpp)
+    target_link_libraries(test_physics_extensions PRIVATE
+        ow_engine ow_plugin_physics ow_plugin_joints ow_plugin_sensor ow_plugin_character)
+    target_compile_options(test_physics_extensions PRIVATE ${OW_WARNINGS})
+    add_test(NAME test_physics_extensions COMMAND test_physics_extensions)
+
+    add_executable(test_water_interaction tests/test_water_interaction.cpp)
+    target_link_libraries(test_water_interaction PRIVATE ow_engine ow_plugin_water)
+    target_compile_options(test_water_interaction PRIVATE ${OW_WARNINGS})
+    add_test(NAME test_water_interaction COMMAND test_water_interaction)
+
+    add_executable(test_render_styles tests/test_render_styles.cpp)
+    target_link_libraries(test_render_styles PRIVATE
+        ow_engine ow_plugin_render_pbr ow_plugin_render_npr)
+    target_compile_options(test_render_styles PRIVATE ${OW_WARNINGS})
+    add_test(NAME test_render_styles COMMAND test_render_styles)
+
+    add_executable(test_mesh_loading tests/test_mesh_loading.cpp)
+    target_link_libraries(test_mesh_loading PRIVATE ow_engine)
+    target_compile_options(test_mesh_loading PRIVATE ${OW_WARNINGS})
+    target_compile_definitions(test_mesh_loading PRIVATE
+        OW_ASSET_DIR="${CMAKE_CURRENT_SOURCE_DIR}/examples/assets")
+    add_test(NAME test_mesh_loading COMMAND test_mesh_loading)
 endif()

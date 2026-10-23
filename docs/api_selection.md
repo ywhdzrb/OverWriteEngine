@@ -11,13 +11,14 @@
 | 图形 / 计算 | Vulkan（C API + 自研 RAII 封装） | 系统 loader + 驱动 | 1.4.363 就绪 |
 | Shader | GLSL 源 → glslc → SPIR-V | pacman: shaderc | 已装 2026.4 |
 | 数学 | GLM | pacman: glm | 已装 1.0.3 |
-| 音频 | miniaudio | vendored 单头 | - |
-| 物理 | Jolt Physics（阶段二） | vendored 源码 | - |
-| UI / 调试 | Dear ImGui | vendored 源码 | - |
-| 模型加载 | tinyobjloader 一期 → cgltf / assimp 二期 | vendored | - |
-| 贴图解码 | stb_image | vendored 单头 | - |
+| 音频 | miniaudio | vendored 单头 | 已接入 |
+| 物理 | Jolt Physics（引擎设施 `ow::physics` + 插件族） | vendored 源码 | 已接入（刚体/约束/查询/角色） |
+| UI / 调试 | Dear ImGui 1.91.9b | vendored 源码 | 已接入 |
+| 模型加载 | tinyobjloader（OBJ）+ cgltf（glTF/GLB）+ ufbx（FBX） | vendored | 已接入（几何 + 节点变换） |
+| 贴图解码 | stb_image | vendored 单头 | 已接入 |
+| 场景序列化 | nlohmann/json | vendored 单头 | 已接入 |
 | 构建 | CMake + Ninja + Clang（C++20） | 已装 | cmake 4.4 / ninja 1.13 / clang 23 |
-| 脚本 | 暂缓（备选 Lua 5.4 + sol2） | - | 待决 |
+| 脚本 | Lua 5.4.8 + sol2 3.x | vendored 源码/头 | 已接入 |
 
 ## 各层选型与理由
 
@@ -51,10 +52,13 @@
 - 不选 SDL3 自带音频：不带解码器，迟早要补
 - 备选 SoLoud（更全的 3D 音频），有实际需求再换，接口留好
 
-### 物理：Jolt Physics（阶段二）
+### 物理：Jolt Physics（已接入）
 
 - 现代高性能力学库（Horizon Forbidden West 同款），维护活跃、结果确定
 - Arch 官方源没有（注意 `extra/jolt` 是同名电池监控工具，不是物理引擎），用源码 vendored + `add_subdirectory`
+- 封装成引擎设施 `ow::physics::World`（公共头无 Jolt 类型），插件族只依赖接口：
+  physics（刚体同步）/ physics_joints（约束）/ physics_sensor（触发区）/ physics_character（角色）
+- 单例约束：Jolt 的 Factory 与类型注册是进程级全局的，同一时刻只允许一个 World
 - 备选 Bullet、PhysX 均趋于停更，排除
 
 ### UI / 调试：Dear ImGui
@@ -75,10 +79,12 @@
 - 依赖策略：系统库（sdl3 / glm / vulkan）用 `find_package` / `pkg-config`；纯头文件库 vendored 进 `third_party/`
 - 调试链：validation layers（已装，开）+ RenderDoc（未装，建议 `pacman -S renderdoc`，抓帧用）
 
-### 脚本（待决）
+### 脚本：Lua 5.4 + sol2（已接入）
 
-- 一期不嵌。要嵌时首选 Lua 5.4 + sol2（轻、成熟、游戏行业标准）
-- 注意：脚本系统影响对象生命周期设计，接口隔离要早做，选型可以晚定
+- Lua 5.4.8 源码 vendored（编译为静态库），sol2 单头绑定
+- 只开放 base/string/math/table/os/coroutine：脚本不应任意读写文件（io）或操作调试库（debug）
+- 引擎绑定保持最小面：`ow.scene` / `ow.input` / `ow.log` / `ow.onUpdate`
+- 注意：脚本系统影响对象生命周期设计，句柄以 64 位整数传递，脚本侧只做 `exists` 检查后操作
 
 ## 本机实测快照（2026-10-17）
 
@@ -98,14 +104,17 @@ Vulkan（实例 / 设备 / 交换链 / RHI）
   ├─ GLSL ─ glslc ─→ SPIR-V ─→ 管线
   ├─ GLM（变换 / 矩阵，深度 0..1）
   ├─ stb_image / tinyobjloader → 顶点与贴图数据
-  └─ Dear ImGui（SDL3 + Vulkan 后端）→ debug overlay
+  ├─ Dear ImGui（SDL3 + Vulkan 后端）→ debug overlay
+  └─ Jolt 物理步进 → 变换写回
+Lua 5.4 + sol2：脚本 → 场景/输入/资产绑定（同进程主线程）
 miniaudio：独立线程混音，与渲染解耦
-阶段二：Jolt 物理步进 → 变换写回
+nlohmann/json：场景存读（组件编解码）
 ```
 
 ## 待决项
 
-1. 物理：一期接入还是阶段二？
-2. 脚本：嵌不嵌、何时嵌？
-3. 编辑器：ImGui 场景编辑器的优先级？
-4. RHI：先单后端直连，还是现在就抽接口层？（倾向先直连，等第二个需求出现再抽）
+1. 编辑器：ImGui 场景编辑器的优先级（当前调试面板只读统计 + 光照/场景操作）
+2. 模型格式：OBJ 之外何时升级 cgltf（glTF 2.0）
+3. 音频：是否需要 3D 空间化/混音总线（当前只有主音量与一次性音效）
+4. 渲染：阴影 / PBR / 后处理的优先级排序
+5. 脚本：热重载与更完整的 API 绑定范围

@@ -8,6 +8,7 @@
 #pragma once
 
 #include <cstdint>
+#include <functional>
 #include <string_view>
 
 struct SDL_Window;  // 前置声明：公共头不引入 SDL 头
@@ -65,9 +66,16 @@ public:
     // 窗口必须晚于渲染后端创建、早于其销毁。
     [[nodiscard]] void* nativeHandle() const noexcept;
 
+    // 原始事件接收器（调试 UI 用）：每条 SDL 事件在 pollEvent 内同步回调。
+    // native_event 指向 SDL_Event，仅回调期间有效；上层不得保存。
+    // 契约：接收器必须在本窗口销毁前移除（传空 function 清除）。
+    using EventSink = std::function<void(const void* native_event)>;
+    void setEventSink(EventSink sink);
+
 private:
     SDL_Window* handle_ = nullptr;
     bool close_requested_ = false;
+    EventSink event_sink_;
 };
 
 } // namespace ow::gfx

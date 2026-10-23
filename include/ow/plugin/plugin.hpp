@@ -31,6 +31,14 @@ namespace ow::input {
 class Input;
 }
 
+namespace ow::input {
+class Input;
+}
+
+namespace ow::physics {
+class World;
+}
+
 namespace ow::plugin {
 
 // 插件访问引擎服务的上下文：主程序接线时构造，回调时传入。
@@ -43,6 +51,8 @@ struct Context {
     rhi::Device* device = nullptr;    // 渲染后端（当前为 Vulkan）
     gfx::Renderer* renderer = nullptr;
     input::Input* input = nullptr;
+    // 物理世界（主程序创建；物理类插件使用，其他插件可忽略）
+    physics::World* physics = nullptr;
 };
 
 // 插件生命周期接口：插件实现它，通过 OW_PLUGIN 注册。

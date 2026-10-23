@@ -1,0 +1,52 @@
+// 材质：渲染器每次绘制使用的表面参数（基色/贴图/高光/透明度）。
+// 所有权：shared_ptr——同一材质可被多个实体复用；贴图为共享纹理。
+// 设计约束：
+//   - 只承载渲染需要的参数，不含游戏语义（不是"材质实例"系统，暂不支持参数动画）
+//   - alpha < 1 时渲染器走透明 pass（深度写关闭、按距离排序、双面光栅化）
+// 线程安全：创建后只读；修改参数请替换为新材质（渲染器不缓存材质状态）。
+
+#pragma once
+
+#include <cstdint>
+#include <memory>
+
+#include <glm/glm.hpp>
+
+#include "ow/gfx/texture.hpp"
+
+namespace ow::gfx {
+
+// 着色模型：材质决定实体走哪条管线
+enum class ShadingModel : std::uint8_t {
+    Lambert,  // 引擎默认：Blinn-Phong（现有示例的观感）
+    Pbr,      // 写实：GGX 微表面 + 金属度/粗糙度
+    Toon,     // 风格化：色阶 + 边缘光
+};
+
+struct Material {
+    std::shared_ptr<Texture> albedo_;             // 可空：仅用基色与顶点色
+    glm::vec3 base_color_{1.0f, 1.0f, 1.0f};      // 乘在贴图与顶点色之上
+    float alpha_ = 1.0f;                          // 1 = 不透明
+    float specular_ = 0.35f;                      // Lambert 高光强度 / Toon 高光强度
+    float shininess_ = 48.0f;                     // Lambert 高光指数
+    glm::vec2 uv_scale_{1.0f, 1.0f};              // 贴图平铺倍数（地面等大面积物体用）
+    // 透明物体是否双面渲染：玻璃球/薄壳用 true；水面用 false（避免内部面叠加出斑块）
+    bool double_sided_ = true;
+
+    ShadingModel shading_ = ShadingModel::Lambert;
+
+    // PBR（metallic workflow）
+    float metallic_ = 0.0f;
+    float roughness_ = 0.5f;
+    float ao_ = 1.0f;
+
+    // NPR（Toon）
+    float rim_ = 0.6f;        // 边缘光强度
+    float toon_steps_ = 3.0f;  // 光照色阶数量
+
+    [[nodiscard]] bool transparent() const noexcept {
+        return alpha_ < 0.999f;
+    }
+};
+
+} // namespace ow::gfx

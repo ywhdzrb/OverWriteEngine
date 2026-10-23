@@ -13,6 +13,7 @@
 
 #include <cstddef>
 #include <memory>
+#include <string>
 #include <string_view>
 #include <type_traits>
 #include <typeindex>
@@ -77,29 +78,67 @@ public:
     // 组件数量（调试/序列化用）
     [[nodiscard]] std::size_t componentCount() const noexcept;
 
+    // 遍历全部组件（序列化/调试用）；回调签名 void(Component&)（const 版本传 const Component&）。
+    // 回调内不得增删组件（会失效迭代器）。
+    template <typename F>
+    void forEachComponent(F&& fn) {
+        for (auto& entry : components_) {
+            fn(*entry.component_);
+        }
+    }
+
+    template <typename F>
+    void forEachComponent(F&& fn) const {
+        for (const auto& entry : components_) {
+            fn(*entry.component_);
+        }
+    }
+
     // 按注册名创建组件（编辑器/脚本入口）；类型未注册返回 nullptr。
     // 已存在同类型组件时返回现有实例。
     [[nodiscard]] Component* createComponent(std::string_view name);
 
 private:
+    // 组件槽：组件类型通常只有 1-4 个，小 vector 线性查找比哈希表更快（无哈希、缓存友好）
+    struct ComponentEntry {
+        std::type_index type_;
+        std::unique_ptr<Component> component_;
+    };
+
     Transform transform_{};
     bool visible_ = true;
-    std::unordered_map<std::type_index, std::unique_ptr<Component>> components_;
+    std::vector<ComponentEntry> components_;
 };
 
-// 组件类型注册表：名字 → 工厂（静态初始化期注册，运行期创建）
+// 组件序列化编解码（JSON 文本）：由 OW_REGISTER_COMPONENT_SERIALIZED 生成。
+// 只依赖字符串，注册表本身不引入 JSON 库。
+struct ComponentCodec {
+    std::string (*save_)(const Component&) = nullptr;
+    void (*load_)(Component&, std::string_view) = nullptr;
+};
+
+// 组件类型注册表：名字 → 工厂（静态初始化期注册，运行期创建）+ 可选序列化编解码。
 class ComponentRegistry {
 public:
     using Factory = std::unique_ptr<Component> (*)();  // 函数指针：静态初始化期安全
+    using Codec = ComponentCodec;
 
     // 注册（供 OW_REGISTER_COMPONENT 宏调用）。重名拒绝后来者。
-    static bool add(const char* name, Factory factory) noexcept;
+    static bool add(const char* name, Factory factory, std::type_index type,
+                    ComponentCodec codec = ComponentCodec{}) noexcept;
 
     // 按名字创建；类型未注册返回 nullptr
     [[nodiscard]] static std::unique_ptr<Component> create(std::string_view name);
 
     // 全部已注册组件名（字典序；编辑器/调试用）
     [[nodiscard]] static std::vector<const char*> registeredNames();
+
+    // 按组件实例反查注册信息（场景序列化用）；未注册时 name_ 为空
+    struct Info {
+        std::string_view name_;
+        Codec codec_;
+    };
+    [[nodiscard]] static Info describe(const Component& component) noexcept;
 };
 
 // 场景：实体容器（life::Pool 管理生命周期）
@@ -114,6 +153,10 @@ public:
 
     [[nodiscard]] life::Handle<Entity> createEntity();
     void destroyEntity(life::Handle<Entity> handle);
+    // 安全点回收：销毁标记的实体在此真正析构（主循环每帧调用；回调外调用）
+    void collect();
+    // 销毁全部实体（加载场景/切换关卡用）
+    void clear();
 
     [[nodiscard]] Entity* getEntity(life::Handle<Entity> handle) noexcept;
     [[nodiscard]] const Entity* getEntity(life::Handle<Entity> handle) const noexcept;
@@ -139,6 +182,7 @@ private:
 
 // 组件注册宏：在组件实现文件里写一行（同一 TU 不可注册两个同名组件）。
 // 注册的组件类型必须可默认构造（注册表按名字创建时无法传参）。
+// 需要场景序列化支持的组件改用 OW_REGISTER_COMPONENT_SERIALIZED（见 scene/serialize.hpp）。
 #define OW_REGISTER_COMPONENT(component_name, ComponentType)                             \
     static_assert(::std::is_default_constructible_v<ComponentType>,                      \
                   "注册到组件注册表的类型必须可默认构造");                              \
@@ -147,8 +191,9 @@ private:
         return ::std::make_unique<ComponentType>();                                       \
     }                                                                                    \
     [[maybe_unused]] const bool ow_component_registration_##component_name =              \
-        ::ow::scene::ComponentRegistry::add(#component_name,                              \
-                                            &ow_component_factory_##component_name);      \
+        ::ow::scene::ComponentRegistry::add(                                             \
+            #component_name, &ow_component_factory_##component_name,                     \
+            ::std::type_index(typeid(ComponentType)));                                    \
     }
 
 // 模板实现（头文件内：组合组件类型与容器语义）
@@ -158,34 +203,52 @@ template <typename T, typename... Args>
 T& Entity::add(Args&&... args) {
     static_assert(std::is_base_of_v<Component, T>, "组件必须派生自 ow::scene::Component");
     const std::type_index index(typeid(T));
-    auto it = components_.find(index);
-    if (it != components_.end()) {
-        return *static_cast<T*>(it->second.get());
+    for (const ComponentEntry& entry : components_) {
+        if (entry.type_ == index) {
+            return static_cast<T&>(*entry.component_);
+        }
     }
     auto component = std::make_unique<T>(std::forward<Args>(args)...);
     T& reference = *component;
-    components_.emplace(index, std::move(component));
+    components_.push_back(ComponentEntry{index, std::move(component)});
     return reference;
 }
 
 template <typename T>
 T* Entity::get() noexcept {
     static_assert(std::is_base_of_v<Component, T>, "组件必须派生自 ow::scene::Component");
-    auto it = components_.find(std::type_index(typeid(T)));
-    return it == components_.end() ? nullptr : static_cast<T*>(it->second.get());
+    const std::type_index index(typeid(T));
+    for (const ComponentEntry& entry : components_) {
+        if (entry.type_ == index) {
+            return static_cast<T*>(entry.component_.get());
+        }
+    }
+    return nullptr;
 }
 
 template <typename T>
 const T* Entity::get() const noexcept {
     static_assert(std::is_base_of_v<Component, T>, "组件必须派生自 ow::scene::Component");
-    auto it = components_.find(std::type_index(typeid(T)));
-    return it == components_.end() ? nullptr : static_cast<const T*>(it->second.get());
+    const std::type_index index(typeid(T));
+    for (const ComponentEntry& entry : components_) {
+        if (entry.type_ == index) {
+            return static_cast<const T*>(entry.component_.get());
+        }
+    }
+    return nullptr;
 }
 
 template <typename T>
 bool Entity::remove() noexcept {
     static_assert(std::is_base_of_v<Component, T>, "组件必须派生自 ow::scene::Component");
-    return components_.erase(std::type_index(typeid(T))) > 0;
+    const std::type_index index(typeid(T));
+    for (auto it = components_.begin(); it != components_.end(); ++it) {
+        if (it->type_ == index) {
+            components_.erase(it);
+            return true;
+        }
+    }
+    return false;
 }
 
 } // namespace ow::scene

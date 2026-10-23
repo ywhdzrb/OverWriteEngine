@@ -9,6 +9,7 @@
 #include <cstdint>
 #include <memory>
 #include <span>
+#include <string_view>
 
 #include <glm/glm.hpp>
 
@@ -16,10 +17,14 @@
 
 namespace ow::gfx {
 
-// 顶点格式：位置 + 颜色（与 object.vert 的输入布局一致）
+// 顶点格式：位置 + 法线 + UV + 顶点色（与 object.vert 的输入布局一致）。
+// 顶点色作为材质基色的乘数：内置几何用它区分朝向，导入模型填白色。
+// 字段顺序即内存布局，改动必须同步 Renderer 的属性偏移。
 struct Vertex {
-    glm::vec3 position_;
-    glm::vec3 color_;
+    glm::vec3 position_{0.0f};
+    glm::vec3 normal_{0.0f, 1.0f, 0.0f};
+    glm::vec2 uv_{0.0f};
+    glm::vec3 color_{1.0f};
 };
 
 class Mesh {
@@ -35,12 +40,29 @@ public:
 
     // 内置几何：等边三角形（红绿蓝三顶点）；返回共享指针，可被多实体复用
     [[nodiscard]] static std::shared_ptr<Mesh> createTriangle(rhi::Device& device);
-    // 内置几何：单位立方体（每面一色，便于辨认朝向与旋转）
+    // 内置几何：单位立方体（六面各一色，法线与 UV 齐备）
     [[nodiscard]] static std::shared_ptr<Mesh> createCube(rhi::Device& device);
     // 内置几何：棋盘格地面（y=0 平面，蓝灰双色交替；size 为边长，cells 为每边格数）
     [[nodiscard]] static std::shared_ptr<Mesh> createCheckerboard(rhi::Device& device,
                                                                   float size = 20.0f,
                                                                   int cells = 20);
+    // 内置几何：单色平面（y=0，白色顶点，UV 0..1；配合材质纹理与 uv_scale 使用）
+    [[nodiscard]] static std::shared_ptr<Mesh> createPlane(rhi::Device& device,
+                                                           float size = 20.0f);
+    // 内置几何：UV 球（经纬细分；radius 为半径）
+    [[nodiscard]] static std::shared_ptr<Mesh> createSphere(rhi::Device& device,
+                                                            float radius = 0.5f,
+                                                            std::uint32_t segments = 32,
+                                                            std::uint32_t rings = 16);
+
+    // OBJ 模型加载（tinyobjloader）：位置/法线/UV；缺失的属性用默认值补齐。
+    // 顶点色统一白色（由材质与光照着色）。失败抛 std::runtime_error。
+    [[nodiscard]] static std::shared_ptr<Mesh> loadObj(rhi::Device& device,
+                                                       std::string_view path);
+
+    // 模型加载：按扩展名分发 .obj / .gltf / .glb / .fbx（其余格式抛异常）
+    [[nodiscard]] static std::shared_ptr<Mesh> load(rhi::Device& device,
+                                                    std::string_view path);
 
     // 动态网格（顶点每帧可变）：水体/粒子等使用；顶点数创建后不可变
     [[nodiscard]] static std::shared_ptr<Mesh> createDynamic(rhi::Device& device,

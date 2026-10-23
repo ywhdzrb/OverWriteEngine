@@ -7,6 +7,7 @@
 
 #include <ow/plugin/plugin.hpp>
 #include <ow/scene/scene.hpp>
+#include <ow/scene/serialize.hpp>
 
 namespace {
 
@@ -34,5 +35,23 @@ struct SpinModule final : ow::plugin::Module {
 
 } // namespace
 
+namespace spin_plugin {
+
+void toJson(const SpinComponent& component, ow::scene::Json& json) {
+    json["angular_velocity"] = {component.angular_velocity_.x, component.angular_velocity_.y,
+                                component.angular_velocity_.z};
+}
+
+void fromJson(SpinComponent& component, const ow::scene::Json& json) {
+    const auto value = json.find("angular_velocity");
+    if (value == json.end() || !value->is_array() || value->size() != 3) {
+        return;
+    }
+    component.angular_velocity_ = {(*value)[0].get<float>(), (*value)[1].get<float>(),
+                                   (*value)[2].get<float>()};
+}
+
+} // namespace spin_plugin
+
 OW_PLUGIN(spin, SpinModule);
-OW_REGISTER_COMPONENT(spin_component, spin_plugin::SpinComponent);
+OW_REGISTER_COMPONENT_SERIALIZED(spin_component, spin_plugin::SpinComponent);

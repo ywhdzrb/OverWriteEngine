@@ -142,7 +142,8 @@ const char* deviceTypeName(VkPhysicalDeviceType type) noexcept {
 
 } // namespace
 
-Context::Context(void* native_window, bool enable_validation) {
+Context::Context(void* native_window, bool enable_validation,
+                 std::uint32_t requested_sample_count) {
     // 1. 实例（API 1.3 基线 + 平台扩展 + 可选验证层）
     VkApplicationInfo app_info{};
     app_info.sType = VK_STRUCTURE_TYPE_APPLICATION_INFO;
@@ -273,6 +274,22 @@ Context::Context(void* native_window, bool enable_validation) {
     present_family_ = best_families.present;
     vkGetPhysicalDeviceMemoryProperties(physical_device_, &memory_properties_);
 
+    // MSAA：默认 4x；向下取整到 2 的幂，并检查颜色/深度附件是否都支持
+    std::uint32_t target = requested_sample_count == 0 ? 4 : requested_sample_count;
+    if (target > 8) {
+        target = 8;
+    }
+    while (target > 1 && (target & (target - 1)) != 0) {
+        target &= target - 1;
+    }
+    const VkSampleCountFlags supported_samples =
+        best_properties.limits.framebufferColorSampleCounts &
+        best_properties.limits.framebufferDepthSampleCounts;
+    while (target > 1 && (supported_samples & target) == 0) {
+        target >>= 1;
+    }
+    sample_count_ = static_cast<VkSampleCountFlagBits>(target);
+
     // 4. 逻辑设备（队列去重 + 动态渲染特性 + 交换链扩展）
     const float queue_priority = 1.0f;
     VkDeviceQueueCreateInfo queue_create_infos[2]{};
@@ -314,11 +331,12 @@ Context::Context(void* native_window, bool enable_validation) {
     vkGetDeviceQueue(device_, graphics_family_, 0, &graphics_queue_);
     vkGetDeviceQueue(device_, present_family_, 0, &present_queue_);
 
-    OW_LOG_INFO("Vulkan 后端就绪：{}（{}，Vulkan {}.{}.{}，验证层{}）", best_properties.deviceName,
-                deviceTypeName(best_properties.deviceType), VK_VERSION_MAJOR(best_properties.apiVersion),
+    OW_LOG_INFO("Vulkan 后端就绪：{}（{}，Vulkan {}.{}.{}，验证层{}，MSAA {}x）",
+                best_properties.deviceName, deviceTypeName(best_properties.deviceType),
+                VK_VERSION_MAJOR(best_properties.apiVersion),
                 VK_VERSION_MINOR(best_properties.apiVersion),
                 VK_VERSION_PATCH(best_properties.apiVersion),
-                validation_enabled ? "开启" : "关闭");
+                validation_enabled ? "开启" : "关闭", static_cast<int>(sample_count_));
 }
 
 Context::~Context() {

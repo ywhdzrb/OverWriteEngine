@@ -1,15 +1,22 @@
 // 网格实现：RHI 缓冲上传与内置几何数据。
+// 模型文件加载（OBJ/glTF/GLB/FBX）委托给 mesh_loader（纯 CPU 解析）。
 
 #include "ow/gfx/mesh.hpp"
 
+#include <cmath>
+#include <cstdint>
+#include <format>
+#include <map>
 #include <memory>
 #include <stdexcept>
+#include <string>
+#include <tuple>
 #include <vector>
 
+#include "ow/gfx/mesh_loader.hpp"
 #include "ow/log.hpp"
 
 namespace ow::gfx {
-
 Mesh::Mesh(rhi::Device& device, std::span<const Vertex> vertices,
            std::span<const std::uint32_t> indices, bool dynamic) {
     if (vertices.empty() || indices.empty()) {
@@ -25,6 +32,7 @@ Mesh::Mesh(rhi::Device& device, std::span<const Vertex> vertices,
     rhi::BufferDesc index_desc{};
     index_desc.usage_ = rhi::BufferUsage::Index;
     index_desc.data_ = std::as_bytes(indices);
+    index_desc.dynamic_ = dynamic;  // 动态几何的索引数每帧可变（等值面提取）
     index_buffer_ = device.createBuffer(index_desc);
 
     index_count_ = static_cast<std::uint32_t>(indices.size());
@@ -40,9 +48,9 @@ Mesh::~Mesh() = default;
 
 std::shared_ptr<Mesh> Mesh::createTriangle(rhi::Device& device) {
     const Vertex vertices[] = {
-        {{0.0f, -0.5f, 0.0f}, {1.0f, 0.2f, 0.2f}},
-        {{0.5f, 0.5f, 0.0f}, {0.2f, 1.0f, 0.2f}},
-        {{-0.5f, 0.5f, 0.0f}, {0.2f, 0.2f, 1.0f}},
+        {{0.0f, -0.5f, 0.0f}, {0.0f, 0.0f, 1.0f}, {0.5f, 1.0f}, {1.0f, 0.2f, 0.2f}},
+        {{0.5f, 0.5f, 0.0f}, {0.0f, 0.0f, 1.0f}, {1.0f, 0.0f}, {0.2f, 1.0f, 0.2f}},
+        {{-0.5f, 0.5f, 0.0f}, {0.0f, 0.0f, 1.0f}, {0.0f, 0.0f}, {0.2f, 0.2f, 1.0f}},
     };
     const std::uint32_t indices[] = {0, 1, 2};
     return std::make_shared<Mesh>(device, vertices, indices);
@@ -50,38 +58,39 @@ std::shared_ptr<Mesh> Mesh::createTriangle(rhi::Device& device) {
 
 std::shared_ptr<Mesh> Mesh::createCube(rhi::Device& device) {
     constexpr float half = 0.5f;
-    // 每面 4 顶点，按"从面外侧看逆时针"排列；每面一色
+    // 每面 4 顶点，按"从面外侧看逆时针"排列；顶点色白色，材质与光照负责观感
+    const glm::vec3 white{1.0f};
     const Vertex vertices[] = {
-        // +Z 面（红）
-        {{-half, -half, half}, {1.0f, 0.3f, 0.3f}},
-        {{half, -half, half}, {1.0f, 0.3f, 0.3f}},
-        {{half, half, half}, {1.0f, 0.3f, 0.3f}},
-        {{-half, half, half}, {1.0f, 0.3f, 0.3f}},
-        // -Z 面（绿）
-        {{half, -half, -half}, {0.3f, 1.0f, 0.3f}},
-        {{-half, -half, -half}, {0.3f, 1.0f, 0.3f}},
-        {{-half, half, -half}, {0.3f, 1.0f, 0.3f}},
-        {{half, half, -half}, {0.3f, 1.0f, 0.3f}},
-        // +X 面（蓝）
-        {{half, -half, half}, {0.3f, 0.3f, 1.0f}},
-        {{half, -half, -half}, {0.3f, 0.3f, 1.0f}},
-        {{half, half, -half}, {0.3f, 0.3f, 1.0f}},
-        {{half, half, half}, {0.3f, 0.3f, 1.0f}},
-        // -X 面（黄）
-        {{-half, -half, -half}, {1.0f, 1.0f, 0.3f}},
-        {{-half, -half, half}, {1.0f, 1.0f, 0.3f}},
-        {{-half, half, half}, {1.0f, 1.0f, 0.3f}},
-        {{-half, half, -half}, {1.0f, 1.0f, 0.3f}},
-        // +Y 面（青）
-        {{-half, half, half}, {0.3f, 1.0f, 1.0f}},
-        {{half, half, half}, {0.3f, 1.0f, 1.0f}},
-        {{half, half, -half}, {0.3f, 1.0f, 1.0f}},
-        {{-half, half, -half}, {0.3f, 1.0f, 1.0f}},
-        // -Y 面（品红）
-        {{-half, -half, -half}, {1.0f, 0.3f, 1.0f}},
-        {{half, -half, -half}, {1.0f, 0.3f, 1.0f}},
-        {{half, -half, half}, {1.0f, 0.3f, 1.0f}},
-        {{-half, -half, half}, {1.0f, 0.3f, 1.0f}},
+        // +Z
+        {{-half, -half, half}, {0.0f, 0.0f, 1.0f}, {0.0f, 1.0f}, white},
+        {{half, -half, half}, {0.0f, 0.0f, 1.0f}, {1.0f, 1.0f}, white},
+        {{half, half, half}, {0.0f, 0.0f, 1.0f}, {1.0f, 0.0f}, white},
+        {{-half, half, half}, {0.0f, 0.0f, 1.0f}, {0.0f, 0.0f}, white},
+        // -Z
+        {{half, -half, -half}, {0.0f, 0.0f, -1.0f}, {0.0f, 1.0f}, white},
+        {{-half, -half, -half}, {0.0f, 0.0f, -1.0f}, {1.0f, 1.0f}, white},
+        {{-half, half, -half}, {0.0f, 0.0f, -1.0f}, {1.0f, 0.0f}, white},
+        {{half, half, -half}, {0.0f, 0.0f, -1.0f}, {0.0f, 0.0f}, white},
+        // +X
+        {{half, -half, half}, {1.0f, 0.0f, 0.0f}, {0.0f, 1.0f}, white},
+        {{half, -half, -half}, {1.0f, 0.0f, 0.0f}, {1.0f, 1.0f}, white},
+        {{half, half, -half}, {1.0f, 0.0f, 0.0f}, {1.0f, 0.0f}, white},
+        {{half, half, half}, {1.0f, 0.0f, 0.0f}, {0.0f, 0.0f}, white},
+        // -X
+        {{-half, -half, -half}, {-1.0f, 0.0f, 0.0f}, {0.0f, 1.0f}, white},
+        {{-half, -half, half}, {-1.0f, 0.0f, 0.0f}, {1.0f, 1.0f}, white},
+        {{-half, half, half}, {-1.0f, 0.0f, 0.0f}, {1.0f, 0.0f}, white},
+        {{-half, half, -half}, {-1.0f, 0.0f, 0.0f}, {0.0f, 0.0f}, white},
+        // +Y
+        {{-half, half, half}, {0.0f, 1.0f, 0.0f}, {0.0f, 1.0f}, white},
+        {{half, half, half}, {0.0f, 1.0f, 0.0f}, {1.0f, 1.0f}, white},
+        {{half, half, -half}, {0.0f, 1.0f, 0.0f}, {1.0f, 0.0f}, white},
+        {{-half, half, -half}, {0.0f, 1.0f, 0.0f}, {0.0f, 0.0f}, white},
+        // -Y
+        {{-half, -half, -half}, {0.0f, -1.0f, 0.0f}, {0.0f, 1.0f}, white},
+        {{half, -half, -half}, {0.0f, -1.0f, 0.0f}, {1.0f, 1.0f}, white},
+        {{half, -half, half}, {0.0f, -1.0f, 0.0f}, {1.0f, 0.0f}, white},
+        {{-half, -half, half}, {0.0f, -1.0f, 0.0f}, {0.0f, 0.0f}, white},
     };
     const std::uint32_t indices[] = {
         0,  1,  2,  0,  2,  3,    // +Z
@@ -116,18 +125,91 @@ std::shared_ptr<Mesh> Mesh::createCheckerboard(rhi::Device& device, float size, 
             const float x1 = x0 + step;
             const float z0 = -half + static_cast<float>(z) * step;
             const float z1 = z0 + step;
+            // UV 覆盖整块地面：cell 坐标归一化，纹理按 tiles 平铺由调用方决定
+            const float u0 = static_cast<float>(x) / static_cast<float>(cells);
+            const float u1 = static_cast<float>(x + 1) / static_cast<float>(cells);
+            const float v0 = static_cast<float>(z) / static_cast<float>(cells);
+            const float v1 = static_cast<float>(z + 1) / static_cast<float>(cells);
+            const glm::vec3 normal{0.0f, 1.0f, 0.0f};
 
             const std::uint32_t base = static_cast<std::uint32_t>(vertices.size());
             // 从 +Y 上方俯视，绕序与立方体 +Y 面一致：左+z → 右+z → 右-z → 左-z
-            vertices.push_back({{x0, 0.0f, z1}, color});
-            vertices.push_back({{x1, 0.0f, z1}, color});
-            vertices.push_back({{x1, 0.0f, z0}, color});
-            vertices.push_back({{x0, 0.0f, z0}, color});
+            vertices.push_back({{x0, 0.0f, z1}, normal, {u0, v1}, color});
+            vertices.push_back({{x1, 0.0f, z1}, normal, {u1, v1}, color});
+            vertices.push_back({{x1, 0.0f, z0}, normal, {u1, v0}, color});
+            vertices.push_back({{x0, 0.0f, z0}, normal, {u0, v0}, color});
             indices.insert(indices.end(),
                            {base, base + 1, base + 2, base, base + 2, base + 3});
         }
     }
     return std::make_shared<Mesh>(device, vertices, indices);
+}
+
+std::shared_ptr<Mesh> Mesh::createPlane(rhi::Device& device, float size) {
+    const float half = size * 0.5f;
+    const glm::vec3 normal{0.0f, 1.0f, 0.0f};
+    const glm::vec3 white{1.0f};
+    // 从 +Y 上方俯视逆时针（与立方体 +Y 面相同的绕序约定）
+    const Vertex vertices[] = {
+        {{-half, 0.0f, half}, normal, {0.0f, 1.0f}, white},
+        {{half, 0.0f, half}, normal, {1.0f, 1.0f}, white},
+        {{half, 0.0f, -half}, normal, {1.0f, 0.0f}, white},
+        {{-half, 0.0f, -half}, normal, {0.0f, 0.0f}, white},
+    };
+    const std::uint32_t indices[] = {0, 1, 2, 0, 2, 3};
+    return std::make_shared<Mesh>(device, vertices, indices);
+}
+
+std::shared_ptr<Mesh> Mesh::createSphere(rhi::Device& device, float radius,
+                                         std::uint32_t segments, std::uint32_t rings) {
+    if (segments < 3 || rings < 2) {
+        throw std::runtime_error("球体细分不足：segments >= 3，rings >= 2");
+    }
+    std::vector<Vertex> vertices;
+    std::vector<std::uint32_t> indices;
+    vertices.reserve(static_cast<std::size_t>(rings + 1) * (segments + 1));
+
+    constexpr float pi = 3.14159265358979323846f;
+    for (std::uint32_t ring = 0; ring <= rings; ++ring) {
+        const float theta = pi * static_cast<float>(ring) / static_cast<float>(rings);
+        const float sin_theta = std::sin(theta);
+        const float cos_theta = std::cos(theta);
+        for (std::uint32_t segment = 0; segment <= segments; ++segment) {
+            const float phi = 2.0f * pi * static_cast<float>(segment) /
+                              static_cast<float>(segments);
+            const glm::vec3 normal{sin_theta * std::cos(phi), cos_theta,
+                                   sin_theta * std::sin(phi)};
+            Vertex vertex;
+            vertex.position_ = normal * radius;
+            vertex.normal_ = normal;
+            vertex.uv_ = {static_cast<float>(segment) / static_cast<float>(segments),
+                          1.0f - static_cast<float>(ring) / static_cast<float>(rings)};
+            vertices.push_back(vertex);
+        }
+    }
+
+    // 从球外看逆时针：a(i,j) → b(i,j+1) → c(i+1,j+1) → d(i+1,j)
+    const std::uint32_t stride = segments + 1;
+    for (std::uint32_t ring = 0; ring < rings; ++ring) {
+        for (std::uint32_t segment = 0; segment < segments; ++segment) {
+            const std::uint32_t a = ring * stride + segment;
+            const std::uint32_t b = a + 1;
+            const std::uint32_t d = a + stride;
+            const std::uint32_t c = d + 1;
+            indices.insert(indices.end(), {a, b, c, a, c, d});
+        }
+    }
+    return std::make_shared<Mesh>(device, vertices, indices);
+}
+
+std::shared_ptr<Mesh> Mesh::loadObj(rhi::Device& device, std::string_view path) {
+    MeshData data = loadObjData(path);
+    return std::make_shared<Mesh>(device, data.vertices_, data.indices_);
+}
+
+std::shared_ptr<Mesh> Mesh::load(rhi::Device& device, std::string_view path) {
+    MeshData data = loadMeshData(path);
+    return std::make_shared<Mesh>(device, data.vertices_, data.indices_);
 }
 
 rhi::Buffer& Mesh::vertexBuffer() noexcept {

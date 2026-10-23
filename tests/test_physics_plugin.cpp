@@ -5,6 +5,7 @@
 #include "physics_query.hpp"
 
 #include <ow/plugin/plugin.hpp>
+#include <ow/physics/world.hpp>
 #include <ow/scene/scene.hpp>
 
 #include <cstdio>
@@ -52,8 +53,10 @@ int main() {
     auto& blocker_body = blocker_entity->add<physics_plugin::RigidBody>();
     blocker_body.gravity_ = false;
 
+    ow::physics::World physics_world;
     ow::plugin::Context context{};
     context.scene = &scene;
+    context.physics = &physics_world;
     ow::plugin::PluginHost plugins(context);
     plugins.start();
 

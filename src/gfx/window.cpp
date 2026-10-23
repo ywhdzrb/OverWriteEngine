@@ -5,6 +5,7 @@
 #include <format>
 #include <stdexcept>
 #include <string>
+#include <utility>
 
 #include <SDL3/SDL.h>
 
@@ -33,6 +34,10 @@ Window::~Window() {
 bool Window::pollEvent(WindowEvent& event) noexcept {
     SDL_Event raw;
     while (SDL_PollEvent(&raw)) {
+        // 调试 UI 先看原始事件（文本输入等未映射事件也只在这里可见）
+        if (event_sink_) {
+            event_sink_(&raw);
+        }
         switch (raw.type) {
             case SDL_EVENT_QUIT:
             case SDL_EVENT_WINDOW_CLOSE_REQUESTED:
@@ -121,6 +126,10 @@ bool Window::relativeMouseMode() const noexcept {
 
 void* Window::nativeHandle() const noexcept {
     return handle_;
+}
+
+void Window::setEventSink(EventSink sink) {
+    event_sink_ = std::move(sink);
 }
 
 } // namespace ow::gfx

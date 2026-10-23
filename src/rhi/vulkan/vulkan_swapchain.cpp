@@ -76,7 +76,7 @@ VkCompositeAlphaFlagBitsKHR chooseCompositeAlpha(VkCompositeAlphaFlagsKHR suppor
 } // namespace
 
 Swapchain::Swapchain(Context& context, void* native_window)
-    : context_(context), window_(native_window) {
+    : context_(context), window_(native_window), sample_count_(context.sampleCount()) {
     createFrameSlots();
     createSwapchainResources();
 }
@@ -131,20 +131,42 @@ bool Swapchain::beginFrame(const ClearColor& clear_color) {
     begin_info.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
     requireSuccess(vkBeginCommandBuffer(frame.commands_, &begin_info), "开始命令录制");
 
-    // 布局转换：UNDEFINED → COLOR_ATTACHMENT_OPTIMAL
+    const bool use_msaa = sample_count_ != VK_SAMPLE_COUNT_1_BIT;
+
+    // 颜色目标布局：MSAA 时交换链图像只作为 resolve 目标；否则直接作为渲染附件
     VkImageMemoryBarrier to_attachment{};
     to_attachment.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER;
     to_attachment.oldLayout = VK_IMAGE_LAYOUT_UNDEFINED;
-    to_attachment.newLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+    to_attachment.newLayout = use_msaa ? VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL
+                                       : VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
     to_attachment.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
     to_attachment.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
     to_attachment.image = images_[image_index_];
     to_attachment.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
     to_attachment.srcAccessMask = 0;
-    to_attachment.dstAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;
+    to_attachment.dstAccessMask = use_msaa ? VK_ACCESS_TRANSFER_WRITE_BIT
+                                           : VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;
     vkCmdPipelineBarrier(frame.commands_, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT,
-                         VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT, 0, 0, nullptr, 0, nullptr, 1,
-                         &to_attachment);
+                         use_msaa ? VK_PIPELINE_STAGE_TRANSFER_BIT
+                                  : VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
+                         0, 0, nullptr, 0, nullptr, 1, &to_attachment);
+
+    if (use_msaa) {
+        // MSAA 颜色附件：每帧丢弃旧内容（清屏重写），转为 COLOR_ATTACHMENT
+        VkImageMemoryBarrier msaa_barrier{};
+        msaa_barrier.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER;
+        msaa_barrier.oldLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+        msaa_barrier.newLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+        msaa_barrier.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+        msaa_barrier.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+        msaa_barrier.image = msaa_color_images_[image_index_];
+        msaa_barrier.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
+        msaa_barrier.srcAccessMask = 0;
+        msaa_barrier.dstAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;
+        vkCmdPipelineBarrier(frame.commands_, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT,
+                             VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT, 0, 0, nullptr, 0,
+                             nullptr, 1, &msaa_barrier);
+    }
 
     // 深度布局：UNDEFINED → DEPTH_ATTACHMENT_OPTIMAL（每帧整体清除重写）
     VkImageMemoryBarrier depth_barrier{};
@@ -171,7 +193,8 @@ bool Swapchain::beginFrame(const ClearColor& clear_color) {
 
     VkRenderingAttachmentInfo color_attachment{};
     color_attachment.sType = VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO;
-    color_attachment.imageView = image_views_[image_index_];
+    color_attachment.imageView = use_msaa ? msaa_color_views_[image_index_]
+                                          : image_views_[image_index_];
     color_attachment.imageLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
     color_attachment.loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR;
     color_attachment.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
@@ -220,20 +243,60 @@ void Swapchain::endFrame() {
 
     vkCmdEndRendering(frame.commands_);
 
-    // 布局转换：COLOR_ATTACHMENT_OPTIMAL → PRESENT_SRC_KHR
-    VkImageMemoryBarrier to_present{};
-    to_present.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER;
-    to_present.oldLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
-    to_present.newLayout = VK_IMAGE_LAYOUT_PRESENT_SRC_KHR;
-    to_present.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
-    to_present.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
-    to_present.image = images_[image_index_];
-    to_present.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
-    to_present.srcAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;
-    to_present.dstAccessMask = 0;
-    vkCmdPipelineBarrier(frame.commands_, VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
-                         VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, 0, 0, nullptr, 0, nullptr, 1,
-                         &to_present);
+    const bool use_msaa = sample_count_ != VK_SAMPLE_COUNT_1_BIT;
+    if (use_msaa) {
+        // MSAA 颜色 → TRANSFER_SRC，交换链图像保持 TRANSFER_DST（beginFrame 已转换）
+        VkImageMemoryBarrier msaa_to_src{};
+        msaa_to_src.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER;
+        msaa_to_src.oldLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+        msaa_to_src.newLayout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
+        msaa_to_src.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+        msaa_to_src.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+        msaa_to_src.image = msaa_color_images_[image_index_];
+        msaa_to_src.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
+        msaa_to_src.srcAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;
+        msaa_to_src.dstAccessMask = VK_ACCESS_TRANSFER_READ_BIT;
+        vkCmdPipelineBarrier(frame.commands_, VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
+                             VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 0, nullptr, 0, nullptr, 1,
+                             &msaa_to_src);
+
+        VkImageResolve resolve{};
+        resolve.srcSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+        resolve.dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+        resolve.extent = {extent_.width, extent_.height, 1};
+        vkCmdResolveImage(frame.commands_, msaa_color_images_[image_index_],
+                          VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, images_[image_index_],
+                          VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &resolve);
+
+        VkImageMemoryBarrier to_present{};
+        to_present.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER;
+        to_present.oldLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
+        to_present.newLayout = VK_IMAGE_LAYOUT_PRESENT_SRC_KHR;
+        to_present.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+        to_present.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+        to_present.image = images_[image_index_];
+        to_present.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
+        to_present.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+        to_present.dstAccessMask = 0;
+        vkCmdPipelineBarrier(frame.commands_, VK_PIPELINE_STAGE_TRANSFER_BIT,
+                             VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, 0, 0, nullptr, 0, nullptr, 1,
+                             &to_present);
+    } else {
+        // 直接渲染到交换链：COLOR_ATTACHMENT_OPTIMAL → PRESENT_SRC_KHR
+        VkImageMemoryBarrier to_present{};
+        to_present.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER;
+        to_present.oldLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+        to_present.newLayout = VK_IMAGE_LAYOUT_PRESENT_SRC_KHR;
+        to_present.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+        to_present.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+        to_present.image = images_[image_index_];
+        to_present.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
+        to_present.srcAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;
+        to_present.dstAccessMask = 0;
+        vkCmdPipelineBarrier(frame.commands_, VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
+                             VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, 0, 0, nullptr, 0, nullptr, 1,
+                             &to_present);
+    }
 
     requireSuccess(vkEndCommandBuffer(frame.commands_), "结束命令录制");
 
@@ -379,6 +442,13 @@ void Swapchain::createSwapchainResources() {
         family_count = 2;
     }
 
+    // MSAA 需要交换链图像能作为 resolve 目标（TRANSFER_DST）
+    if (sample_count_ != VK_SAMPLE_COUNT_1_BIT &&
+        (capabilities.supportedUsageFlags & VK_IMAGE_USAGE_TRANSFER_DST_BIT) == 0) {
+        OW_LOG_WARN("交换链不支持 TRANSFER_DST，MSAA 回退为关闭");
+        sample_count_ = VK_SAMPLE_COUNT_1_BIT;
+    }
+
     VkSwapchainCreateInfoKHR create_info{};
     create_info.sType = VK_STRUCTURE_TYPE_SWAPCHAIN_CREATE_INFO_KHR;
     create_info.surface = context_.surface();
@@ -388,6 +458,9 @@ void Swapchain::createSwapchainResources() {
     create_info.imageExtent = extent_;
     create_info.imageArrayLayers = 1;
     create_info.imageUsage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT;
+    if (sample_count_ != VK_SAMPLE_COUNT_1_BIT) {
+        create_info.imageUsage |= VK_IMAGE_USAGE_TRANSFER_DST_BIT;
+    }
     create_info.imageSharingMode = sharing_mode;
     create_info.queueFamilyIndexCount = family_count;
     create_info.pQueueFamilyIndices = family_count > 0 ? family_indices : nullptr;
@@ -426,13 +499,15 @@ void Swapchain::createSwapchainResources() {
     }
 
     createDepthResources();
+    createMsaaColorResources();
 
-    OW_LOG_INFO("交换链就绪：{}x{}，{} 图像，呈现模式 {}，VkFormat({})", extent_.width,
+    OW_LOG_INFO("交换链就绪：{}x{}，{} 图像，呈现模式 {}，VkFormat({})，MSAA {}x", extent_.width,
                 extent_.height, actual_count, static_cast<int>(present_mode),
-                static_cast<int>(format_));
+                static_cast<int>(format_), static_cast<int>(sample_count_));
 }
 
 void Swapchain::destroySwapchainResources() {
+    destroyMsaaColorResources();
     destroyDepthResources();
 
     for (const VkSemaphore semaphore : render_finished_) {
@@ -461,7 +536,7 @@ void Swapchain::createDepthResources() {
         image_info.extent = {extent_.width, extent_.height, 1};
         image_info.mipLevels = 1;
         image_info.arrayLayers = 1;
-        image_info.samples = VK_SAMPLE_COUNT_1_BIT;
+        image_info.samples = sample_count_;
         image_info.tiling = VK_IMAGE_TILING_OPTIMAL;
         image_info.usage = VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT;
         image_info.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
@@ -508,6 +583,83 @@ void Swapchain::destroyDepthResources() {
         vkDestroyImage(context_.device(), depth_image_, nullptr);
         depth_image_ = VK_NULL_HANDLE;
     }
+}
+
+void Swapchain::createMsaaColorResources() {
+    if (sample_count_ == VK_SAMPLE_COUNT_1_BIT) {
+        return;
+    }
+    const std::size_t count = images_.size();
+    msaa_color_images_.assign(count, VK_NULL_HANDLE);
+    msaa_color_memories_.assign(count, VK_NULL_HANDLE);
+    msaa_color_views_.assign(count, VK_NULL_HANDLE);
+    try {
+        for (std::size_t i = 0; i < count; ++i) {
+            VkImageCreateInfo image_info{};
+            image_info.sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO;
+            image_info.imageType = VK_IMAGE_TYPE_2D;
+            image_info.format = format_;
+            image_info.extent = {extent_.width, extent_.height, 1};
+            image_info.mipLevels = 1;
+            image_info.arrayLayers = 1;
+            image_info.samples = sample_count_;
+            image_info.tiling = VK_IMAGE_TILING_OPTIMAL;
+            image_info.usage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT;
+            image_info.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
+            image_info.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+            requireSuccess(vkCreateImage(context_.device(), &image_info, nullptr,
+                                         &msaa_color_images_[i]),
+                           "MSAA 颜色图像创建");
+
+            VkMemoryRequirements requirements{};
+            vkGetImageMemoryRequirements(context_.device(), msaa_color_images_[i], &requirements);
+            VkMemoryAllocateInfo allocate_info{};
+            allocate_info.sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO;
+            allocate_info.allocationSize = requirements.size;
+            allocate_info.memoryTypeIndex = context_.findMemoryType(
+                requirements.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
+            requireSuccess(vkAllocateMemory(context_.device(), &allocate_info, nullptr,
+                                            &msaa_color_memories_[i]),
+                           "MSAA 颜色内存分配");
+            requireSuccess(vkBindImageMemory(context_.device(), msaa_color_images_[i],
+                                             msaa_color_memories_[i], 0),
+                           "MSAA 颜色内存绑定");
+
+            VkImageViewCreateInfo view_info{};
+            view_info.sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO;
+            view_info.image = msaa_color_images_[i];
+            view_info.viewType = VK_IMAGE_VIEW_TYPE_2D;
+            view_info.format = format_;
+            view_info.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
+            requireSuccess(vkCreateImageView(context_.device(), &view_info, nullptr,
+                                             &msaa_color_views_[i]),
+                           "MSAA 颜色视图创建");
+        }
+    } catch (...) {
+        destroyMsaaColorResources();
+        throw;
+    }
+}
+
+void Swapchain::destroyMsaaColorResources() {
+    for (const VkImageView view : msaa_color_views_) {
+        if (view != VK_NULL_HANDLE) {
+            vkDestroyImageView(context_.device(), view, nullptr);
+        }
+    }
+    msaa_color_views_.clear();
+    for (const VkDeviceMemory memory : msaa_color_memories_) {
+        if (memory != VK_NULL_HANDLE) {
+            vkFreeMemory(context_.device(), memory, nullptr);
+        }
+    }
+    msaa_color_memories_.clear();
+    for (const VkImage image : msaa_color_images_) {
+        if (image != VK_NULL_HANDLE) {
+            vkDestroyImage(context_.device(), image, nullptr);
+        }
+    }
+    msaa_color_images_.clear();
 }
 
 void Swapchain::rebuild() {

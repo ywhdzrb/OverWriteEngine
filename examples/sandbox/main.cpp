@@ -1,15 +1,19 @@
-// OverWriteEngine 最小示例：按标准流程跑通"初始化引擎 → 窗口 → 摄像机 → 主循环 → 渲染"，
-// 场景里只有一个自转的立方体。更完整的示例（第一人称漫游）见 examples/first_person。
+// OverWriteEngine 最小示例：按标准流程跑通"初始化引擎 → 窗口 → 摄像机 → 主循环 → 渲染"。
+// 场景里只有一个贴了砖纹、受方向光照射的自转立方体。
+// 更完整的示例（第一人称、物理、脚本、音频、调试 UI）见 examples/first_person。
 // 运行：ow_sandbox [--frames N] [--no-validation]
 //   --frames N        渲染 N 帧后自动退出（默认 0=一直运行）；冒烟验证用
 //   --no-validation   关闭 Vulkan 验证层
 // 退出码：验证层上报 error 时为 1，干净退出为 0（可用于自动化检查）。
 
+#include <ow/asset/asset_manager.hpp>
 #include <ow/gfx/camera.hpp>
+#include <ow/gfx/material.hpp>
 #include <ow/gfx/mesh.hpp>
 #include <ow/gfx/mesh_component.hpp>
 #include <ow/gfx/platform.hpp>
 #include <ow/gfx/renderer.hpp>
+#include <ow/gfx/texture.hpp>
 #include <ow/gfx/window.hpp>
 #include <ow/input.hpp>
 #include <ow/log.hpp>
@@ -24,12 +28,18 @@
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
+#include <format>
 #include <memory>
+#include <string>
 #include <string_view>
 #include <thread>
 
 #ifndef OW_SHADER_DIR
 #error "OW_SHADER_DIR 未定义：请通过 CMake 构建（着色器路径由构建系统注入）"
+#endif
+
+#ifndef OW_ASSET_DIR
+#error "OW_ASSET_DIR 未定义：请通过 CMake 构建（示例资产路径由构建系统注入）"
 #endif
 
 namespace {
@@ -53,6 +63,10 @@ Options parseOptions(int argc, char** argv) {
         }
     }
     return options;
+}
+
+std::string assetPath(std::string_view relative) {
+    return std::format("{}/{}", OW_ASSET_DIR, relative);
 }
 
 } // namespace
@@ -79,12 +93,32 @@ int main(int argc, char** argv) {
     // 4. 绑定虚拟摄像机到窗口（投影宽高比随窗口尺寸自动变化）
     camera.bindToWindow(window);
 
-    // 5. 其他：场景只放一个立方体（网格是共享资产，可被多个实体复用）
+    // 5. 场景与资产：立方体贴砖纹材质（网格/材质/纹理都是共享资产）
     const std::shared_ptr<ow::gfx::Mesh> cube_mesh = ow::gfx::Mesh::createCube(*device);
+    const std::shared_ptr<ow::gfx::Texture> brick_texture =
+        ow::gfx::Texture::load(*device, assetPath("brick.png"));
+
+    auto brick_material = std::make_shared<ow::gfx::Material>();
+    brick_material->albedo_ = brick_texture;
+    brick_material->specular_ = 0.12f;
+    brick_material->shininess_ = 20.0f;
+
+    ow::asset::AssetManager assets;
+    assets.add("cube", cube_mesh);
+    assets.add("brick", brick_material);
+
     ow::scene::Scene scene;
     const auto cube = scene.createEntity();
-    scene.getEntity(cube)->add<ow::gfx::MeshComponent>(cube_mesh);
+    {
+        auto* entity = scene.getEntity(cube);
+        entity->add<ow::gfx::MeshComponent>(cube_mesh, brick_material, "cube", "brick");
+        entity->transform().position_ = {0.0f, 1.0f, 0.0f};
+    }
+
     ow::gfx::Renderer renderer(*device, OW_SHADER_DIR);
+    renderer.setSunDirection(glm::normalize(glm::vec3{-0.4f, 1.0f, 0.35f}));
+    renderer.setSunColor({1.0f, 0.95f, 0.86f}, 1.15f);
+    renderer.setAmbient({0.16f, 0.19f, 0.24f});
 
     // 6. 主循环
     ow::input::Input input;
@@ -117,7 +151,7 @@ int main(int argc, char** argv) {
             std::this_thread::sleep_for(std::chrono::milliseconds(8));  // 最小化或重建中
             continue;
         }
-        renderer.render(device->commandList(), device->extent(), scene, camera);
+        (void)renderer.render(device->commandList(), device->extent(), scene, camera);
         device->endFrame();
 
         ++frame;

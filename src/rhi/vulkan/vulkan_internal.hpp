@@ -68,8 +68,8 @@ inline const char* vkResultName(VkResult result) noexcept {
 // Vulkan 上下文：实例、调试信使、物理/逻辑设备、队列
 class Context {
 public:
-    // native_window：SDL_Window*
-    Context(void* native_window, bool enable_validation);
+    // native_window：SDL_Window*；requested_sample_count：0 = 默认 4x，1 = 关闭
+    Context(void* native_window, bool enable_validation, std::uint32_t requested_sample_count);
     ~Context();
     Context(const Context&) = delete;
     Context& operator=(const Context&) = delete;
@@ -85,6 +85,10 @@ public:
     [[nodiscard]] VkQueue graphicsQueue() const noexcept;
     [[nodiscard]] VkQueue presentQueue() const noexcept;
     [[nodiscard]] std::uint32_t validationErrorCount() const noexcept;
+    // MSAA 采样数（设备与交换链都支持的 2 的幂，1 = 关闭）
+    [[nodiscard]] VkSampleCountFlagBits sampleCount() const noexcept {
+        return sample_count_;
+    }
 
     // 查找满足类型位掩码与属性要求的内存类型；失败抛异常
     [[nodiscard]] std::uint32_t findMemoryType(std::uint32_t type_bits,
@@ -103,6 +107,7 @@ private:
     std::uint32_t present_family_ = 0;
     VkQueue graphics_queue_ = VK_NULL_HANDLE;
     VkQueue present_queue_ = VK_NULL_HANDLE;
+    VkSampleCountFlagBits sample_count_ = VK_SAMPLE_COUNT_1_BIT;
 
     std::atomic<std::uint32_t> validation_errors_{0};
 };
@@ -129,6 +134,16 @@ public:
     [[nodiscard]] VkCommandBuffer commandBuffer() const noexcept;
     [[nodiscard]] VkExtent2D extent() const noexcept;
     [[nodiscard]] VkFormat format() const noexcept;
+    // 当前帧槽（0..1）；beginFrame 后指向正在录制的槽
+    [[nodiscard]] std::uint32_t frameSlot() const noexcept { return frame_slot_; }
+    // 交换链图像数量（供调试 UI 初始化）
+    [[nodiscard]] std::uint32_t imageCount() const noexcept {
+        return static_cast<std::uint32_t>(images_.size());
+    }
+    // MSAA 采样数（1 = 关闭）
+    [[nodiscard]] VkSampleCountFlagBits sampleCount() const noexcept {
+        return sample_count_;
+    }
 
 private:
     struct FrameSlot {
@@ -144,6 +159,8 @@ private:
     void destroySwapchainResources();
     void createDepthResources();
     void destroyDepthResources();
+    void createMsaaColorResources();
+    void destroyMsaaColorResources();
     void rebuild();
 
     Context& context_;
@@ -155,6 +172,11 @@ private:
     VkImage depth_image_ = VK_NULL_HANDLE;
     VkDeviceMemory depth_memory_ = VK_NULL_HANDLE;
     VkImageView depth_view_ = VK_NULL_HANDLE;
+    // MSAA 颜色附件（每个交换链图像一个；resolve 到交换链图像）
+    VkSampleCountFlagBits sample_count_ = VK_SAMPLE_COUNT_1_BIT;
+    std::vector<VkImage> msaa_color_images_;
+    std::vector<VkDeviceMemory> msaa_color_memories_;
+    std::vector<VkImageView> msaa_color_views_;
     std::vector<VkImage> images_;
     std::vector<VkImageView> image_views_;
     std::vector<VkSemaphore> render_finished_;

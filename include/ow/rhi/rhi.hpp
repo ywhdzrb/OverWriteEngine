@@ -1,11 +1,13 @@
 // RHI（Render Hardware Interface）：后端无关的渲染抽象层。
-// 职责：定义引擎渲染所需的全部能力——缓冲创建、图形管线、命令录制、帧交换——
+// 职责：定义引擎渲染所需的全部能力——缓冲/纹理创建、图形管线、命令录制、帧交换——
 //       由具体后端实现（当前唯一后端：Vulkan，见 rhi/vulkan.hpp）。
 // 设计原则：
-//   - 只抽象引擎实际用到的能力（当前无纹理/材质/多 pass；等真实需求出现再扩展，
-//     避免凭空的空接口——这是有意的演进策略，不是遗漏）
+//   - 只抽象引擎实际用到的能力；等真实需求出现再扩展（有意的演进策略，不是遗漏）
 //   - 公共接口不出现任何图形 API 的类型（上层代码不 include vulkan.h）
 //   - 资源所有权：Device 工厂方法创建资源，调用方以 unique_ptr 持有；Device 最后销毁
+//     （纹理析构会归还描述符，因此必须在 Device 存活期间销毁）
+//   - 描述符布局是固定契约：set 0 = 帧级 uniform 缓冲，set 1 = 组合图像采样器。
+//     管线按需声明（PipelineDesc::uniformBuffer_ / texture_），命令列表按槽位绑定。
 // 后端扩展：新后端 = 实现本文件接口 + 提供工厂函数（如 createVulkanDevice）
 // 线程安全：无。帧操作与命令录制限主线程。
 
@@ -38,15 +40,31 @@ struct VertexLayout {
     std::span<const VertexAttribute> attributes_{};
 };
 
-enum class BufferUsage { Vertex, Index };
+// 缓冲用途：Uniform 缓冲由渲染器每帧写入（配合 Device::frameSlot 双缓冲避免写冲突）
+enum class BufferUsage { Vertex, Index, Uniform };
 
 // 缓冲描述：数据先上传，之后副本即可释放
 struct BufferDesc {
     BufferUsage usage_ = BufferUsage::Vertex;
     std::span<const std::byte> data_{};
     // 动态缓冲：内容每帧可变（后端使用主机可见内存 + 持久映射）；
-    // 适用于每帧更新的几何（水面/粒子等）
+    // 适用于每帧更新的几何（水面/粒子等）与 uniform 缓冲
     bool dynamic_ = false;
+};
+
+// 纹理像素格式（RGBA8，每个通道 1 字节）
+enum class TextureFormat {
+    Rgba8Unorm,  // 线性数据（法线图、遮罩等）
+    Rgba8Srgb,   // 颜色贴图：采样时硬件自动解码到线性空间
+};
+
+// 纹理描述：size_ 必须与像素数据长度一致（width * height * 4）
+struct TextureDesc {
+    Extent2D size_{};
+    TextureFormat format_ = TextureFormat::Rgba8Srgb;
+    std::span<const std::byte> pixels_{};
+    // 生成完整 mip 链（棋盘地面等大纹理需要，否则远处闪烁）
+    bool generateMipmaps_ = true;
 };
 
 // 图形管线描述。着色器二进制格式由后端约定：Vulkan 后端要求 SPIR-V
@@ -57,8 +75,15 @@ struct PipelineDesc {
     bool depthTest_ = true;
     bool depthWrite_ = true;
     bool cullBack_ = true;
-    // 顶点阶段推送常量字节数（0 = 不使用）
+    // 推送常量字节数（0 = 不使用）。顶点阶段必用，需要时同时下发到片段阶段
     std::uint32_t pushConstantSize_ = 0;
+    bool pushConstantsToFragment_ = false;
+    // set 0 binding 0：帧级 uniform 缓冲（顶点 + 片段可见）
+    bool uniformBuffer_ = false;
+    // set 1 binding 0：组合图像采样器（片段可见）
+    bool texture_ = false;
+    // alpha 混合（srcAlpha, 1-srcAlpha）；透明 pass 使用
+    bool blend_ = false;
 };
 
 // 清屏色（线性空间；sRGB 交换链显示时由后端编码）
@@ -69,7 +94,7 @@ struct ClearColor {
     float alpha_ = 1.0f;
 };
 
-// GPU 缓冲（顶点/索引共用；用途在创建时确定）
+// GPU 缓冲（顶点/索引/uniform 共用；用途在创建时确定）
 class Buffer {
 public:
     Buffer() = default;
@@ -81,6 +106,21 @@ public:
 
     // 更新内容：仅动态缓冲（BufferDesc::dynamic_ = true）支持；超出创建容量抛异常
     virtual void update(std::span<const std::byte> data) = 0;
+    // 创建时的字节容量
+    [[nodiscard]] virtual std::uint32_t size() const noexcept = 0;
+};
+
+// GPU 纹理（不可变内容；创建后直接进入着色器可读布局）
+class Texture {
+public:
+    Texture() = default;
+    virtual ~Texture() = default;
+    Texture(const Texture&) = delete;
+    Texture& operator=(const Texture&) = delete;
+    Texture(Texture&&) = delete;
+    Texture& operator=(Texture&&) = delete;
+
+    [[nodiscard]] virtual Extent2D size() const noexcept = 0;
 };
 
 // 图形管线（着色器 + 固定功能状态）
@@ -107,9 +147,29 @@ public:
     virtual void bindPipeline(Pipeline& pipeline) = 0;
     virtual void bindVertexBuffer(Buffer& buffer) = 0;
     virtual void bindIndexBuffer(Buffer& buffer) = 0;
+    // set 0 binding 0：帧级 uniform 缓冲（须在 bindPipeline 之后调用）
+    virtual void bindUniformBuffer(Buffer& buffer) = 0;
+    // set 1 binding 0：纹理与采样器（须在 bindPipeline 之后调用）
+    virtual void bindTexture(Texture& texture) = 0;
     // 推送常量：大小上限由后端保证（当前后端保底 128 字节）
     virtual void pushConstants(const void* data, std::uint32_t size) = 0;
     virtual void drawIndexed(std::uint32_t index_count) = 0;
+};
+
+// 原生 Vulkan 句柄：仅供调试 UI（Dear ImGui）等工具层使用，业务代码不得依赖。
+// 非 Vulkan 后端返回全空。command_buffer_ 在 beginFrame 之后有效。
+struct NativeVulkanHandles {
+    void* instance_ = nullptr;
+    void* physical_device_ = nullptr;
+    void* device_ = nullptr;
+    void* queue_ = nullptr;
+    std::uint32_t queue_family_ = 0;
+    std::uint32_t api_version_ = 0;
+    void* command_buffer_ = nullptr;
+    std::uint32_t min_image_count_ = 2;
+    std::uint32_t image_count_ = 2;
+    std::uint32_t color_format_ = 0;  // VkFormat 数值
+    std::uint32_t sample_count_ = 1;  // MSAA 采样数
 };
 
 // 渲染设备：帧交换 + 资源工厂 + 命令录制入口
@@ -134,15 +194,29 @@ public:
     virtual void setClearColor(const ClearColor& color) = 0;
     [[nodiscard]] virtual Extent2D extent() const noexcept = 0;
 
+    // 当前帧槽（0..1）：每帧写入的资源按此索引选副本，避免覆盖在途帧
+    [[nodiscard]] virtual std::uint32_t frameSlot() const noexcept = 0;
+
+    // 渲染目标的采样数（MSAA；1 = 关闭）
+    [[nodiscard]] virtual std::uint32_t sampleCount() const noexcept {
+        return 1;
+    }
+
     // 资源工厂（所有权归调用方；Device 析构时等待空闲）
     [[nodiscard]] virtual std::unique_ptr<Buffer> createBuffer(const BufferDesc& desc) = 0;
     [[nodiscard]] virtual std::unique_ptr<Pipeline> createPipeline(const PipelineDesc& desc) = 0;
+    [[nodiscard]] virtual std::unique_ptr<Texture> createTexture(const TextureDesc& desc) = 0;
 
     // 当前帧命令录制（beginFrame 返回 true 后有效）
     [[nodiscard]] virtual CommandList& commandList() = 0;
 
     // 后端诊断：验证层错误数（无验证机制的后端返回 0）
     [[nodiscard]] virtual std::uint32_t validationErrorCount() const noexcept = 0;
+
+    // 调试工具逃口（默认空实现，非 Vulkan 后端不必覆写）
+    [[nodiscard]] virtual NativeVulkanHandles nativeVulkanHandles() const noexcept {
+        return {};
+    }
 };
 
 } // namespace ow::rhi

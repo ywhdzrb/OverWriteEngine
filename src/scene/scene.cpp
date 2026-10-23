@@ -14,6 +14,8 @@ namespace {
 struct Entry {
     const char* name_;
     std::unique_ptr<Component> (*factory_)();
+    std::type_index type_;
+    ComponentRegistry::Codec codec_;
 };
 
 struct Storage {
@@ -60,16 +62,18 @@ Component* Entity::createComponent(std::string_view name) {
         return nullptr;
     }
     const std::type_index index(typeid(*created));
-    auto it = components_.find(index);
-    if (it != components_.end()) {
-        return it->second.get();  // 已存在同类型：返回现有实例，丢弃新建的
+    for (ComponentEntry& entry : components_) {
+        if (entry.type_ == index) {
+            return entry.component_.get();  // 已存在同类型：返回现有实例，丢弃新建的
+        }
     }
     Component* reference = created.get();
-    components_.emplace(index, std::move(created));
+    components_.push_back(ComponentEntry{index, std::move(created)});
     return reference;
 }
 
-bool ComponentRegistry::add(const char* name, Factory factory) noexcept {
+bool ComponentRegistry::add(const char* name, Factory factory, std::type_index type,
+                            Codec codec) noexcept {
     try {
         Storage& s = storage();
         for (const Entry& entry : s.entries_) {
@@ -77,7 +81,7 @@ bool ComponentRegistry::add(const char* name, Factory factory) noexcept {
                 return false;  // 重名拒绝后来者
             }
         }
-        s.entries_.push_back(Entry{name, factory});
+        s.entries_.push_back(Entry{name, factory, type, codec});
         return true;
     } catch (...) {
         return false;  // 注册期内存不足：视为注册失败
@@ -92,6 +96,17 @@ std::unique_ptr<Component> ComponentRegistry::create(std::string_view name) {
         }
     }
     return nullptr;
+}
+
+ComponentRegistry::Info ComponentRegistry::describe(const Component& component) noexcept {
+    const Storage& s = storage();
+    const std::type_index type(typeid(component));
+    for (const Entry& entry : s.entries_) {
+        if (entry.type_ == type) {
+            return Info{entry.name_, entry.codec_};
+        }
+    }
+    return Info{};
 }
 
 std::vector<const char*> ComponentRegistry::registeredNames() {
@@ -113,6 +128,14 @@ life::Handle<Entity> Scene::createEntity() {
 
 void Scene::destroyEntity(life::Handle<Entity> handle) {
     entities_.destroy(handle);
+}
+
+void Scene::collect() {
+    entities_.collect();
+}
+
+void Scene::clear() {
+    entities_.clear();
 }
 
 Entity* Scene::getEntity(life::Handle<Entity> handle) noexcept {
