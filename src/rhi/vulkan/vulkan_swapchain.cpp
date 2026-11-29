@@ -184,6 +184,16 @@ bool Swapchain::beginFrame(const ClearColor& clear_color) {
                          VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT, 0, 0, nullptr, 0, nullptr, 1,
                          &depth_barrier);
 
+    in_frame_ = true;
+    return true;
+}
+
+void Swapchain::beginPass() {
+    if (!in_frame_ || in_pass_) {
+        return;
+    }
+    FrameSlot& frame = frames_[frame_slot_];
+    const bool use_msaa = sample_count_ != VK_SAMPLE_COUNT_1_BIT;
     // 动态渲染开始：清除并开启绘制区段
     VkClearValue clear_value{};
     clear_value.color.float32[0] = clear_color_.red_;
@@ -231,17 +241,24 @@ bool Swapchain::beginFrame(const ClearColor& clear_color) {
     scissor.extent = extent_;
     vkCmdSetScissor(frame.commands_, 0, 1, &scissor);
 
-    in_frame_ = true;
-    return true;
+    in_pass_ = true;
 }
+
+void Swapchain::endPass() {
+    if (!in_pass_) {
+        return;
+    }
+    vkCmdEndRendering(frames_[frame_slot_].commands_);
+    in_pass_ = false;
+}
+
 
 void Swapchain::endFrame() {
     if (!in_frame_) {
         return;
     }
     FrameSlot& frame = frames_[frame_slot_];
-
-    vkCmdEndRendering(frame.commands_);
+    endPass();
 
     const bool use_msaa = sample_count_ != VK_SAMPLE_COUNT_1_BIT;
     if (use_msaa) {
@@ -668,6 +685,7 @@ void Swapchain::rebuild() {
     createSwapchainResources();
     rebuild_pending_ = false;
     in_frame_ = false;
+    in_pass_ = false;
     OW_LOG_INFO("交换链已重建：{}x{}", extent_.width, extent_.height);
 }
 

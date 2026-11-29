@@ -1,7 +1,6 @@
 #version 450
 
-// PBR 片段着色器：方向光 Cook-Torrance（GGX + Smith + Schlick）+ 简化环境项。
-// metallic 工作流；roughness 由材质参数给出（非贴图）。
+// PBR 片段着色器：方向光 Cook-Torrance + 法线/ORM 贴图 + 环境 IBL（等距柱状 HDR）。
 // 输出线性颜色，交换链 sRGB 编码。
 
 const float PI = 3.14159265359;
@@ -17,15 +16,23 @@ layout(set = 0, binding = 0) uniform FrameUniforms {
     vec4 sun_direction;
     vec4 sun_color;
     vec4 ambient_color;
+    mat4 light_view_projection;
+    vec4 shadow_params;  // x = 启用, y = bias, z = 1/贴图尺寸
 } frame;
 
 layout(set = 1, binding = 0) uniform sampler2D albedo_texture;
+layout(set = 6, binding = 0) uniform sampler2D shadow_texture;
+layout(set = 2, binding = 0) uniform sampler2D normal_texture;
+layout(set = 3, binding = 0) uniform sampler2D metallic_roughness_texture;
+layout(set = 4, binding = 0) uniform sampler2D environment_texture;
+layout(set = 5, binding = 0) uniform sampler2D irradiance_texture;
 
 layout(push_constant) uniform PushConstants {
     mat4 model;
     vec4 base_color;
     vec4 params0;  // zw = 贴图平铺倍数
-    vec4 params1;  // x = metallic, y = roughness, z = ao, w = 保留
+    vec4 params1;  // x = metallic, y = roughness, z = ao
+    vec4 params2;  // x = alpha cutoff
 } pc;
 
 layout(location = 0) out vec4 out_color;
@@ -43,15 +50,75 @@ float geometrySchlickGGX(float ndotv, float roughness) {
     return ndotv / max(ndotv * (1.0 - k) + k, 1e-4);
 }
 
-void main() {
-    vec3 texel = texture(albedo_texture, in_uv * pc.params0.zw).rgb;
-    vec3 albedo = texel * pc.base_color.rgb * in_color;
+// Karis 的解析环境 BRDF 近似（无需 BRDF LUT）
+vec3 environmentBRDF(vec3 f0, float roughness, float ndotv) {
+    const vec4 c0 = vec4(-1.0, -0.0275, -0.572, 0.022);
+    const vec4 c1 = vec4(1.0, 0.0425, 1.04, -0.04);
+    vec4 r = roughness * c0 + c1;
+    float a004 = min(r.x * r.x, exp2(-9.28 * ndotv)) * r.x + r.y;
+    vec2 ab = vec2(-1.04, 1.04) * a004 + r.zw;
+    return f0 * ab.x + ab.y;
+}
 
-    float metallic = clamp(pc.params1.x, 0.0, 1.0);
-    float roughness = clamp(pc.params1.y, 0.04, 1.0);
-    float ambient_occlusion = clamp(pc.params1.z, 0.0, 1.0);
+// 等距柱状投影 UV：v=0 顶部（与 HDR 图像行顺序一致）
+vec2 directionToEquirectUV(vec3 direction) {
+    return vec2(atan(direction.z, direction.x) * 0.15915494309 + 0.5,
+                acos(clamp(direction.y, -1.0, 1.0)) * 0.31830988618);
+}
+
+// 屏幕导数 TBN（模型不带切线数据时的通用做法）
+mat3 cotangentFrame(vec3 normal, vec3 position, vec2 uv) {
+    vec3 dp1 = dFdx(position);
+    vec3 dp2 = dFdy(position);
+    vec2 duv1 = dFdx(uv);
+    vec2 duv2 = dFdy(uv);
+    vec3 dp2perp = cross(dp2, normal);
+    vec3 dp1perp = cross(normal, dp1);
+    vec3 tangent = dp2perp * duv1.x + dp1perp * duv2.x;
+    vec3 bitangent = dp2perp * duv1.y + dp1perp * duv2.y;
+    float invmax = inversesqrt(max(dot(tangent, tangent), dot(bitangent, bitangent)));
+    return mat3(tangent * invmax, bitangent * invmax, normal);
+}
+
+
+float shadowFactor(vec3 world_position) {
+    if (frame.shadow_params.x < 0.5) {
+        return 1.0;
+    }
+    vec4 light = frame.light_view_projection * vec4(world_position, 1.0);
+    vec3 proj = light.xyz / light.w * 0.5 + 0.5;
+    if (proj.x < 0.0 || proj.x > 1.0 || proj.y < 0.0 || proj.y > 1.0 || proj.z > 1.0) {
+        return 1.0;
+    }
+    float bias = frame.shadow_params.y;
+    float texel = frame.shadow_params.z;
+    float sum = 0.0;
+    for (int y = -1; y <= 1; ++y) {
+        for (int x = -1; x <= 1; ++x) {
+            float depth = texture(shadow_texture, proj.xy + vec2(x, y) * texel).r;
+            sum += (proj.z - bias <= depth) ? 1.0 : 0.0;
+        }
+    }
+    return sum / 9.0;
+}
+
+void main() {
+    vec2 uv = in_uv * pc.params0.zw;
+    vec4 texel = texture(albedo_texture, uv);
+    if (pc.params2.x > 0.0 && texel.a * pc.base_color.a < pc.params2.x) {
+        discard;
+    }
+    vec3 albedo = texel.rgb * pc.base_color.rgb * in_color;
 
     vec3 normal = normalize(in_normal);
+    vec3 tbn_normal = texture(normal_texture, uv).rgb * 2.0 - 1.0;
+    normal = normalize(cotangentFrame(normal, in_world_position, uv) * tbn_normal);
+
+    vec3 orm = texture(metallic_roughness_texture, uv).rgb;
+    float metallic = clamp(pc.params1.x * orm.b, 0.0, 1.0);
+    float roughness = clamp(pc.params1.y * orm.g, 0.04, 1.0);
+    float ambient_occlusion = clamp(pc.params1.z * orm.r, 0.0, 1.0);
+
     vec3 light_dir = normalize(frame.sun_direction.xyz);
     vec3 view_dir = normalize(frame.camera_position.xyz - in_world_position);
     vec3 half_vector = normalize(light_dir + view_dir);
@@ -70,19 +137,18 @@ void main() {
     vec3 diffuse_weight = (vec3(1.0) - fresnel) * (1.0 - metallic);
     vec3 sun = frame.sun_color.rgb * frame.sun_direction.w;
     vec3 direct = (diffuse_weight * albedo / PI + specular) * sun * ndotl;
+    direct *= shadowFactor(in_world_position);
 
-    // 简化环境光：程序化天空/地面反射（金属也能看到环境色），非金属走漫反射
-    vec3 sky_color = vec3(0.36f, 0.46f, 0.64f);
-    vec3 ground_color = vec3(0.09f, 0.10f, 0.12f);
-    vec3 reflection_dir = reflect(-view_dir, normal);
-    float sky_weight = clamp(reflection_dir.y * 0.5 + 0.5, 0.0, 1.0);
-    vec3 environment = mix(ground_color, sky_color, sky_weight) *
-                       (frame.ambient_color.rgb * 4.0);
-    vec3 ambient_diffuse =
-        albedo * environment * ambient_occlusion * (1.0 - metallic) * 0.7;
-    vec3 ambient_specular =
-        f0 * environment * ambient_occlusion * (1.0 - roughness * 0.8);
+    // IBL：漫反射 irradiance + 预过滤（mip 由 roughness 选择）环境反射
+    vec3 irradiance = texture(irradiance_texture, directionToEquirectUV(normal)).rgb;
+    vec3 reflection = reflect(-view_dir, normal);
+    float max_lod = max(textureQueryLevels(environment_texture) - 1.0, 0.0);
+    vec3 environment = textureLod(environment_texture, directionToEquirectUV(reflection),
+                                  roughness * max_lod).rgb;
+    vec3 ambient_diffuse = albedo * irradiance * ambient_occlusion * (1.0 - metallic);
+    vec3 ambient_specular = environment * environmentBRDF(f0, roughness, ndotv) *
+                            ambient_occlusion;
 
     vec3 color = ambient_diffuse + ambient_specular + direct;
-    out_color = vec4(color, pc.base_color.a);
+    out_color = vec4(color, texel.a * pc.base_color.a);
 }

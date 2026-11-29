@@ -21,6 +21,7 @@ layout(push_constant) uniform PushConstants {
     vec4 base_color;
     vec4 params0;
     vec4 params1;
+    vec4 params2;  // x = alpha cutoff（0 = 关闭）
 } pc;
 
 layout(location = 0) out vec3 out_world_position;

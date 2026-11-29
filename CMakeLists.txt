@@ -99,7 +99,11 @@ add_library(ow_engine STATIC
     src/gfx/mesh_loader.cpp
     src/gfx/mesh_component.cpp
     src/gfx/texture.cpp
+    src/gfx/environment.cpp
+    src/gfx/post_process.cpp
+    src/gfx/mesh_batcher.cpp
     src/gfx/renderer.cpp
+    src/gfx/fullscreen_pass.cpp
     src/gfx/camera.cpp
     src/debug/overlay.cpp
 )
@@ -144,7 +148,10 @@ target_link_libraries(ow_engine PRIVATE imgui)
 find_program(GLSLC_EXECUTABLE glslc REQUIRED)
 set(OW_SHADER_DIR ${CMAKE_BINARY_DIR}/shaders)
 set(OW_SHADER_OUTPUTS)
-foreach(shader_file shaders/object.vert shaders/object.frag shaders/pbr.frag shaders/toon.frag)
+foreach(shader_file shaders/object.vert shaders/object.frag shaders/pbr.frag shaders/toon.frag
+        shaders/fullscreen.vert shaders/post.frag
+        shaders/shadow.vert shaders/shadow.frag
+        shaders/bright.frag shaders/blur.frag shaders/composite.frag)
     get_filename_component(shader_name ${shader_file} NAME)
     set(spirv_file ${OW_SHADER_DIR}/${shader_name}.spv)
     add_custom_command(
@@ -267,6 +274,16 @@ target_compile_definitions(ow_render_styles PRIVATE
     OW_ASSET_DIR="${CMAKE_CURRENT_SOURCE_DIR}/examples/assets"
 )
 
+# 离屏渲染 + 全屏后处理（RHI 多 pass 验证）
+add_executable(ow_offscreen examples/offscreen_demo/main.cpp)
+target_link_libraries(ow_offscreen PRIVATE ow_engine imgui)
+target_compile_options(ow_offscreen PRIVATE ${OW_WARNINGS})
+add_dependencies(ow_offscreen ow_shaders)
+target_compile_definitions(ow_offscreen PRIVATE
+    OW_SHADER_DIR="${OW_SHADER_DIR}"
+    OW_ASSET_DIR="${CMAKE_CURRENT_SOURCE_DIR}/examples/assets"
+)
+
 # 模型格式示例：OBJ / GLB / FBX 同场景加载
 add_executable(ow_model_viewer examples/model_viewer/main.cpp)
 target_link_libraries(ow_model_viewer PRIVATE ow_engine imgui)
@@ -366,6 +383,11 @@ if(BUILD_TESTING)
         ow_engine ow_plugin_render_pbr ow_plugin_render_npr)
     target_compile_options(test_render_styles PRIVATE ${OW_WARNINGS})
     add_test(NAME test_render_styles COMMAND test_render_styles)
+
+    add_executable(test_mesh_batcher tests/test_mesh_batcher.cpp)
+    target_link_libraries(test_mesh_batcher PRIVATE ow_engine)
+    target_compile_options(test_mesh_batcher PRIVATE ${OW_WARNINGS})
+    add_test(NAME test_mesh_batcher COMMAND test_mesh_batcher)
 
     add_executable(test_mesh_loading tests/test_mesh_loading.cpp)
     target_link_libraries(test_mesh_loading PRIVATE ow_engine)

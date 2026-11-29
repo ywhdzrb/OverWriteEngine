@@ -6,9 +6,11 @@
 #include <ow/asset/asset_manager.hpp>
 #include <ow/debug/overlay.hpp>
 #include <ow/gfx/camera.hpp>
+#include <ow/gfx/environment.hpp>
 #include <ow/gfx/material.hpp>
 #include <ow/gfx/mesh.hpp>
 #include <ow/gfx/mesh_component.hpp>
+#include <ow/gfx/post_process.hpp>
 #include <ow/gfx/platform.hpp>
 #include <ow/gfx/renderer.hpp>
 #include <ow/gfx/texture.hpp>
@@ -86,6 +88,7 @@ int main(int argc, char** argv) {
     const std::unique_ptr<ow::rhi::Device> device = ow::rhi::createVulkanDevice({
         .native_window_ = window.nativeHandle(),
         .enable_validation_ = options.validation,
+        .sample_count_ = 1,  // 后处理链使用 1x 离屏目标（MSAA 与离屏组合见 RHI 约束）
     });
     device->setClearColor({.red_ = 0.05f, .green_ = 0.06f, .blue_ = 0.08f, .alpha_ = 1.0f});
 
@@ -166,6 +169,27 @@ int main(int argc, char** argv) {
     ow::gfx::Renderer renderer(*device, OW_SHADER_DIR);
     render_pbr::configure(renderer);  // 写实光照基线（Toon 共用同一光照）
 
+    // 场景离屏目标 + 后处理链（Bloom/ACES/暗角）
+    ow::rhi::Extent2D scene_extent = device->extent();
+    auto scene_color = device->createRenderTarget(
+        {.size_ = scene_extent, .format_ = device->swapchainFormat()});
+    auto scene_depth = device->createRenderTarget(
+        {.size_ = scene_extent, .format_ = ow::rhi::RenderTargetFormat::Depth32Float});
+    ow::gfx::PostProcess post_process(*device, OW_SHADER_DIR, scene_extent);
+
+    // IBL 环境（HDRI）与 PBR 材质贴图
+    const auto environment =
+        ow::gfx::Environment::load(*device, assetPath("hdri/forest_slope_2k.hdr"));
+    renderer.setEnvironment(environment->radiance(), environment->irradiance());
+    const auto brass_normal =
+        ow::gfx::Texture::load(*device, assetPath("pbr/brass_normal.jpg"), /*srgb=*/false);
+    const auto brass_arm =
+        ow::gfx::Texture::load(*device, assetPath("pbr/brass_arm.jpg"), /*srgb=*/false);
+    pbr_metal->normal_ = brass_normal;
+    pbr_metal->metallic_roughness_ = brass_arm;
+    pbr_brushed->normal_ = brass_normal;
+    pbr_brushed->metallic_roughness_ = brass_arm;
+
     // 插件：渲染风格插件（材质预设已直接使用；PluginHost 展示插件生命周期）
     ow::input::Input input;
     ow::plugin::Context plugin_context{};
@@ -234,19 +258,48 @@ int main(int argc, char** argv) {
             std::this_thread::sleep_for(std::chrono::milliseconds(8));
             continue;
         }
+        const ow::rhi::Extent2D extent = device->extent();
+        if (extent.width_ != scene_extent.width_ || extent.height_ != scene_extent.height_) {
+            device->waitIdle();
+            scene_extent = extent;
+            scene_color = device->createRenderTarget(
+                {.size_ = scene_extent, .format_ = device->swapchainFormat()});
+            scene_depth = device->createRenderTarget(
+                {.size_ = scene_extent, .format_ = ow::rhi::RenderTargetFormat::Depth32Float});
+            post_process.resize(scene_extent);
+        }
+
+        ow::rhi::CommandList& commands = device->commandList();
+        // 方向光阴影（内部 begin/end 深度 pass，必须在场景 pass 之前）
+        renderer.renderShadow(commands, scene, {0.0f, 1.0f, 8.0f}, 12.0f);
+
+        // 场景离屏 pass
+        std::array<ow::rhi::RenderTarget*, 1> scene_targets{scene_color.get()};
+        ow::rhi::RenderPassDesc scene_pass{};
+        scene_pass.color_targets_ = scene_targets;
+        scene_pass.depth_target_ = scene_depth.get();
+        scene_pass.clear_color_enabled_ = true;
+        scene_pass.clear_color_ = {.red_ = 0.05f, .green_ = 0.06f, .blue_ = 0.08f, .alpha_ = 1.0f};
+        commands.beginPass(scene_pass);
+        const ow::gfx::RendererStats stats = renderer.render(commands, extent, scene, camera);
+        commands.endPass();
+
+        // Bloom 链（内部离屏 pass）
+        post_process.prepare(commands, *scene_color);
+
+        // 交换链 pass：合成
+        device->beginSwapchainPass();
+        post_process.composite(commands, *scene_color);
         if (overlay) {
             overlay->beginFrame();
-        }
-        const ow::gfx::RendererStats stats =
-            renderer.render(device->commandList(), device->extent(), scene, camera);
-        if (overlay) {
             const float elapsed = std::chrono::duration<float>(now - fps_window).count();
             overlay->setStats({.fps_ = elapsed > 0.0f ? frames_since_log / elapsed : 0.0f,
                                .frame_ms_ = delta_seconds * 1000.0f,
                                .draw_calls_ = stats.draw_calls_,
                                .entity_count_ = static_cast<std::uint32_t>(scene.entityCount())});
-            overlay->endFrame(device->commandList());
+            overlay->endFrame(commands);
         }
+        device->endSwapchainPass();
         device->endFrame();
 
         ++frame;

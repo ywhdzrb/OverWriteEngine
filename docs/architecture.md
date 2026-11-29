@@ -75,15 +75,21 @@ include/ow/ + src/  引擎本体（不含任何游戏逻辑）
 
 ### RHI `ow::rhi`
 
-- 公共接口：`Device`（帧管理、资源工厂、命令入口）、`Buffer`、`Texture`、`Pipeline`、`CommandList`
+- 公共接口：`Device`（帧管理、资源工厂、命令入口）、`Buffer`、`Texture`、`RenderTarget`、`Pipeline`、`CommandList`
 - 描述符布局是固定契约：
   - `set 0 binding 0` = 帧级 uniform 缓冲（顶点 + 片段可见）
-  - `set 1 binding 0` = 组合图像采样器（片段可见）
+  - `set 1..6 binding 0` = 组合图像采样器（片段可见），槽位由 `rhi::TextureSlot` 定义：
+    albedo / normal / metallic-roughness / environment / irradiance / shadow
 - 关键边界：
   - 只抽象引擎实际需要的能力；`PipelineDesc` 按需声明 uniform/texture/blend
   - 资源由 `Device` 工厂创建、调用方持有，`Device` 最后销毁
   - 动态缓冲（主机可见持久映射）支撑每帧更新；uniform 缓冲按帧槽（`frameSlot()`）双缓冲
   - 视口固定为交换链范围（后端 `beginFrame` 设置）
+  - pass 模型：`Device::beginSwapchainPass/endSwapchainPass` 管理交换链 pass；
+    `CommandList::beginPass/endPass` 管理离屏 pass（附件由调用方创建的 `RenderTarget` 提供，end 后自动转可采样布局）
+  - `RenderTargetFormat` 支持 RGBA8/BGRA8/RGBA16F/Depth32；离屏场景颜色应使用
+    `Device::swapchainFormat()`（与交换链同格式，管线格式才能匹配）
+  - 全屏后处理走 `gfx::FullscreenPass`（无顶点输入的全屏三角形 + 片段 shader）
   - `NativeVulkanHandles` 是调试工具逃口（ImGui），业务代码不得依赖
 - Vulkan 后端（`src/rhi/vulkan/`）：动态渲染、in-flight 2 帧槽、MAILBOX 优先、
   交换链自动重建、D32_SFLOAT 深度、纹理暂存上传 + mipmap blit、描述符池每纹理一个采样器集、
@@ -96,23 +102,38 @@ include/ow/ + src/  引擎本体（不含任何游戏逻辑）
 - `Mesh`：位置/法线/UV/顶点色顶点格式；静态上传或动态（顶点/索引每帧可变）；
   内置几何（三角形/立方体/棋盘/平面/球体）与模型导入（OBJ/glTF/GLB/FBX，见下）
 - `Texture`：stb_image 解码（sRGB 颜色贴图或线性数据）+ RHI 上传
-- `Material`：albedo 贴图、基色、透明度、UV 平铺；`ShadingModel` 选择 Lambert/PBR/Toon；
-  PBR 字段（metallic/roughness/ao）、Toon 字段（色阶数/边缘光）；`alpha < 1` 走透明 pass
-- `Renderer`：三种着色模型 × 不透明/透明双面/透明单面共 9 条管线；
+- `Material`：albedo / 法线 / ORM 贴图槽、基色、透明度、UV 平铺；`ShadingModel` 选择
+  Lambert/PBR/Toon；PBR 字段（metallic/roughness/ao）、Toon 字段（色阶数/边缘光）；
+  `alpha_cutoff_`（MASK alpha test）、`double_sided_`；`alpha < 1` 走透明 pass
+- `Renderer`：三种着色模型 × 不透明单面/双面/透明双面/透明单面共 12 条管线；
   不透明 pass（深度写开、背面剔除）+ 透明 pass（深度写关、距离排序），
-  按材质模型自动切换管线；方向光/环境光经帧 uniform，材质参数经 112B 推送常量；
-  管线采样数跟随交换链（MSAA 由后端注入，ImGui 的 MSAASamples 同步）
+  按材质模型自动切换管线；方向光/环境光经帧 uniform（208B，含阴影矩阵与参数），
+  材质参数经 128B 推送常量；管线采样数跟随交换链（MSAA 由后端注入，ImGui 的 MSAASamples 同步）
+- 阴影：`Renderer::renderShadow` 内部开一个 2048² 深度 pass（depth-only 管线、单采样），
+  正交投影覆盖调用方给出的球形范围；场景管线按 PCF 3x3 采样（`shadow_params` 控制开关与 bias）
+- 环境 `Environment`：`.hdr` 经 stb_image float 解码为 RGBA32F 等距柱状纹理，
+  漫反射 irradiance 用 8x8 余弦加权采样在 CPU 卷积（64x32）；`setEnvironment` 交给 Renderer，
+  PBR 着色器按 roughness 选 radiance mip 做环境反射，缺失时用程序化天空/地面
+- 后处理 `PostProcess`：亮部提取 → 半分辨率双向高斯模糊 → 合成（ACES 近似 + 暗角），
+  全部用离屏 pass + `FullscreenPass`；Bloom 目标为单采样，场景目标应与交换链同格式
+- 批处理 `MeshBatcher`：把静态实例（变换已固定）烘焙进一个 `MeshData`，N 个 draw 合成 1 个；
+  法线用逆转置矩阵变换，适合植被/岩石等重复道具
 - `MeshComponent`：实体对共享网格/材质的引用 + 资产名（序列化用）
 
 ### 模型加载 `ow::gfx`（mesh_loader）
 
 - `loadMeshData(path)` 按扩展名分发：`.obj`（tinyobjloader）/ `.gltf`·`.glb`（cgltf）/ `.fbx`（ufbx），
   输出纯 CPU 的 `MeshData`（顶点 + 索引）；`Mesh::load` 再上传 GPU
-- OBJ：UV 翻转（1-v）；glTF/GLB：节点世界变换、多 primitive 合并、材质基色写入顶点色；
-  FBX：ufbx 统一转右手系 Y-up + 米、三角化、应用节点几何变换
+- `loadModelParts(path)` 按材质拆分：glTF/GLB 每个 primitive 一个 `SubMeshData`
+  （几何 + `ModelMaterial`：base color/金属度/粗糙度/alpha 模式/双面/贴图）
+- glTF/GLB：节点世界变换、多 primitive、base color 贴图（buffer_view 或外部 URI → RGBA8）、
+  线性混合蒙皮（skin 的 inverseBindMatrices + 节点世界矩阵，静态绑定姿势）；
+  MMD 的 `mmd_tools_rigid` 物理辅助网格自动跳过
+- FBX：ufbx 统一转右手系 Y-up + 米、三角化、节点几何变换；OBJ：UV 翻转（1-v）
 - 缺失法线：面积加权面法线累加后归一化；索引越界/空几何/未知扩展名显式报错
-- 约束：只导入静态几何；骨骼、动画、材质/贴图、多材质拆分暂未支持
-- 单测：`tests/test_mesh_loading.cpp`（OBJ/GLB/FBX 的顶点、索引、法线、2m 尺寸与节点变换）
+- 约束：骨骼动画不播放（只取绑定姿势）；glTF 法线/ORM 贴图已解析材质字段但未自动接入示例
+- 单测：`tests/test_mesh_loading.cpp`（OBJ/GLB/FBX、贴图解码、蒙皮尺寸、节点变换）、
+  `tests/test_mesh_batcher.cpp`（合并顶点/索引偏移、变换烘焙、法线归一化）
 
 ### 资产 `ow::asset`
 
@@ -190,6 +211,8 @@ include/ow/ + src/  引擎本体（不含任何游戏逻辑）
    但实体移动不会自动更新锚点。
 11. **MSAA 采样数由后端决定**：管线、ImGui 后端、交换链附件必须使用同一个采样数；
     不要在任何地方硬编码 `VK_SAMPLE_COUNT_1_BIT`（RHI 暴露 `Device::sampleCount()`）。
+12. **pass 不嵌套**：交换链 pass 与离屏 pass 互斥；离屏 pass 结束（附件转可采样）后
+    才能采样该 RenderTarget。RenderTarget 必须先于 Device 销毁。
 
 ## 一帧数据流（physics_playground 示例）
 

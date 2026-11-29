@@ -1,0 +1,162 @@
+// 后处理链实现。
+
+#include "ow/gfx/post_process.hpp"
+
+#include <algorithm>
+#include <array>
+#include <format>
+#include <fstream>
+#include <stdexcept>
+#include <vector>
+
+#include "ow/log.hpp"
+
+namespace ow::gfx {
+namespace {
+
+std::vector<std::byte> readBinary(const std::string& path) {
+    std::ifstream file(path, std::ios::binary | std::ios::ate);
+    if (!file.is_open()) {
+        throw std::runtime_error(std::format("无法打开着色器文件：{}", path));
+    }
+    const std::streamsize size = file.tellg();
+    file.seekg(0, std::ios::beg);
+    std::vector<std::byte> buffer(static_cast<std::size_t>(size));
+    if (!file.read(reinterpret_cast<char*>(buffer.data()), size)) {
+        throw std::runtime_error(std::format("读取着色器文件失败：{}", path));
+    }
+    return buffer;
+}
+
+rhi::RenderTargetDesc bloomTargetDesc(rhi::Extent2D extent, rhi::RenderTargetFormat format) {
+    rhi::RenderTargetDesc desc{};
+    desc.size_ = {std::max(extent.width_ / 2U, 1U), std::max(extent.height_ / 2U, 1U)};
+    desc.format_ = format;
+    return desc;
+}
+
+} // namespace
+
+PostProcess::PostProcess(rhi::Device& device, std::string_view shader_dir, rhi::Extent2D extent)
+    : device_(device), extent_(extent) {
+    createTargets();
+    createPipelines(shader_dir);
+}
+
+PostProcess::~PostProcess() = default;
+
+void PostProcess::resize(const rhi::Extent2D& extent) {
+    if (extent.width_ == extent_.width_ && extent.height_ == extent_.height_) {
+        return;
+    }
+    extent_ = extent;
+    createTargets();
+}
+
+void PostProcess::createTargets() {
+    const rhi::RenderTargetFormat format = device_.swapchainFormat();
+    bloom_a_ = device_.createRenderTarget(bloomTargetDesc(extent_, format));
+    bloom_b_ = device_.createRenderTarget(bloomTargetDesc(extent_, format));
+}
+
+void PostProcess::createPipelines(std::string_view shader_dir) {
+    const std::vector<std::byte> fullscreen_vertex =
+        readBinary(std::format("{}/fullscreen.vert.spv", shader_dir));
+
+    const auto makeFullscreen = [&](const std::vector<std::byte>& fragment, bool with_push) {
+        rhi::PipelineDesc desc{};
+        desc.vertexShader_ = fullscreen_vertex;
+        desc.fragmentShader_ = fragment;
+        desc.vertexLayout_ = {};
+        desc.depthTest_ = false;
+        desc.depthWrite_ = false;
+        desc.cullBack_ = false;
+        desc.pushConstantSize_ = with_push ? 16U : 0U;
+        desc.pushConstantsToFragment_ = with_push;
+        desc.uniformBuffer_ = false;
+        desc.texture_ = true;
+        desc.blend_ = false;
+        desc.sample_count_ = 1;  // Bloom 目标为单采样
+        return desc;
+    };
+
+    // 注意：desc 持有 span，shader 字节必须活到 createPipeline 返回
+    const std::vector<std::byte> bright_fragment =
+        readBinary(std::format("{}/bright.frag.spv", shader_dir));
+    bright_pipeline_ =
+        device_.createPipeline(makeFullscreen(bright_fragment, false));
+
+    const std::vector<std::byte> blur_fragment =
+        readBinary(std::format("{}/blur.frag.spv", shader_dir));
+    blur_pipeline_ = device_.createPipeline(makeFullscreen(blur_fragment, true));
+
+    // 合成输出到交换链（采样数跟随交换链）
+    const std::vector<std::byte> composite_fragment =
+        readBinary(std::format("{}/composite.frag.spv", shader_dir));
+    rhi::PipelineDesc composite_desc{};
+    composite_desc.vertexShader_ = fullscreen_vertex;
+    composite_desc.fragmentShader_ = composite_fragment;
+    composite_desc.vertexLayout_ = {};
+    composite_desc.depthTest_ = false;
+    composite_desc.depthWrite_ = false;
+    composite_desc.cullBack_ = false;
+    composite_desc.texture_ = true;
+    composite_pipeline_ = device_.createPipeline(composite_desc);
+}
+
+void PostProcess::prepare(rhi::CommandList& commands, rhi::Texture& scene_color) {
+    // bright：场景 → bloom_a
+    {
+        std::array<rhi::RenderTarget*, 1> targets{bloom_a_.get()};
+        rhi::RenderPassDesc pass{};
+        pass.color_targets_ = targets;
+        pass.clear_color_enabled_ = true;
+        pass.clear_color_ = {.red_ = 0.0f, .green_ = 0.0f, .blue_ = 0.0f, .alpha_ = 1.0f};
+        commands.beginPass(pass);
+        commands.bindPipeline(*bright_pipeline_);
+        commands.bindTexture(scene_color, rhi::TextureSlot::Albedo);
+        commands.draw(3);
+        commands.endPass();
+    }
+
+    // 水平模糊：bloom_a → bloom_b
+    {
+        std::array<rhi::RenderTarget*, 1> targets{bloom_b_.get()};
+        rhi::RenderPassDesc pass{};
+        pass.color_targets_ = targets;
+        pass.clear_color_enabled_ = true;
+        commands.beginPass(pass);
+        commands.bindPipeline(*blur_pipeline_);
+        commands.bindTexture(*bloom_a_, rhi::TextureSlot::Albedo);
+        const float direction[4] = {1.0f, 0.0f, 1.0f / static_cast<float>(bloom_a_->size().width_),
+                                    0.0f};
+        commands.pushConstants(direction, 16);
+        commands.draw(3);
+        commands.endPass();
+    }
+
+    // 垂直模糊：bloom_b → bloom_a
+    {
+        std::array<rhi::RenderTarget*, 1> targets{bloom_a_.get()};
+        rhi::RenderPassDesc pass{};
+        pass.color_targets_ = targets;
+        pass.clear_color_enabled_ = true;
+        commands.beginPass(pass);
+        commands.bindPipeline(*blur_pipeline_);
+        commands.bindTexture(*bloom_b_, rhi::TextureSlot::Albedo);
+        const float direction[4] = {0.0f, 1.0f, 1.0f / static_cast<float>(bloom_b_->size().height_),
+                                    0.0f};
+        commands.pushConstants(direction, 16);
+        commands.draw(3);
+        commands.endPass();
+    }
+}
+
+void PostProcess::composite(rhi::CommandList& commands, rhi::Texture& scene_color) {
+    commands.bindPipeline(*composite_pipeline_);
+    commands.bindTexture(scene_color, rhi::TextureSlot::Albedo);
+    commands.bindTexture(*bloom_a_, rhi::TextureSlot::Normal);  // set2 = Bloom
+    commands.draw(3);
+}
+
+} // namespace ow::gfx

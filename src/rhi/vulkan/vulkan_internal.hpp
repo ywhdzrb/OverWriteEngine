@@ -130,6 +130,11 @@ public:
     void endFrame();
     void waitIdle();
 
+    // 交换链默认 pass：beginFrame 后调用（清屏 + 深度 + 视口）
+    void beginPass();
+    void endPass();
+    [[nodiscard]] bool passActive() const noexcept { return in_pass_; }
+
     // beginFrame 之后有效：当前录制中的命令缓冲
     [[nodiscard]] VkCommandBuffer commandBuffer() const noexcept;
     [[nodiscard]] VkExtent2D extent() const noexcept;
@@ -184,6 +189,7 @@ private:
     std::uint32_t frame_slot_ = 0;
     std::uint32_t image_index_ = 0;
     bool in_frame_ = false;
+    bool in_pass_ = false;
     bool rebuild_pending_ = false;
     ClearColor clear_color_{};
 };

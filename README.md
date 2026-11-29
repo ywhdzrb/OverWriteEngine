@@ -8,10 +8,10 @@
 | 模块 | 内容 |
 | --- | --- |
 | 平台与窗口 | SDL3 窗口 / 事件 / 相对鼠标模式，Wayland 原生 |
-| 渲染 | 自研 RHI 抽象 + Vulkan 1.3 后端（动态渲染、交换链自动重建、纹理与 mipmap、方向光/环境光、透明混合、动态缓冲与动态几何、Lambert/PBR/Toon 三种着色模型、MSAA 4x） |
+| 渲染 | 自研 RHI 抽象 + Vulkan 1.3 后端（动态渲染、交换链自动重建、纹理与 mipmap、Lambert/PBR/Toon、法线/ORM 贴图、IBL 环境光、定向光阴影、Bloom/ACES 后处理、离屏多 pass、MSAA 4x） |
 | 场景 | 实体-组件模型（Entity = 内置 Transform + 任意组件），组件注册表（命名创建 + 序列化编解码） |
 | 序列化 | JSON 场景存读（实体/Transform/可见性/组件），资源引用按资产名解析 |
-| 资产 | PNG/JPG 纹理（stb_image）、OBJ/glTF/GLB/FBX 模型（tinyobjloader + cgltf + ufbx）、命名共享资产表 |
+| 资产 | PNG/JPG 纹理（stb_image）、OBJ/glTF/GLB/FBX 模型（几何 + glTF 材质/贴图/静态蒙皮）、命名共享资产表 |
 | 生命周期 | 句柄化对象池（代数防悬垂、延迟回收、指针稳定）、子系统编排 |
 | 插件 | 构建期插件（OBJECT 库 + 注册宏 + 链接即安装），PluginHost 生命周期编排 |
 | 物理插件族 | 引擎级 `ow::physics` 世界（Jolt）：盒/球/胶囊刚体、距离/铰链约束、触发区域、角色控制器；四类插件共享同一物理世界 |
@@ -70,6 +70,7 @@ ctest --test-dir build --output-on-failure
 ./build/ow_shooter             # Demo 游戏：第一人称物理射击场（撞倒 6 个瓶子）
 ./build/ow_render_styles       # 渲染风格对比：左侧 NPR/Toon，右侧 PBR（金属/粗糙/塑料/玻璃）
 ./build/ow_model_viewer        # 模型格式：OBJ / GLB / FBX 同场景加载（含节点变换）
+./build/ow_offscreen           # 离屏渲染 + 全屏后处理 + 静态网格批处理（RHI 多 pass 验证）
 ```
 
 `ow_first_person` 操作：
@@ -119,8 +120,8 @@ ctest --test-dir build --output-on-failure
 右侧 PBR（GGX、metallic/roughness、程序化环境反射）、玻璃球；相机自动小幅摆动。ESC 退出。
 
 `ow_model_viewer`：同场景展示 OBJ 环面、GLB 立方体、GLB Monkey、FBX Monkey。
-`Mesh::load(path)` 按扩展名分发；FBX 自动做 Z-up→Y-up 与厘米→米转换，GLB/FBX 的节点变换
-（旋转/缩放）在加载时应用到顶点。ESC 退出。
+`--model PATH` 可加载任意模型并自动居中/缩放到 3m 高；glTF/GLB 会按材质拆子网格、
+加载 base color 贴图并应用静态骨骼蒙皮（MMD 物理刚体辅助网格自动跳过）。ESC 退出。
 
 两个示例都支持：
 
@@ -137,7 +138,7 @@ ctest --test-dir build --output-on-failure
 include/ow/        引擎公共头（log / life / input / rhi / gfx / scene / asset / physics / audio / script / debug / plugin）
 src/               引擎实现
 plugins/           内置插件（physics / physics_joints / physics_sensor / physics_character / spin / water / render_pbr / render_npr）
-examples/          示例（sandbox / first_person / physics_playground / water_demo / shooter / render_styles / model_viewer）与示例资产
+examples/          示例（sandbox / first_person / physics_playground / water_demo / shooter / render_styles / model_viewer / offscreen_demo）与示例资产
 shaders/           GLSL 着色器（构建期编译为 SPIR-V）
 tests/             自检（CTest，纯 CPU 逻辑覆盖）
 docs/              设计与规划文档
@@ -161,10 +162,13 @@ tools/             开发脚本（示例资产生成等）
 
 ## 当前状态与已知边界
 
-- 模型加载只取几何（位置/法线/UV/顶点色）：不导入材质、贴图、动画、骨骼与多 primitive 拆分；
-  FBX 统一转 Y-up/米，`.gltf` 的外部 `.bin` 需相对文件目录可访问（`.glb` 推荐）
-- 渲染：三种着色模型（Lambert / PBR / Toon）共用同一套光照与透明管线；
-  PBR 无 IBL（环境反射为程序化天空/地面近似），Toon 用边缘光代替几何描边；无阴影/后处理
+- 模型加载：glTF/GLB 支持材质（base color/金属度/粗糙度/alpha/双面）、贴图与静态蒙皮
+  （绑定姿势，不播放骨骼动画）；OBJ/FBX 仍只导入几何；`.gltf` 的外部 `.bin` 需相对文件
+  目录可访问（`.glb` 推荐）；透明材质按子网格距离排序，多层头发可能有排序伪影
+- 渲染：三种着色模型（Lambert / PBR / Toon）共用同一套光照与透明管线；IBL 用等距柱状
+  HDR + CPU 卷积 irradiance，环境反射按 roughness 取 radiance mip；定向光阴影为单级
+  2048² 深度图 + PCF 3x3；后处理为 Bloom + ACES + 暗角；静态网格可用 `MeshBatcher`
+  合并成单 draw。Toon 仍用边缘光代替几何描边，透明按模型原点排序
 - 物理：同一进程只允许一个 `ow::physics::World`（Jolt 全局单例）；约束锚点在创建时按世界坐标固定，
   之后不随实体移动；角色控制器（CharacterVirtual）与刚体系统独立更新（不参与刚体间碰撞响应）
 - 水体：纯 CPU SPH/PBF（1000 粒子级），与动态刚体有浮力/阻尼/入水扰动；角色没有游泳（可穿过水面）；

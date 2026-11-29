@@ -14,22 +14,51 @@ layout(set = 0, binding = 0) uniform FrameUniforms {
     vec4 sun_direction;
     vec4 sun_color;
     vec4 ambient_color;
+    mat4 light_view_projection;
+    vec4 shadow_params;  // x = 启用, y = bias, z = 1/贴图尺寸
 } frame;
 
 layout(set = 1, binding = 0) uniform sampler2D albedo_texture;
+layout(set = 6, binding = 0) uniform sampler2D shadow_texture;
 
 layout(push_constant) uniform PushConstants {
     mat4 model;
     vec4 base_color;
     vec4 params0;  // x = 高光强度，zw = 贴图平铺倍数
     vec4 params1;  // z = 边缘光强度，w = 色阶数
+    vec4 params2;  // x = alpha cutoff（0 = 关闭）
 } pc;
 
 layout(location = 0) out vec4 out_color;
 
+
+float shadowFactor(vec3 world_position) {
+    if (frame.shadow_params.x < 0.5) {
+        return 1.0;
+    }
+    vec4 light = frame.light_view_projection * vec4(world_position, 1.0);
+    vec3 proj = light.xyz / light.w * 0.5 + 0.5;
+    if (proj.x < 0.0 || proj.x > 1.0 || proj.y < 0.0 || proj.y > 1.0 || proj.z > 1.0) {
+        return 1.0;
+    }
+    float bias = frame.shadow_params.y;
+    float texel = frame.shadow_params.z;
+    float sum = 0.0;
+    for (int y = -1; y <= 1; ++y) {
+        for (int x = -1; x <= 1; ++x) {
+            float depth = texture(shadow_texture, proj.xy + vec2(x, y) * texel).r;
+            sum += (proj.z - bias <= depth) ? 1.0 : 0.0;
+        }
+    }
+    return sum / 9.0;
+}
+
 void main() {
-    vec3 texel = texture(albedo_texture, in_uv * pc.params0.zw).rgb;
-    vec3 albedo = texel * pc.base_color.rgb * in_color;
+    vec4 texel = texture(albedo_texture, in_uv * pc.params0.zw);
+    if (pc.params2.x > 0.0 && texel.a * pc.base_color.a < pc.params2.x) {
+        discard;
+    }
+    vec3 albedo = texel.rgb * pc.base_color.rgb * in_color;
 
     vec3 normal = normalize(in_normal);
     vec3 light_dir = normalize(frame.sun_direction.xyz);
@@ -52,6 +81,8 @@ void main() {
     // 边缘光：视角越掠射越亮（替代几何描边的轻量方案）
     float rim = pow(1.0 - max(dot(normal, view_dir), 0.0), 2.5) * pc.params1.z;
 
-    vec3 color = ambient + diffuse + sun * specular + mix(albedo, vec3(1.0), 0.5) * rim;
-    out_color = vec4(color, pc.base_color.a);
+    float shadow = shadowFactor(in_world_position);
+    vec3 color = ambient + (diffuse + sun * specular) * shadow +
+                 mix(albedo, vec3(1.0), 0.5) * rim;
+    out_color = vec4(color, texel.a * pc.base_color.a);
 }

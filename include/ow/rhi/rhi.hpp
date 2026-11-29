@@ -5,9 +5,11 @@
 //   - 只抽象引擎实际用到的能力；等真实需求出现再扩展（有意的演进策略，不是遗漏）
 //   - 公共接口不出现任何图形 API 的类型（上层代码不 include vulkan.h）
 //   - 资源所有权：Device 工厂方法创建资源，调用方以 unique_ptr 持有；Device 最后销毁
-//     （纹理析构会归还描述符，因此必须在 Device 存活期间销毁）
+//     （纹理/离屏目标析构会归还描述符，因此必须在 Device 存活期间销毁）
 //   - 描述符布局是固定契约：set 0 = 帧级 uniform 缓冲，set 1 = 组合图像采样器。
 //     管线按需声明（PipelineDesc::uniformBuffer_ / texture_），命令列表按槽位绑定。
+//   - pass：交换链 pass 由 Device::beginSwapchainPass/endSwapchainPass 管理；
+//     离屏 pass 由 CommandList::beginPass/endPass 管理。两者不能嵌套。
 // 后端扩展：新后端 = 实现本文件接口 + 提供工厂函数（如 createVulkanDevice）
 // 线程安全：无。帧操作与命令录制限主线程。
 
@@ -54,8 +56,27 @@ struct BufferDesc {
 
 // 纹理像素格式（RGBA8，每个通道 1 字节）
 enum class TextureFormat {
-    Rgba8Unorm,  // 线性数据（法线图、遮罩等）
-    Rgba8Srgb,   // 颜色贴图：采样时硬件自动解码到线性空间
+    Rgba8Unorm,   // 线性数据（法线图、遮罩等）
+    Rgba8Srgb,    // 颜色贴图：采样时硬件自动解码到线性空间
+    Rgba32Float,  // HDR/环境贴图（每通道 float，线性）
+};
+
+// 材质纹理槽位：对应描述符 set = slot + 1（set0 是帧 UBO）
+enum class TextureSlot : std::uint32_t {
+    Albedo = 0,
+    Normal = 1,
+    MetallicRoughness = 2,
+    Environment = 3,
+    Irradiance = 4,
+    Shadow = 5,
+};
+
+// 清屏色（线性空间；sRGB 交换链显示时由后端编码）
+struct ClearColor {
+    float red_ = 0.05f;
+    float green_ = 0.05f;
+    float blue_ = 0.07f;
+    float alpha_ = 1.0f;
 };
 
 // 纹理描述：size_ 必须与像素数据长度一致（width * height * 4）
@@ -65,6 +86,21 @@ struct TextureDesc {
     std::span<const std::byte> pixels_{};
     // 生成完整 mip 链（棋盘地面等大纹理需要，否则远处闪烁）
     bool generateMipmaps_ = true;
+};
+
+// 离屏渲染目标格式
+enum class RenderTargetFormat {
+    Rgba8Unorm,
+    Rgba8Srgb,
+    Bgra8Unorm,
+    Bgra8Srgb,     // 与 B8G8R8A8 交换链同格式（离屏场景颜色，管线格式才能匹配）
+    Rgba16Float,   // HDR（Bloom/色调映射前的场景颜色）
+    Depth32Float,  // 深度（阴影贴图/深度后处理）
+};
+
+struct RenderTargetDesc {
+    Extent2D size_{};
+    RenderTargetFormat format_ = RenderTargetFormat::Rgba8Srgb;
 };
 
 // 图形管线描述。着色器二进制格式由后端约定：Vulkan 后端要求 SPIR-V
@@ -84,14 +120,10 @@ struct PipelineDesc {
     bool texture_ = false;
     // alpha 混合（srcAlpha, 1-srcAlpha）；透明 pass 使用
     bool blend_ = false;
-};
-
-// 清屏色（线性空间；sRGB 交换链显示时由后端编码）
-struct ClearColor {
-    float red_ = 0.05f;
-    float green_ = 0.05f;
-    float blue_ = 0.07f;
-    float alpha_ = 1.0f;
+    // 颜色附件数量：阴影等 depth-only 管线为 false
+    bool color_attachment_ = true;
+    // 采样数覆盖（0 = 跟随交换链；depth-only 阴影管线用 1）
+    std::uint32_t sample_count_ = 0;
 };
 
 // GPU 缓冲（顶点/索引/uniform 共用；用途在创建时确定）
@@ -123,6 +155,28 @@ public:
     [[nodiscard]] virtual Extent2D size() const noexcept = 0;
 };
 
+// 离屏渲染目标：可作为 pass 附件写入，也可作为纹理采样（继承 Texture）
+class RenderTarget : public Texture {
+public:
+    RenderTarget() = default;
+    ~RenderTarget() override = default;
+    RenderTarget(const RenderTarget&) = delete;
+    RenderTarget& operator=(const RenderTarget&) = delete;
+    RenderTarget(RenderTarget&&) = delete;
+    RenderTarget& operator=(RenderTarget&&) = delete;
+
+    [[nodiscard]] virtual bool isDepth() const noexcept = 0;
+};
+
+// 一次离屏 pass：颜色附件（0..N）+ 可选深度附件；目标由调用方创建并持有
+struct RenderPassDesc {
+    std::span<RenderTarget* const> color_targets_{};
+    RenderTarget* depth_target_ = nullptr;
+    bool clear_color_enabled_ = true;
+    bool clear_depth_ = true;
+    ClearColor clear_color_{};
+};
+
 // 图形管线（着色器 + 固定功能状态）
 class Pipeline {
 public:
@@ -149,11 +203,19 @@ public:
     virtual void bindIndexBuffer(Buffer& buffer) = 0;
     // set 0 binding 0：帧级 uniform 缓冲（须在 bindPipeline 之后调用）
     virtual void bindUniformBuffer(Buffer& buffer) = 0;
-    // set 1 binding 0：纹理与采样器（须在 bindPipeline 之后调用）
-    virtual void bindTexture(Texture& texture) = 0;
+    // 纹理与采样器：slot 0=albedo(set1), 1=normal(set2), 2=metallicRoughness(set3),
+    // 3=environment(set4), 4=irradiance(set5), 5=shadow(set6)
+    virtual void bindTexture(Texture& texture, TextureSlot slot = TextureSlot::Albedo) = 0;
     // 推送常量：大小上限由后端保证（当前后端保底 128 字节）
     virtual void pushConstants(const void* data, std::uint32_t size) = 0;
     virtual void drawIndexed(std::uint32_t index_count) = 0;
+    // 非索引绘制（全屏三角形等无顶点缓冲的几何）
+    virtual void draw(std::uint32_t vertex_count) = 0;
+
+    // 离屏 pass：begin 后录制绘制，end 后附件自动转为可采样布局。
+    // 交换链 pass 由 Device::beginSwapchainPass/endSwapchainPass 管理，二者不可嵌套。
+    virtual void beginPass(const RenderPassDesc& pass) = 0;
+    virtual void endPass() = 0;
 };
 
 // 原生 Vulkan 句柄：仅供调试 UI（Dear ImGui）等工具层使用，业务代码不得依赖。
@@ -185,9 +247,13 @@ public:
     // 后端名（如 "Vulkan"）
     [[nodiscard]] virtual std::string_view backendName() const noexcept = 0;
 
-    // 帧管理：beginFrame 获取交换链图像并开启录制；false = 本帧跳过（最小化/重建中）
+    // 帧管理：beginFrame 获取交换链图像并开启录制；false = 本帧跳过（最小化/重建中）。
+    // 注意：beginFrame 不开启渲染 pass；绘制前必须调用 beginSwapchainPass（或 beginPass 做离屏）。
     [[nodiscard]] virtual bool beginFrame() = 0;
     virtual void endFrame() = 0;
+    // 交换链默认 pass（清屏 + 深度）；必须在 beginFrame 成功后调用
+    virtual void beginSwapchainPass() = 0;
+    virtual void endSwapchainPass() = 0;
     // 等待在途帧完成（退出前/外部同步）
     virtual void waitIdle() = 0;
 
@@ -202,10 +268,17 @@ public:
         return 1;
     }
 
+    // 交换链颜色格式：离屏场景目标应使用同格式，管线格式才能匹配
+    [[nodiscard]] virtual RenderTargetFormat swapchainFormat() const noexcept {
+        return RenderTargetFormat::Rgba8Srgb;
+    }
+
     // 资源工厂（所有权归调用方；Device 析构时等待空闲）
     [[nodiscard]] virtual std::unique_ptr<Buffer> createBuffer(const BufferDesc& desc) = 0;
     [[nodiscard]] virtual std::unique_ptr<Pipeline> createPipeline(const PipelineDesc& desc) = 0;
     [[nodiscard]] virtual std::unique_ptr<Texture> createTexture(const TextureDesc& desc) = 0;
+    [[nodiscard]] virtual std::unique_ptr<RenderTarget> createRenderTarget(
+        const RenderTargetDesc& desc) = 0;
 
     // 当前帧命令录制（beginFrame 返回 true 后有效）
     [[nodiscard]] virtual CommandList& commandList() = 0;

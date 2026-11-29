@@ -151,8 +151,19 @@ VkFormat vertexFormat(std::uint32_t component_count) noexcept {
 }
 
 VkFormat textureFormat(TextureFormat format) noexcept {
-    return format == TextureFormat::Rgba8Unorm ? VK_FORMAT_R8G8B8A8_UNORM
-                                               : VK_FORMAT_R8G8B8A8_SRGB;
+    switch (format) {
+        case TextureFormat::Rgba8Unorm:
+            return VK_FORMAT_R8G8B8A8_UNORM;
+        case TextureFormat::Rgba32Float:
+            return VK_FORMAT_R32G32B32A32_SFLOAT;
+        case TextureFormat::Rgba8Srgb:
+        default:
+            return VK_FORMAT_R8G8B8A8_SRGB;
+    }
+}
+
+std::uint32_t texturePixelBytes(TextureFormat format) noexcept {
+    return format == TextureFormat::Rgba32Float ? 16U : 4U;
 }
 
 // 图像布局转换屏障（单级；mip 级别逐个处理，便于追踪每一级的实际布局）
@@ -291,10 +302,12 @@ public:
         if (desc.size_.width_ == 0 || desc.size_.height_ == 0) {
             throw std::runtime_error("纹理尺寸不能为零");
         }
+        pixel_bytes_ = texturePixelBytes(desc.format_);
         const std::size_t expected = static_cast<std::size_t>(desc.size_.width_) *
-                                     static_cast<std::size_t>(desc.size_.height_) * 4u;
+                                     static_cast<std::size_t>(desc.size_.height_) *
+                                     pixel_bytes_;
         if (desc.pixels_.size() < expected) {
-            throw std::runtime_error("纹理像素数据长度不足（需要 width * height * 4 字节）");
+            throw std::runtime_error("纹理像素数据长度不足");
         }
 
         format_ = textureFormat(desc.format_);
@@ -309,6 +322,14 @@ public:
         if (desc.generateMipmaps_) {
             const std::uint32_t max_dimension = std::max(desc.size_.width_, desc.size_.height_);
             mip_levels_ = static_cast<std::uint32_t>(std::floor(std::log2(max_dimension))) + 1;
+            // 浮点格式不一定支持 blit（mipmap 生成），不支持时退回单级
+            VkFormatProperties props{};
+            vkGetPhysicalDeviceFormatProperties(context_.physicalDevice(), format_, &props);
+            const VkFormatFeatureFlags blit_features =
+                VK_FORMAT_FEATURE_BLIT_SRC_BIT | VK_FORMAT_FEATURE_BLIT_DST_BIT;
+            if ((props.optimalTilingFeatures & blit_features) != blit_features) {
+                mip_levels_ = 1;
+            }
         }
 
         try {
@@ -382,7 +403,7 @@ private:
 
     void uploadPixels(std::span<const std::byte> pixels, Extent2D size) {
         const VkDeviceSize byte_size = static_cast<VkDeviceSize>(size.width_) *
-                                       static_cast<VkDeviceSize>(size.height_) * 4u;
+                                       static_cast<VkDeviceSize>(size.height_) * pixel_bytes_;
         RawBuffer staging = createRawBuffer(context_, byte_size, VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
                                             VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT |
                                                 VK_MEMORY_PROPERTY_HOST_COHERENT_BIT);
@@ -537,6 +558,256 @@ private:
     VkFormat format_ = VK_FORMAT_UNDEFINED;
     Extent2D size_{};
     std::uint32_t mip_levels_ = 1;
+    std::uint32_t pixel_bytes_ = 4;
+};
+
+// ===== 离屏渲染目标 =====
+
+VkFormat renderTargetFormat(RenderTargetFormat format) noexcept {
+    switch (format) {
+        case RenderTargetFormat::Rgba8Unorm:
+            return VK_FORMAT_R8G8B8A8_UNORM;
+        case RenderTargetFormat::Bgra8Unorm:
+            return VK_FORMAT_B8G8R8A8_UNORM;
+        case RenderTargetFormat::Bgra8Srgb:
+            return VK_FORMAT_B8G8R8A8_SRGB;
+        case RenderTargetFormat::Rgba16Float:
+            return VK_FORMAT_R16G16B16A16_SFLOAT;
+        case RenderTargetFormat::Depth32Float:
+            return VK_FORMAT_D32_SFLOAT;
+        case RenderTargetFormat::Rgba8Srgb:
+        default:
+            return VK_FORMAT_R8G8B8A8_SRGB;
+    }
+}
+
+class VulkanRenderTarget final : public RenderTarget {
+public:
+    VulkanRenderTarget(Context& context, VkDescriptorPool descriptor_pool,
+                       VkDescriptorSetLayout texture_layout, const RenderTargetDesc& desc)
+        : context_(context), descriptor_pool_(descriptor_pool), size_(desc.size_),
+          depth_(desc.format_ == RenderTargetFormat::Depth32Float) {
+        if (size_.width_ == 0 || size_.height_ == 0) {
+            throw std::runtime_error("离屏渲染目标尺寸不能为零");
+        }
+        format_ = renderTargetFormat(desc.format_);
+        try {
+            createImage();
+            createSampler();
+            createDescriptor(texture_layout);
+        } catch (...) {
+            destroy();
+            throw;
+        }
+    }
+
+    ~VulkanRenderTarget() override {
+        if (descriptor_set_ != VK_NULL_HANDLE && descriptor_pool_ != VK_NULL_HANDLE) {
+            vkFreeDescriptorSets(context_.device(), descriptor_pool_, 1, &descriptor_set_);
+            descriptor_set_ = VK_NULL_HANDLE;
+        }
+        destroy();
+    }
+
+    [[nodiscard]] Extent2D size() const noexcept override {
+        return size_;
+    }
+
+    [[nodiscard]] bool isDepth() const noexcept override {
+        return depth_;
+    }
+
+    [[nodiscard]] VkDescriptorSet descriptorSet() const noexcept {
+        return descriptor_set_;
+    }
+
+    [[nodiscard]] VkImageView view() const noexcept {
+        return view_;
+    }
+
+    [[nodiscard]] VkFormat format() const noexcept {
+        return format_;
+    }
+
+    // pass 开始时转为附件布局；之前若被采样则从 SHADER_READ 转回
+    void transitionToAttachment(VkCommandBuffer commands) {
+        const VkImageLayout target_layout =
+            depth_ ? VK_IMAGE_LAYOUT_DEPTH_ATTACHMENT_OPTIMAL
+                   : VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+        if (layout_ == target_layout) {
+            return;
+        }
+        VkAccessFlags source_access = 0;
+        VkPipelineStageFlags source_stage = VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT;
+        if (layout_ == VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL) {
+            source_access = VK_ACCESS_SHADER_READ_BIT;
+            source_stage = VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT;
+        }
+        const VkAccessFlags destination_access =
+            depth_ ? VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT
+                   : VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;
+        const VkPipelineStageFlags destination_stage =
+            depth_ ? (VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT |
+                      VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT)
+                   : VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
+        transition(commands, target_layout, source_access, destination_access, source_stage,
+                   destination_stage);
+    }
+
+    // pass 结束：附件转 SHADER_READ_ONLY，供 bindTexture 采样
+    void transitionToSampled(VkCommandBuffer commands) {
+        if (layout_ == VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL) {
+            return;
+        }
+        const VkAccessFlags source_access =
+            depth_ ? VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT
+                   : VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;
+        const VkPipelineStageFlags source_stage =
+            depth_ ? VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT
+                   : VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
+        transition(commands, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, source_access,
+                   VK_ACCESS_SHADER_READ_BIT, source_stage,
+                   VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT);
+    }
+
+private:
+    void transition(VkCommandBuffer commands, VkImageLayout new_layout, VkAccessFlags src_access,
+                    VkAccessFlags dst_access, VkPipelineStageFlags src_stage,
+                    VkPipelineStageFlags dst_stage) {
+        VkImageMemoryBarrier barrier{};
+        barrier.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER;
+        barrier.oldLayout = layout_;
+        barrier.newLayout = new_layout;
+        barrier.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+        barrier.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+        barrier.image = image_;
+        barrier.subresourceRange.aspectMask =
+            depth_ ? VK_IMAGE_ASPECT_DEPTH_BIT : VK_IMAGE_ASPECT_COLOR_BIT;
+        barrier.subresourceRange.baseMipLevel = 0;
+        barrier.subresourceRange.levelCount = 1;
+        barrier.subresourceRange.baseArrayLayer = 0;
+        barrier.subresourceRange.layerCount = 1;
+        barrier.srcAccessMask = src_access;
+        barrier.dstAccessMask = dst_access;
+        vkCmdPipelineBarrier(commands, src_stage, dst_stage, 0, 0, nullptr, 0, nullptr, 1,
+                             &barrier);
+        layout_ = new_layout;
+    }
+
+    void createImage() {
+        VkImageCreateInfo image_info{};
+        image_info.sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO;
+        image_info.imageType = VK_IMAGE_TYPE_2D;
+        image_info.format = format_;
+        image_info.extent = {size_.width_, size_.height_, 1};
+        image_info.mipLevels = 1;
+        image_info.arrayLayers = 1;
+        image_info.samples = VK_SAMPLE_COUNT_1_BIT;
+        image_info.tiling = VK_IMAGE_TILING_OPTIMAL;
+        image_info.usage = depth_
+                               ? (VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT |
+                                  VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT)
+                               : (VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT |
+                                  VK_IMAGE_USAGE_SAMPLED_BIT |
+                                  VK_IMAGE_USAGE_TRANSFER_SRC_BIT |
+                                  VK_IMAGE_USAGE_TRANSFER_DST_BIT);
+        image_info.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
+        image_info.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+        requireSuccess(vkCreateImage(context_.device(), &image_info, nullptr, &image_),
+                       "离屏目标图像创建");
+
+        VkMemoryRequirements requirements{};
+        vkGetImageMemoryRequirements(context_.device(), image_, &requirements);
+        VkMemoryAllocateInfo allocate_info{};
+        allocate_info.sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO;
+        allocate_info.allocationSize = requirements.size;
+        allocate_info.memoryTypeIndex = context_.findMemoryType(
+            requirements.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
+        requireSuccess(vkAllocateMemory(context_.device(), &allocate_info, nullptr, &memory_),
+                       "离屏目标内存分配");
+        requireSuccess(vkBindImageMemory(context_.device(), image_, memory_, 0),
+                       "离屏目标内存绑定");
+
+        VkImageViewCreateInfo view_info{};
+        view_info.sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO;
+        view_info.image = image_;
+        view_info.viewType = VK_IMAGE_VIEW_TYPE_2D;
+        view_info.format = format_;
+        view_info.subresourceRange = {depth_ ? VK_IMAGE_ASPECT_DEPTH_BIT
+                                             : VK_IMAGE_ASPECT_COLOR_BIT,
+                                      0, 1, 0, 1};
+        requireSuccess(vkCreateImageView(context_.device(), &view_info, nullptr, &view_),
+                       "离屏目标视图创建");
+    }
+
+    void createSampler() {
+        VkSamplerCreateInfo sampler_info{};
+        sampler_info.sType = VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO;
+        sampler_info.magFilter = depth_ ? VK_FILTER_NEAREST : VK_FILTER_LINEAR;
+        sampler_info.minFilter = depth_ ? VK_FILTER_NEAREST : VK_FILTER_LINEAR;
+        sampler_info.mipmapMode = VK_SAMPLER_MIPMAP_MODE_NEAREST;
+        sampler_info.addressModeU = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
+        sampler_info.addressModeV = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
+        sampler_info.addressModeW = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
+        requireSuccess(vkCreateSampler(context_.device(), &sampler_info, nullptr, &sampler_),
+                       "离屏目标采样器创建");
+    }
+
+    void createDescriptor(VkDescriptorSetLayout layout) {
+        VkDescriptorSetAllocateInfo allocate_info{};
+        allocate_info.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO;
+        allocate_info.descriptorPool = descriptor_pool_;
+        allocate_info.descriptorSetCount = 1;
+        allocate_info.pSetLayouts = &layout;
+        requireSuccess(
+            vkAllocateDescriptorSets(context_.device(), &allocate_info, &descriptor_set_),
+            "离屏目标描述符分配");
+
+        VkDescriptorImageInfo image_info{};
+        image_info.sampler = sampler_;
+        image_info.imageView = view_;
+        image_info.imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+
+        VkWriteDescriptorSet write{};
+        write.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+        write.dstSet = descriptor_set_;
+        write.dstBinding = 0;
+        write.descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+        write.descriptorCount = 1;
+        write.pImageInfo = &image_info;
+        vkUpdateDescriptorSets(context_.device(), 1, &write, 0, nullptr);
+    }
+
+    void destroy() noexcept {
+        if (sampler_ != VK_NULL_HANDLE) {
+            vkDestroySampler(context_.device(), sampler_, nullptr);
+            sampler_ = VK_NULL_HANDLE;
+        }
+        if (view_ != VK_NULL_HANDLE) {
+            vkDestroyImageView(context_.device(), view_, nullptr);
+            view_ = VK_NULL_HANDLE;
+        }
+        if (memory_ != VK_NULL_HANDLE) {
+            vkFreeMemory(context_.device(), memory_, nullptr);
+            memory_ = VK_NULL_HANDLE;
+        }
+        if (image_ != VK_NULL_HANDLE) {
+            vkDestroyImage(context_.device(), image_, nullptr);
+            image_ = VK_NULL_HANDLE;
+        }
+    }
+
+    Context& context_;
+    VkDescriptorPool descriptor_pool_ = VK_NULL_HANDLE;
+    VkImage image_ = VK_NULL_HANDLE;
+    VkDeviceMemory memory_ = VK_NULL_HANDLE;
+    VkImageView view_ = VK_NULL_HANDLE;
+    VkSampler sampler_ = VK_NULL_HANDLE;
+    VkDescriptorSet descriptor_set_ = VK_NULL_HANDLE;
+    VkFormat format_ = VK_FORMAT_UNDEFINED;
+    Extent2D size_{};
+    bool depth_ = false;
+    VkImageLayout layout_ = VK_IMAGE_LAYOUT_UNDEFINED;
 };
 
 // ===== 管线 =====
@@ -568,10 +839,13 @@ public:
             push_range.size = desc.pushConstantSize_;
             push_stage_flags_ = push_range.stageFlags;
 
-            const VkDescriptorSetLayout layouts[2] = {set0_layout, set1_layout};
+            // set0 = 帧 UBO；set1..6 = 材质/环境/阴影纹理槽位（同一个单 binding layout）
+            const VkDescriptorSetLayout layouts[7] = {
+                set0_layout, set1_layout, set1_layout, set1_layout,
+                set1_layout, set1_layout, set1_layout};
             VkPipelineLayoutCreateInfo layout_info{};
             layout_info.sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO;
-            layout_info.setLayoutCount = 2;
+            layout_info.setLayoutCount = 7;
             layout_info.pSetLayouts = layouts;
             if (desc.pushConstantSize_ > 0) {
                 layout_info.pushConstantRangeCount = 1;
@@ -581,6 +855,8 @@ public:
                 vkCreatePipelineLayout(context_.device(), &layout_info, nullptr, &layout_),
                 "管线布局创建");
 
+            const bool has_vertex_input =
+                desc.vertexLayout_.stride_ > 0 && !desc.vertexLayout_.attributes_.empty();
             VkVertexInputBindingDescription binding{};
             binding.binding = 0;
             binding.stride = desc.vertexLayout_.stride_;
@@ -599,11 +875,12 @@ public:
 
             VkPipelineVertexInputStateCreateInfo vertex_input{};
             vertex_input.sType = VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO;
-            vertex_input.vertexBindingDescriptionCount = 1;
-            vertex_input.pVertexBindingDescriptions = &binding;
+            vertex_input.vertexBindingDescriptionCount = has_vertex_input ? 1 : 0;
+            vertex_input.pVertexBindingDescriptions = has_vertex_input ? &binding : nullptr;
             vertex_input.vertexAttributeDescriptionCount =
-                static_cast<std::uint32_t>(attributes.size());
-            vertex_input.pVertexAttributeDescriptions = attributes.data();
+                has_vertex_input ? static_cast<std::uint32_t>(attributes.size()) : 0;
+            vertex_input.pVertexAttributeDescriptions =
+                has_vertex_input ? attributes.data() : nullptr;
 
             VkPipelineInputAssemblyStateCreateInfo input_assembly{};
             input_assembly.sType = VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO;
@@ -621,9 +898,13 @@ public:
             rasterization.frontFace = VK_FRONT_FACE_COUNTER_CLOCKWISE;
             rasterization.lineWidth = 1.0f;
 
+            const VkSampleCountFlagBits pipeline_samples =
+                desc.sample_count_ > 0
+                    ? static_cast<VkSampleCountFlagBits>(desc.sample_count_)
+                    : sample_count;
             VkPipelineMultisampleStateCreateInfo multisample{};
             multisample.sType = VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO;
-            multisample.rasterizationSamples = sample_count;
+            multisample.rasterizationSamples = pipeline_samples;
 
             VkPipelineDepthStencilStateCreateInfo depth_stencil{};
             depth_stencil.sType = VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO;
@@ -657,8 +938,9 @@ public:
 
             VkPipelineRenderingCreateInfo rendering{};
             rendering.sType = VK_STRUCTURE_TYPE_PIPELINE_RENDERING_CREATE_INFO;
-            rendering.colorAttachmentCount = 1;
-            rendering.pColorAttachmentFormats = &color_format;
+            rendering.colorAttachmentCount = desc.color_attachment_ ? 1U : 0U;
+            rendering.pColorAttachmentFormats =
+                desc.color_attachment_ ? &color_format : nullptr;
             rendering.depthAttachmentFormat = Swapchain::DEPTH_FORMAT;
 
             VkGraphicsPipelineCreateInfo pipeline_info{};
@@ -788,14 +1070,21 @@ public:
                                 1, &uniform_set_, 0, nullptr);
     }
 
-    void bindTexture(Texture& texture) override {
+    void bindTexture(Texture& texture, TextureSlot slot) override {
         if (current_layout_ == VK_NULL_HANDLE) {
             throw std::runtime_error("绑定纹理前必须先绑定管线");
         }
-        auto& vulkan_texture = static_cast<VulkanTexture&>(texture);
-        const VkDescriptorSet set = vulkan_texture.descriptorSet();
+        VkDescriptorSet set = VK_NULL_HANDLE;
+        if (auto* vulkan_texture = dynamic_cast<VulkanTexture*>(&texture)) {
+            set = vulkan_texture->descriptorSet();
+        } else if (auto* render_target = dynamic_cast<VulkanRenderTarget*>(&texture)) {
+            set = render_target->descriptorSet();
+        } else {
+            throw std::runtime_error("未知纹理类型（非 Vulkan 后端资源）");
+        }
+        const std::uint32_t set_index = static_cast<std::uint32_t>(slot) + 1U;
         vkCmdBindDescriptorSets(command_buffer_, VK_PIPELINE_BIND_POINT_GRAPHICS, current_layout_,
-                                1, 1, &set, 0, nullptr);
+                                set_index, 1, &set, 0, nullptr);
     }
 
     void pushConstants(const void* data, std::uint32_t size) override {
@@ -806,6 +1095,106 @@ public:
         vkCmdDrawIndexed(command_buffer_, index_count, 1, 0, 0, 0);
     }
 
+    void draw(std::uint32_t vertex_count) override {
+        vkCmdDraw(command_buffer_, vertex_count, 1, 0, 0);
+    }
+
+    void beginPass(const RenderPassDesc& pass) override {
+        if (in_pass_) {
+            throw std::runtime_error("渲染 pass 不能嵌套");
+        }
+        if (pass.color_targets_.empty() && pass.depth_target_ == nullptr) {
+            throw std::runtime_error("离屏 pass 至少要有一个附件");
+        }
+        std::uint32_t width = 0;
+        std::uint32_t height = 0;
+        const auto validate_size = [&](RenderTarget* target) {
+            const Extent2D size = target->size();
+            if (width == 0) {
+                width = size.width_;
+                height = size.height_;
+            } else if (size.width_ != width || size.height_ != height) {
+                throw std::runtime_error("离屏 pass 的附件尺寸必须一致");
+            }
+        };
+
+        std::vector<VkRenderingAttachmentInfo> color_attachments;
+        color_attachments.reserve(pass.color_targets_.size());
+        for (RenderTarget* target : pass.color_targets_) {
+            validate_size(target);
+            auto& render_target = static_cast<VulkanRenderTarget&>(*target);
+            render_target.transitionToAttachment(command_buffer_);
+            VkClearValue clear{};
+            clear.color = {{pass.clear_color_.red_, pass.clear_color_.green_,
+                            pass.clear_color_.blue_, pass.clear_color_.alpha_}};
+            VkRenderingAttachmentInfo info{};
+            info.sType = VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO;
+            info.imageView = render_target.view();
+            info.imageLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+            info.loadOp = pass.clear_color_enabled_ ? VK_ATTACHMENT_LOAD_OP_CLEAR
+                                            : VK_ATTACHMENT_LOAD_OP_LOAD;
+            info.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
+            info.clearValue = clear;
+            color_attachments.push_back(info);
+        }
+
+        VkRenderingAttachmentInfo depth_attachment{};
+        if (pass.depth_target_ != nullptr) {
+            validate_size(pass.depth_target_);
+            auto& render_target = static_cast<VulkanRenderTarget&>(*pass.depth_target_);
+            render_target.transitionToAttachment(command_buffer_);
+            VkClearValue clear{};
+            clear.depthStencil = {1.0f, 0};
+            depth_attachment.sType = VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO;
+            depth_attachment.imageView = render_target.view();
+            depth_attachment.imageLayout = VK_IMAGE_LAYOUT_DEPTH_ATTACHMENT_OPTIMAL;
+            depth_attachment.loadOp = pass.clear_depth_ ? VK_ATTACHMENT_LOAD_OP_CLEAR
+                                                        : VK_ATTACHMENT_LOAD_OP_LOAD;
+            depth_attachment.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
+            depth_attachment.clearValue = clear;
+        }
+
+        VkRenderingInfo rendering{};
+        rendering.sType = VK_STRUCTURE_TYPE_RENDERING_INFO;
+        rendering.renderArea = {{0, 0}, {width, height}};
+        rendering.layerCount = 1;
+        rendering.colorAttachmentCount = static_cast<std::uint32_t>(color_attachments.size());
+        rendering.pColorAttachments = color_attachments.data();
+        rendering.pDepthAttachment = pass.depth_target_ != nullptr ? &depth_attachment : nullptr;
+        vkCmdBeginRendering(command_buffer_, &rendering);
+
+        VkViewport viewport{0.0f, 0.0f, static_cast<float>(width), static_cast<float>(height),
+                            0.0f, 1.0f};
+        vkCmdSetViewport(command_buffer_, 0, 1, &viewport);
+        VkRect2D scissor{{0, 0}, {width, height}};
+        vkCmdSetScissor(command_buffer_, 0, 1, &scissor);
+
+        pass_targets_.clear();
+        for (RenderTarget* target : pass.color_targets_) {
+            pass_targets_.push_back(static_cast<VulkanRenderTarget*>(target));
+        }
+        if (pass.depth_target_ != nullptr) {
+            pass_targets_.push_back(static_cast<VulkanRenderTarget*>(pass.depth_target_));
+        }
+        in_pass_ = true;
+    }
+
+    void endPass() override {
+        if (!in_pass_) {
+            return;
+        }
+        vkCmdEndRendering(command_buffer_);
+        for (VulkanRenderTarget* target : pass_targets_) {
+            target->transitionToSampled(command_buffer_);
+        }
+        pass_targets_.clear();
+        in_pass_ = false;
+    }
+
+    [[nodiscard]] bool passActive() const noexcept {
+        return in_pass_;
+    }
+
 private:
     VkCommandBuffer command_buffer_ = VK_NULL_HANDLE;
     VkDevice device_ = VK_NULL_HANDLE;
@@ -813,6 +1202,8 @@ private:
     VkShaderStageFlags current_push_stage_ = VK_SHADER_STAGE_VERTEX_BIT;
     VkDescriptorSet uniform_set_ = VK_NULL_HANDLE;
     VkBuffer last_uniform_buffer_ = VK_NULL_HANDLE;
+    std::vector<VulkanRenderTarget*> pass_targets_;
+    bool in_pass_ = false;
 };
 
 // ===== 设备 =====
@@ -878,6 +1269,19 @@ public:
         return static_cast<std::uint32_t>(swapchain_.sampleCount());
     }
 
+    [[nodiscard]] RenderTargetFormat swapchainFormat() const noexcept override {
+        switch (swapchain_.format()) {
+            case VK_FORMAT_B8G8R8A8_SRGB:
+                return RenderTargetFormat::Bgra8Srgb;
+            case VK_FORMAT_B8G8R8A8_UNORM:
+                return RenderTargetFormat::Bgra8Unorm;
+            case VK_FORMAT_R8G8B8A8_SRGB:
+                return RenderTargetFormat::Rgba8Srgb;
+            default:
+                return RenderTargetFormat::Rgba8Unorm;
+        }
+    }
+
     [[nodiscard]] std::unique_ptr<Buffer> createBuffer(const BufferDesc& desc) override {
         return std::make_unique<VulkanBuffer>(context_, desc);
     }
@@ -892,8 +1296,25 @@ public:
         return std::make_unique<VulkanTexture>(context_, descriptor_pool_, texture_layout_, desc);
     }
 
+    [[nodiscard]] std::unique_ptr<RenderTarget> createRenderTarget(
+        const RenderTargetDesc& desc) override {
+        return std::make_unique<VulkanRenderTarget>(context_, descriptor_pool_, texture_layout_,
+                                                    desc);
+    }
+
     [[nodiscard]] CommandList& commandList() override {
         return command_list_;
+    }
+
+    void beginSwapchainPass() override {
+        if (command_list_.passActive()) {
+            throw std::runtime_error("离屏 pass 尚未结束，不能开始交换链 pass");
+        }
+        swapchain_.beginPass();
+    }
+
+    void endSwapchainPass() override {
+        swapchain_.endPass();
     }
 
     [[nodiscard]] std::uint32_t validationErrorCount() const noexcept override {

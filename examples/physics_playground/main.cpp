@@ -341,7 +341,9 @@ int main(int argc, char** argv) {
             std::this_thread::sleep_for(std::chrono::milliseconds(8));
             continue;
         }
+        device->beginSwapchainPass();
         (void)renderer.render(device->commandList(), device->extent(), scene, camera);
+        device->endSwapchainPass();
         device->endFrame();
 
         ++frame;

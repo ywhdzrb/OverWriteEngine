@@ -61,6 +61,19 @@ public:
     [[nodiscard]] float sunIntensity() const noexcept;
     [[nodiscard]] const glm::vec3& ambient() const noexcept;
 
+    // 环境贴图（IBL）：radiance 为等距柱状 HDR，irradiance 为 CPU 卷积的漫反射环境。
+    // 传空指针恢复默认灰色环境；Environment 的纹理由调用方持有。
+    void setEnvironment(std::shared_ptr<Texture> radiance, std::shared_ptr<Texture> irradiance);
+
+    // 方向光阴影：在 beginFrame 之后、场景 pass 之前调用（内部完成深度 pass）。
+    // center/radius 为阴影正交投影覆盖范围；调用后当前帧的场景绘制会采样阴影。
+    void renderShadow(rhi::CommandList& commands, const scene::Scene& scene,
+                      const glm::vec3& center, float radius);
+
+    [[nodiscard]] bool shadowReady() const noexcept {
+        return shadow_ready_;
+    }
+
 private:
     // 帧级 uniform（std140 布局，128 字节）
     struct FrameUniforms {
@@ -69,8 +82,10 @@ private:
         glm::vec4 sun_direction_;    // xyz = 指向太阳的方向，w = 强度
         glm::vec4 sun_color_;        // rgb = 颜色
         glm::vec4 ambient_color_;    // rgb = 环境光
+        glm::mat4 light_view_projection_;  // 方向光阴影矩阵
+        glm::vec4 shadow_params_;    // x = 启用, y = bias, z = 1/阴影贴图尺寸
     };
-    static_assert(sizeof(FrameUniforms) == 128, "帧 uniform 必须按 std140 对齐");
+    static_assert(sizeof(FrameUniforms) == 208, "帧 uniform 必须按 std140 对齐");
 
     // 每实体推送常量（112 字节，低于 Vulkan 保底 128）
     // 不同着色模型复用同一布局：
@@ -82,12 +97,14 @@ private:
         glm::vec4 base_color_;  // rgb 基色，a 透明度
         glm::vec4 params0_;
         glm::vec4 params1_;
+        glm::vec4 params2_;  // x = alpha cutoff（0 = 关闭）
     };
-    static_assert(sizeof(PushConstants) == 112, "推送常量布局必须与着色器一致");
+    static_assert(sizeof(PushConstants) == 128, "推送常量布局必须与着色器一致");
 
-    // 每种着色模型一套管线（不透明 / 透明双面 / 透明单面）
+    // 每种着色模型一套管线（不透明单面/双面 / 透明双面 / 透明单面）
     struct PipelineSet {
         std::unique_ptr<rhi::Pipeline> opaque_;
+        std::unique_ptr<rhi::Pipeline> opaque_double_;
         std::unique_ptr<rhi::Pipeline> transparent_;
         std::unique_ptr<rhi::Pipeline> transparent_culled_;
     };
@@ -100,6 +117,7 @@ private:
     };
 
     void createPipelines(rhi::Device& device, std::string_view shader_dir);
+    void createShadowResources(rhi::Device& device, std::string_view shader_dir);
     void uploadFrameUniforms(const Camera& camera);
     void drawItem(rhi::CommandList& commands, const DrawItem& item);
     void bindPipeline(rhi::CommandList& commands, ShadingModel model, bool transparent,
@@ -109,6 +127,14 @@ private:
     std::array<PipelineSet, 3> pipelines_{};
     std::array<std::unique_ptr<rhi::Buffer>, 2> frame_uniforms_;
     std::shared_ptr<Texture> white_texture_;
+    std::shared_ptr<Texture> normal_texture_;
+    std::shared_ptr<Texture> orm_texture_;
+    std::shared_ptr<Texture> environment_texture_;
+    std::shared_ptr<Texture> irradiance_texture_;
+    std::unique_ptr<rhi::RenderTarget> shadow_target_;
+    std::unique_ptr<rhi::Pipeline> shadow_pipeline_;
+    glm::mat4 light_view_projection_{1.0f};
+    bool shadow_ready_ = false;
     Material default_material_;
 
     glm::vec3 sun_direction_{-0.35f, 0.85f, 0.4f};

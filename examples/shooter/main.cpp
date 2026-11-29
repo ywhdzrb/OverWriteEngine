@@ -573,6 +573,7 @@ int main(int argc, char** argv) {
             std::this_thread::sleep_for(std::chrono::milliseconds(8));
             continue;
         }
+        device->beginSwapchainPass();
         if (overlay) {
             overlay->beginFrame();
         }
@@ -586,6 +587,7 @@ int main(int argc, char** argv) {
                                .entity_count_ = static_cast<std::uint32_t>(scene.entityCount())});
             overlay->endFrame(device->commandList());
         }
+        device->endSwapchainPass();
         device->endFrame();
 
         ++frame;
