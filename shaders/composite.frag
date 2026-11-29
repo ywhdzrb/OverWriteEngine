@@ -8,12 +8,16 @@ layout(location = 0) in vec2 in_uv;
 layout(set = 1, binding = 0) uniform sampler2D scene_texture;
 layout(set = 2, binding = 0) uniform sampler2D bloom_texture;
 
+layout(push_constant) uniform CompositePush {
+    vec4 params;  // x = Bloom 强度
+} pc;
+
 layout(location = 0) out vec4 out_color;
 
 void main() {
     vec3 scene = texture(scene_texture, in_uv).rgb;
     vec3 bloom = texture(bloom_texture, in_uv).rgb;
-    vec3 color = scene + bloom * 0.65;
+    vec3 color = scene + bloom * pc.params.x;
 
     // ACES（Narkowicz 近似，线性空间）
     color = (color * (2.51 * color + 0.03)) / (color * (2.43 * color + 0.59) + 0.14);

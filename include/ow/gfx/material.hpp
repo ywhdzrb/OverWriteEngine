@@ -37,6 +37,8 @@ struct Material {
     bool double_sided_ = true;
     // alpha test 阈值（0 = 关闭；glTF MASK 材质使用）：着色器对低于阈值的像素 discard
     float alpha_cutoff_ = 0.0f;
+    // 环境反射强度（1 = 完整 IBL 镜面；水面可降到 0.2 避免反射出岸边几何）
+    float reflectivity_ = 1.0f;
 
     ShadingModel shading_ = ShadingModel::Lambert;
 

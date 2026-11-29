@@ -88,7 +88,8 @@ include/ow/ + src/  引擎本体（不含任何游戏逻辑）
   - pass 模型：`Device::beginSwapchainPass/endSwapchainPass` 管理交换链 pass；
     `CommandList::beginPass/endPass` 管理离屏 pass（附件由调用方创建的 `RenderTarget` 提供，end 后自动转可采样布局）
   - `RenderTargetFormat` 支持 RGBA8/BGRA8/RGBA16F/Depth32；离屏场景颜色应使用
-    `Device::swapchainFormat()`（与交换链同格式，管线格式才能匹配）
+    `Device::swapchainFormat()`（与交换链同格式，管线格式才能匹配）；
+    需要 HDR 时把 `Renderer` 与 `PipelineDesc::color_format_` 都设为 `Rgba16Float`
   - 全屏后处理走 `gfx::FullscreenPass`（无顶点输入的全屏三角形 + 片段 shader）
   - `NativeVulkanHandles` 是调试工具逃口（ImGui），业务代码不得依赖
 - Vulkan 后端（`src/rhi/vulkan/`）：动态渲染、in-flight 2 帧槽、MAILBOX 优先、
@@ -114,8 +115,12 @@ include/ow/ + src/  引擎本体（不含任何游戏逻辑）
 - 环境 `Environment`：`.hdr` 经 stb_image float 解码为 RGBA32F 等距柱状纹理，
   漫反射 irradiance 用 8x8 余弦加权采样在 CPU 卷积（64x32）；`setEnvironment` 交给 Renderer，
   PBR 着色器按 roughness 选 radiance mip 做环境反射，缺失时用程序化天空/地面
-- 后处理 `PostProcess`：亮部提取 → 半分辨率双向高斯模糊 → 合成（ACES 近似 + 暗角），
-  全部用离屏 pass + `FullscreenPass`；Bloom 目标为单采样，场景目标应与交换链同格式
+- HDR 场景：`Renderer` 的构造参数 `scene_format` 决定所有场景管线（含天空）的输出格式，
+  示例用 RGBA16F 离屏目标，Bloom 链固定 16F，最后合成到 8 位交换链
+- 天空：`Renderer::drawSky` 在场景 pass 内绘制全屏三角形，按帧 UBO 的逆视投影还原
+  视线方向，输出程序化渐变 + 太阳光晕（HDR 环境只用于 IBL）
+- 后处理 `PostProcess`：亮部提取（阈值可配）→ 半分辨率双向高斯模糊 → 合成
+  （ACES 近似 + 暗角，Bloom 强度可配），全部用离屏 pass + 全屏三角形；Bloom 目标为单采样
 - 批处理 `MeshBatcher`：把静态实例（变换已固定）烘焙进一个 `MeshData`，N 个 draw 合成 1 个；
   法线用逆转置矩阵变换，适合植被/岩石等重复道具
 - `MeshComponent`：实体对共享网格/材质的引用 + 资产名（序列化用）
@@ -213,6 +218,14 @@ include/ow/ + src/  引擎本体（不含任何游戏逻辑）
     不要在任何地方硬编码 `VK_SAMPLE_COUNT_1_BIT`（RHI 暴露 `Device::sampleCount()`）。
 12. **pass 不嵌套**：交换链 pass 与离屏 pass 互斥；离屏 pass 结束（附件转可采样）后
     才能采样该 RenderTarget。RenderTarget 必须先于 Device 销毁。
+
+## 程序化世界（forest_demo）
+
+`examples/forest_demo/terrain.{hpp,cpp}` 移植自 `vulkan-atelier`：高度场、坡度、
+生物群系权重（草/岩/沙/雪/泥土）、森林/草甸密度与湖盆距离全部是确定性纯函数。
+`world_gen.cpp` 在 CPU 端生成地形网格、冷杉（树干 + 层叠树冠）、岩石、草簇与湖面圆盘，
+用 `MeshBatcher` 烘焙成静态批次；`main.cpp` 负责材质（PBR）、HDR 场景目标、
+阴影范围跟随相机、程序化天空与后处理。世界生成约 4 秒（288 段地形 + 约 2400 棵树）。
 
 ## 一帧数据流（physics_playground 示例）
 

@@ -86,8 +86,11 @@ float shadowFactor(vec3 world_position) {
         return 1.0;
     }
     vec4 light = frame.light_view_projection * vec4(world_position, 1.0);
-    vec3 proj = light.xyz / light.w * 0.5 + 0.5;
-    if (proj.x < 0.0 || proj.x > 1.0 || proj.y < 0.0 || proj.y > 1.0 || proj.z > 1.0) {
+    vec3 proj = light.xyz / light.w;
+    // xy 是 NDC -1..1，z 是 Vulkan 深度 0..1（不能再缩放）
+    proj.xy = proj.xy * 0.5 + 0.5;
+    if (proj.x < 0.0 || proj.x > 1.0 || proj.y < 0.0 || proj.y > 1.0 ||
+        proj.z < 0.0 || proj.z > 1.0) {
         return 1.0;
     }
     float bias = frame.shadow_params.y;
@@ -147,7 +150,7 @@ void main() {
                                   roughness * max_lod).rgb;
     vec3 ambient_diffuse = albedo * irradiance * ambient_occlusion * (1.0 - metallic);
     vec3 ambient_specular = environment * environmentBRDF(f0, roughness, ndotv) *
-                            ambient_occlusion;
+                            ambient_occlusion * pc.params2.y;
 
     vec3 color = ambient_diffuse + ambient_specular + direct;
     out_color = vec4(color, texel.a * pc.base_color.a);

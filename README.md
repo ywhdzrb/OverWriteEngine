@@ -71,6 +71,7 @@ ctest --test-dir build --output-on-failure
 ./build/ow_render_styles       # 渲染风格对比：左侧 NPR/Toon，右侧 PBR（金属/粗糙/塑料/玻璃）
 ./build/ow_model_viewer        # 模型格式：OBJ / GLB / FBX 同场景加载（含节点变换）
 ./build/ow_offscreen           # 离屏渲染 + 全屏后处理 + 静态网格批处理（RHI 多 pass 验证）
+./build/ow_forest_demo         # 程序化森林：地形/树林/湖泊 + IBL/阴影/Bloom（移植 atelier）
 ```
 
 `ow_first_person` 操作：
@@ -123,6 +124,12 @@ ctest --test-dir build --output-on-failure
 `--model PATH` 可加载任意模型并自动居中/缩放到 3m 高；glTF/GLB 会按材质拆子网格、
 加载 base color 贴图并应用静态骨骼蒙皮（MMD 物理刚体辅助网格自动跳过）。ESC 退出。
 
+`ow_forest_demo`：移植 `vulkan-atelier` 的地形与世界生成。700m 见方的确定性高度场
+（中央森林谷地、北侧雪山、东侧湖泊、西侧草原与南侧峡谷）；约 2400 棵冷杉、340 块岩石、
+上万簇草由固定种子散布后用 `MeshBatcher` 合并为静态批次（每批 1 个 draw）；
+场景颜色走 RGBA16F，接程序化天空、定向光阴影、HDR 环境光与 Bloom/ACES 后处理。
+WASD 平移 / Q E 升降 / 方向键转向（按键后退出自动巡航）/ F1 面板 / ESC 退出。
+
 两个示例都支持：
 
 - `--frames N`：渲染 N 帧后自动退出（用于冒烟验证）
@@ -138,7 +145,7 @@ ctest --test-dir build --output-on-failure
 include/ow/        引擎公共头（log / life / input / rhi / gfx / scene / asset / physics / audio / script / debug / plugin）
 src/               引擎实现
 plugins/           内置插件（physics / physics_joints / physics_sensor / physics_character / spin / water / render_pbr / render_npr）
-examples/          示例（sandbox / first_person / physics_playground / water_demo / shooter / render_styles / model_viewer / offscreen_demo）与示例资产
+examples/          示例（sandbox / first_person / physics_playground / water_demo / shooter / render_styles / model_viewer / offscreen_demo / forest_demo）与示例资产
 shaders/           GLSL 着色器（构建期编译为 SPIR-V）
 tests/             自检（CTest，纯 CPU 逻辑覆盖）
 docs/              设计与规划文档
@@ -168,7 +175,9 @@ tools/             开发脚本（示例资产生成等）
 - 渲染：三种着色模型（Lambert / PBR / Toon）共用同一套光照与透明管线；IBL 用等距柱状
   HDR + CPU 卷积 irradiance，环境反射按 roughness 取 radiance mip；定向光阴影为单级
   2048² 深度图 + PCF 3x3；后处理为 Bloom + ACES + 暗角；静态网格可用 `MeshBatcher`
-  合并成单 draw。Toon 仍用边缘光代替几何描边，透明按模型原点排序
+  合并成单 draw。Toon 仍用边缘光代替几何描边，透明按模型原点排序；
+  森林示例是世界生成移植（地形/植被/湖泊），不含 LOD、风摆与地形 splat 纹理，
+  HDR 环境贴图只用于环境光/反射，天空为程序化渐变
 - 物理：同一进程只允许一个 `ow::physics::World`（Jolt 全局单例）；约束锚点在创建时按世界坐标固定，
   之后不随实体移动；角色控制器（CharacterVirtual）与刚体系统独立更新（不参与刚体间碰撞响应）
 - 水体：纯 CPU SPH/PBF（1000 粒子级），与动态刚体有浮力/阻尼/入水扰动；角色没有游泳（可穿过水面）；

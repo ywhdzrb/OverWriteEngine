@@ -15,7 +15,9 @@ namespace ow::gfx {
 
 class PostProcess {
 public:
-    PostProcess(rhi::Device& device, std::string_view shader_dir, rhi::Extent2D extent);
+    // bloom_threshold：线性空间亮部阈值（HDR 场景可设高些）；bloom_strength：合成权重
+    PostProcess(rhi::Device& device, std::string_view shader_dir, rhi::Extent2D extent,
+                float bloom_threshold = 0.85f, float bloom_strength = 0.45f);
     ~PostProcess();
     PostProcess(const PostProcess&) = delete;
     PostProcess& operator=(const PostProcess&) = delete;
@@ -40,6 +42,8 @@ private:
 
     rhi::Device& device_;
     rhi::Extent2D extent_{};
+    float bloom_threshold_ = 0.85f;
+    float bloom_strength_ = 0.45f;
     std::unique_ptr<rhi::RenderTarget> bloom_a_;
     std::unique_ptr<rhi::RenderTarget> bloom_b_;
     std::unique_ptr<rhi::Pipeline> bright_pipeline_;

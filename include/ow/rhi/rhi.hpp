@@ -18,6 +18,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <memory>
+#include <optional>
 #include <span>
 #include <string_view>
 
@@ -124,6 +125,8 @@ struct PipelineDesc {
     bool color_attachment_ = true;
     // 采样数覆盖（0 = 跟随交换链；depth-only 阴影管线用 1）
     std::uint32_t sample_count_ = 0;
+    // 输出颜色格式覆盖（默认跟随交换链）。绘制到 HDR 离屏目标时必须与附件一致
+    std::optional<RenderTargetFormat> color_format_{};
 };
 
 // GPU 缓冲（顶点/索引/uniform 共用；用途在创建时确定）

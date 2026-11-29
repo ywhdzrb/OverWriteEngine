@@ -37,7 +37,9 @@ std::vector<std::byte> readBinaryFile(const std::string& path) {
 
 } // namespace
 
-Renderer::Renderer(rhi::Device& device, std::string_view shader_dir) : device_(device) {
+Renderer::Renderer(rhi::Device& device, std::string_view shader_dir,
+                   std::optional<rhi::RenderTargetFormat> scene_format)
+    : device_(device), scene_format_(scene_format) {
     createPipelines(device, shader_dir);
     createShadowResources(device, shader_dir);
     white_texture_ = Texture::createSolid(device, glm::vec4{1.0f}, /*srgb=*/false);
@@ -184,10 +186,21 @@ void Renderer::setEnvironment(std::shared_ptr<Texture> radiance,
                               std::shared_ptr<Texture> irradiance) {
     if (radiance != nullptr) {
         environment_texture_ = std::move(radiance);
+        environment_set_ = true;
     }
     if (irradiance != nullptr) {
         irradiance_texture_ = std::move(irradiance);
     }
+}
+
+void Renderer::drawSky(rhi::CommandList& commands) {
+    if (sky_pipeline_ == nullptr || !environment_set_) {
+        return;
+    }
+    commands.bindPipeline(*sky_pipeline_);
+    commands.bindUniformBuffer(*frame_uniforms_[device_.frameSlot()]);
+    commands.bindTexture(environment_texture_->rhiTexture(), rhi::TextureSlot::Environment);
+    commands.draw(3);
 }
 
 void Renderer::uploadFrameUniforms(const Camera& camera) {
@@ -321,6 +334,11 @@ void Renderer::renderShadow(rhi::CommandList& commands, const scene::Scene& scen
         if (mesh_component == nullptr || mesh_component->mesh_ == nullptr) {
             return;
         }
+        // 透明材质（水面/玻璃）不写阴影，否则会投出实心黑影
+        const auto& material = mesh_component->material_;
+        if (material != nullptr && material->alpha_ < 1.0f) {
+            return;
+        }
         const ShadowPushConstants push{light_view_projection_, entity.transform().matrix()};
         commands.pushConstants(&push, static_cast<std::uint32_t>(sizeof(push)));
         Mesh& mesh = *mesh_component->mesh_;
@@ -370,6 +388,9 @@ void Renderer::createPipelines(rhi::Device& device, std::string_view shader_dir)
             desc.uniformBuffer_ = true;
             desc.texture_ = true;
             desc.blend_ = blend;
+            if (scene_format_.has_value()) {
+                desc.color_format_ = *scene_format_;
+            }
             return desc;
         };
         PipelineSet& set = pipelines_[model];
@@ -380,6 +401,25 @@ void Renderer::createPipelines(rhi::Device& device, std::string_view shader_dir)
         set.transparent_ = device.createPipeline(makeDesc(true, false, false));
         set.transparent_culled_ = device.createPipeline(makeDesc(true, false, true));
     }
+
+    // 天空：全屏三角形，读取帧 uniform 与 environment（set4）
+    const std::vector<std::byte> fullscreen_vertex =
+        readBinaryFile(std::format("{}/fullscreen.vert.spv", shader_dir));
+    const std::vector<std::byte> sky_fragment =
+        readBinaryFile(std::format("{}/sky.frag.spv", shader_dir));
+    rhi::PipelineDesc sky_desc{};
+    sky_desc.vertexShader_ = fullscreen_vertex;
+    sky_desc.fragmentShader_ = sky_fragment;
+    sky_desc.vertexLayout_ = {};
+    sky_desc.depthTest_ = false;
+    sky_desc.depthWrite_ = false;
+    sky_desc.cullBack_ = false;
+    sky_desc.uniformBuffer_ = true;
+    sky_desc.texture_ = true;
+    if (scene_format_.has_value()) {
+        sky_desc.color_format_ = *scene_format_;
+    }
+    sky_pipeline_ = device.createPipeline(sky_desc);
 }
 
 void Renderer::bindPipeline(rhi::CommandList& commands, ShadingModel model, bool transparent,

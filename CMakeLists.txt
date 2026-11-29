@@ -149,7 +149,7 @@ find_program(GLSLC_EXECUTABLE glslc REQUIRED)
 set(OW_SHADER_DIR ${CMAKE_BINARY_DIR}/shaders)
 set(OW_SHADER_OUTPUTS)
 foreach(shader_file shaders/object.vert shaders/object.frag shaders/pbr.frag shaders/toon.frag
-        shaders/fullscreen.vert shaders/post.frag
+        shaders/fullscreen.vert shaders/post.frag shaders/sky.frag
         shaders/shadow.vert shaders/shadow.frag
         shaders/bright.frag shaders/blur.frag shaders/composite.frag)
     get_filename_component(shader_name ${shader_file} NAME)
@@ -284,6 +284,20 @@ target_compile_definitions(ow_offscreen PRIVATE
     OW_ASSET_DIR="${CMAKE_CURRENT_SOURCE_DIR}/examples/assets"
 )
 
+# 程序化森林：移植 atelier 的地形与世界生成（IBL/阴影/后处理/批处理）
+add_executable(ow_forest_demo
+    examples/forest_demo/main.cpp
+    examples/forest_demo/terrain.cpp
+    examples/forest_demo/world_gen.cpp
+)
+target_link_libraries(ow_forest_demo PRIVATE ow_engine imgui)
+target_compile_options(ow_forest_demo PRIVATE ${OW_WARNINGS})
+add_dependencies(ow_forest_demo ow_shaders)
+target_compile_definitions(ow_forest_demo PRIVATE
+    OW_SHADER_DIR="${OW_SHADER_DIR}"
+    OW_ASSET_DIR="${CMAKE_CURRENT_SOURCE_DIR}/examples/assets"
+)
+
 # 模型格式示例：OBJ / GLB / FBX 同场景加载
 add_executable(ow_model_viewer examples/model_viewer/main.cpp)
 target_link_libraries(ow_model_viewer PRIVATE ow_engine imgui)
@@ -383,6 +397,16 @@ if(BUILD_TESTING)
         ow_engine ow_plugin_render_pbr ow_plugin_render_npr)
     target_compile_options(test_render_styles PRIVATE ${OW_WARNINGS})
     add_test(NAME test_render_styles COMMAND test_render_styles)
+
+    add_executable(test_forest_world
+        tests/test_forest_world.cpp
+        examples/forest_demo/terrain.cpp
+        examples/forest_demo/world_gen.cpp
+    )
+    target_link_libraries(test_forest_world PRIVATE ow_engine)
+    target_include_directories(test_forest_world PRIVATE examples/forest_demo)
+    target_compile_options(test_forest_world PRIVATE ${OW_WARNINGS})
+    add_test(NAME test_forest_world COMMAND test_forest_world)
 
     add_executable(test_mesh_batcher tests/test_mesh_batcher.cpp)
     target_link_libraries(test_mesh_batcher PRIVATE ow_engine)

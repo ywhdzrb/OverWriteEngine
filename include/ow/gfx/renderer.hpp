@@ -14,6 +14,7 @@
 #include <array>
 #include <cstdint>
 #include <memory>
+#include <optional>
 #include <string_view>
 #include <vector>
 
@@ -40,7 +41,10 @@ struct RendererStats {
 
 class Renderer {
 public:
-    Renderer(rhi::Device& device, std::string_view shader_dir);
+    // scene_format：场景颜色目标的格式（HDR 场景传 Rgba16Float；留空跟随交换链）。
+    // 所有场景管线（含天空）按该格式创建，调用方的离屏目标必须使用同一格式。
+    explicit Renderer(rhi::Device& device, std::string_view shader_dir,
+                      std::optional<rhi::RenderTargetFormat> scene_format = std::nullopt);
     ~Renderer();
     Renderer(const Renderer&) = delete;
     Renderer& operator=(const Renderer&) = delete;
@@ -72,6 +76,14 @@ public:
 
     [[nodiscard]] bool shadowReady() const noexcept {
         return shadow_ready_;
+    }
+
+    // 绘制天空（全屏三角形采样 environment）。须在场景 pass 内、几何之前调用；
+    // 未设置环境（setEnvironment 从未调用）时为空操作。
+    void drawSky(rhi::CommandList& commands);
+
+    [[nodiscard]] bool hasEnvironment() const noexcept {
+        return environment_set_;
     }
 
 private:
@@ -133,7 +145,10 @@ private:
     std::shared_ptr<Texture> irradiance_texture_;
     std::unique_ptr<rhi::RenderTarget> shadow_target_;
     std::unique_ptr<rhi::Pipeline> shadow_pipeline_;
+    std::unique_ptr<rhi::Pipeline> sky_pipeline_;
+    bool environment_set_ = false;
     glm::mat4 light_view_projection_{1.0f};
+    std::optional<rhi::RenderTargetFormat> scene_format_;
     bool shadow_ready_ = false;
     Material default_material_;
 

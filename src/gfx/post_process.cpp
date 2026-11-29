@@ -37,8 +37,10 @@ rhi::RenderTargetDesc bloomTargetDesc(rhi::Extent2D extent, rhi::RenderTargetFor
 
 } // namespace
 
-PostProcess::PostProcess(rhi::Device& device, std::string_view shader_dir, rhi::Extent2D extent)
-    : device_(device), extent_(extent) {
+PostProcess::PostProcess(rhi::Device& device, std::string_view shader_dir, rhi::Extent2D extent,
+                         float bloom_threshold, float bloom_strength)
+    : device_(device), extent_(extent), bloom_threshold_(bloom_threshold),
+      bloom_strength_(bloom_strength) {
     createTargets();
     createPipelines(shader_dir);
 }
@@ -54,9 +56,10 @@ void PostProcess::resize(const rhi::Extent2D& extent) {
 }
 
 void PostProcess::createTargets() {
-    const rhi::RenderTargetFormat format = device_.swapchainFormat();
-    bloom_a_ = device_.createRenderTarget(bloomTargetDesc(extent_, format));
-    bloom_b_ = device_.createRenderTarget(bloomTargetDesc(extent_, format));
+    // Bloom 链固定 16F：亮部与模糊结果保留 HDR 动态范围，合成时才做色调映射
+    constexpr rhi::RenderTargetFormat BLOOM_FORMAT = rhi::RenderTargetFormat::Rgba16Float;
+    bloom_a_ = device_.createRenderTarget(bloomTargetDesc(extent_, BLOOM_FORMAT));
+    bloom_b_ = device_.createRenderTarget(bloomTargetDesc(extent_, BLOOM_FORMAT));
 }
 
 void PostProcess::createPipelines(std::string_view shader_dir) {
@@ -77,6 +80,7 @@ void PostProcess::createPipelines(std::string_view shader_dir) {
         desc.texture_ = true;
         desc.blend_ = false;
         desc.sample_count_ = 1;  // Bloom 目标为单采样
+        desc.color_format_ = rhi::RenderTargetFormat::Rgba16Float;
         return desc;
     };
 
@@ -84,7 +88,7 @@ void PostProcess::createPipelines(std::string_view shader_dir) {
     const std::vector<std::byte> bright_fragment =
         readBinary(std::format("{}/bright.frag.spv", shader_dir));
     bright_pipeline_ =
-        device_.createPipeline(makeFullscreen(bright_fragment, false));
+        device_.createPipeline(makeFullscreen(bright_fragment, true));
 
     const std::vector<std::byte> blur_fragment =
         readBinary(std::format("{}/blur.frag.spv", shader_dir));
@@ -101,6 +105,8 @@ void PostProcess::createPipelines(std::string_view shader_dir) {
     composite_desc.depthWrite_ = false;
     composite_desc.cullBack_ = false;
     composite_desc.texture_ = true;
+    composite_desc.pushConstantSize_ = 16U;
+    composite_desc.pushConstantsToFragment_ = true;
     composite_pipeline_ = device_.createPipeline(composite_desc);
 }
 
@@ -115,6 +121,8 @@ void PostProcess::prepare(rhi::CommandList& commands, rhi::Texture& scene_color)
         commands.beginPass(pass);
         commands.bindPipeline(*bright_pipeline_);
         commands.bindTexture(scene_color, rhi::TextureSlot::Albedo);
+        const float params[4] = {bloom_threshold_, 0.0f, 0.0f, 0.0f};
+        commands.pushConstants(params, 16);
         commands.draw(3);
         commands.endPass();
     }
@@ -156,6 +164,8 @@ void PostProcess::composite(rhi::CommandList& commands, rhi::Texture& scene_colo
     commands.bindPipeline(*composite_pipeline_);
     commands.bindTexture(scene_color, rhi::TextureSlot::Albedo);
     commands.bindTexture(*bloom_a_, rhi::TextureSlot::Normal);  // set2 = Bloom
+    const float params[4] = {bloom_strength_, 0.0f, 0.0f, 0.0f};
+    commands.pushConstants(params, 16);
     commands.draw(3);
 }
 

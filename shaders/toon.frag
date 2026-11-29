@@ -19,6 +19,7 @@ layout(set = 0, binding = 0) uniform FrameUniforms {
 } frame;
 
 layout(set = 1, binding = 0) uniform sampler2D albedo_texture;
+layout(set = 5, binding = 0) uniform sampler2D irradiance_texture;
 layout(set = 6, binding = 0) uniform sampler2D shadow_texture;
 
 layout(push_constant) uniform PushConstants {
@@ -32,13 +33,21 @@ layout(push_constant) uniform PushConstants {
 layout(location = 0) out vec4 out_color;
 
 
+vec2 directionToEquirectUV(vec3 direction) {
+    return vec2(atan(direction.z, direction.x) * 0.15915494309 + 0.5,
+                acos(clamp(direction.y, -1.0, 1.0)) * 0.31830988618);
+}
+
 float shadowFactor(vec3 world_position) {
     if (frame.shadow_params.x < 0.5) {
         return 1.0;
     }
     vec4 light = frame.light_view_projection * vec4(world_position, 1.0);
-    vec3 proj = light.xyz / light.w * 0.5 + 0.5;
-    if (proj.x < 0.0 || proj.x > 1.0 || proj.y < 0.0 || proj.y > 1.0 || proj.z > 1.0) {
+    vec3 proj = light.xyz / light.w;
+    // xy 是 NDC -1..1，z 是 Vulkan 深度 0..1（不能再缩放）
+    proj.xy = proj.xy * 0.5 + 0.5;
+    if (proj.x < 0.0 || proj.x > 1.0 || proj.y < 0.0 || proj.y > 1.0 ||
+        proj.z < 0.0 || proj.z > 1.0) {
         return 1.0;
     }
     float bias = frame.shadow_params.y;
@@ -72,7 +81,8 @@ void main() {
 
     vec3 sun = frame.sun_color.rgb * frame.sun_direction.w;
     vec3 diffuse = albedo * sun * band;
-    vec3 ambient = albedo * frame.ambient_color.rgb;
+    vec3 irradiance = texture(irradiance_texture, directionToEquirectUV(normal)).rgb;
+    vec3 ambient = albedo * (frame.ambient_color.rgb + irradiance * 0.45);
 
     // 阈值高光：只有高光峰值附近保留，形成卡通高光块
     float specular_raw = pow(max(dot(normal, half_vector), 0.0), 64.0);

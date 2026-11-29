@@ -1287,9 +1287,11 @@ public:
     }
 
     [[nodiscard]] std::unique_ptr<Pipeline> createPipeline(const PipelineDesc& desc) override {
-        return std::make_unique<VulkanPipeline>(context_, swapchain_.format(),
-                                                swapchain_.sampleCount(), uniform_layout_,
-                                                texture_layout_, desc);
+        const VkFormat color_format =
+            desc.color_format_.has_value() ? renderTargetFormat(*desc.color_format_)
+                                           : swapchain_.format();
+        return std::make_unique<VulkanPipeline>(context_, color_format, swapchain_.sampleCount(),
+                                                uniform_layout_, texture_layout_, desc);
     }
 
     [[nodiscard]] std::unique_ptr<Texture> createTexture(const TextureDesc& desc) override {
