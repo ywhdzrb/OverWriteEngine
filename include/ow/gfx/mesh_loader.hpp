@@ -10,8 +10,12 @@
 #pragma once
 
 #include <cstdint>
+#include <memory>
+#include <string>
 #include <string_view>
 #include <vector>
+
+#include <glm/glm.hpp>
 
 #include "ow/gfx/mesh.hpp"
 
@@ -22,8 +26,36 @@ struct MeshData {
     std::vector<std::uint32_t> indices_;
 };
 
+// 模型贴图（RGBA8，行优先，v=0 对应图片顶部；由调用方上传为 sRGB 纹理）
+struct ModelImage {
+    std::vector<std::byte> pixels_;
+    std::uint32_t width_ = 0;
+    std::uint32_t height_ = 0;
+};
+
+// glTF 材质（PBR metallic/roughness；贴图只取 base color）
+struct ModelMaterial {
+    std::string name_;
+    glm::vec4 base_color_{1.0f, 1.0f, 1.0f, 1.0f};
+    float metallic_ = 0.0f;
+    float roughness_ = 0.5f;
+    float alpha_cutoff_ = 0.0f;   // >0 = MASK（alpha test）
+    bool alpha_blend_ = false;    // BLEND（透明 pass）
+    bool double_sided_ = false;
+    std::shared_ptr<ModelImage> albedo_image_;  // 可空
+};
+
+// 子网格：一个 primitive（独立材质）；顶点已应用节点变换/蒙皮
+struct SubMeshData {
+    MeshData geometry_;
+    ModelMaterial material_;
+};
+
 // 按扩展名分发（.obj / .gltf / .glb / .fbx，大小写不敏感）；失败抛 std::runtime_error
 [[nodiscard]] MeshData loadMeshData(std::string_view path);
+
+// 按材质拆分加载（glTF/GLB 按 primitive；OBJ/FBX 单块默认材质），供模型查看器/资产管线使用
+[[nodiscard]] std::vector<SubMeshData> loadModelParts(std::string_view path);
 
 // 各格式的显式入口（测试/工具用）
 [[nodiscard]] MeshData loadObjData(std::string_view path);

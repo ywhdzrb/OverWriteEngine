@@ -31,12 +31,14 @@
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
+#include <filesystem>
 #include <format>
 #include <limits>
 #include <memory>
 #include <string>
 #include <string_view>
 #include <thread>
+#include <unordered_map>
 
 #ifndef OW_SHADER_DIR
 #error "OW_SHADER_DIR 未定义：请通过 CMake 构建"
@@ -51,6 +53,7 @@ namespace {
 struct Options {
     int frames = 0;
     bool validation = true;
+    std::string model_;  // 可选：自定义模型路径（自动居中/缩放到 3m 高）
 };
 
 Options parseOptions(int argc, char** argv) {
@@ -61,8 +64,10 @@ Options parseOptions(int argc, char** argv) {
             options.frames = std::atoi(argv[++i]);
         } else if (arg == "--no-validation") {
             options.validation = false;
+        } else if (arg == "--model" && i + 1 < argc) {
+            options.model_ = argv[++i];
         } else if (arg == "--help") {
-            std::printf("用法：ow_model_viewer [--frames N] [--no-validation]\n");
+            std::printf("用法：ow_model_viewer [--model PATH] [--frames N] [--no-validation]\n");
             std::exit(0);
         }
     }
@@ -116,6 +121,11 @@ int main(int argc, char** argv) {
     blue_material->specular_ = 0.6f;
     blue_material->shininess_ = 40.0f;
 
+    const auto white_material = std::make_shared<ow::gfx::Material>();
+    white_material->base_color_ = {0.92f, 0.92f, 0.95f};
+    white_material->specular_ = 0.35f;
+    white_material->shininess_ = 40.0f;
+
     ow::scene::Scene scene;
     const auto ground = scene.createEntity();
     scene.getEntity(ground)->add<ow::gfx::MeshComponent>(ground_mesh, floor_material, "ground",
@@ -137,15 +147,115 @@ int main(int argc, char** argv) {
         return handle;
     };
 
-    const auto torus = addModel(assetPath("torus.obj"), metal_material, -6.0f);
-    addModel(assetPath("models/Box.glb"), blue_material, -2.0f);
-    addModel(assetPath("models/Monkey.glb"), orange_material, 2.0f);
-    addModel(assetPath("models/Monkey.fbx"), orange_material, 6.0f);
+    // 自定义模型：按 AABB 居中并缩放到 3m 高；按 primitive 拆子网格 + 材质/贴图
+    struct ModelInfo {
+        std::vector<ow::life::Handle<ow::scene::Entity>> handles_;
+        std::size_t vertices_ = 0;
+        std::size_t triangles_ = 0;
+        float height_ = 0.0f;
+        std::size_t textures_ = 0;
+    };
+    const auto addFittedModel = [&](const std::string& path,
+                                    const std::shared_ptr<ow::gfx::Material>& fallback) {
+        const std::vector<ow::gfx::SubMeshData> parts = ow::gfx::loadModelParts(path);
+        glm::vec3 minimum{std::numeric_limits<float>::max()};
+        glm::vec3 maximum{std::numeric_limits<float>::lowest()};
+        std::size_t vertex_count = 0;
+        std::size_t triangle_count = 0;
+        for (const auto& part : parts) {
+            vertex_count += part.geometry_.vertices_.size();
+            triangle_count += part.geometry_.indices_.size() / 3;
+            for (const auto& vertex : part.geometry_.vertices_) {
+                minimum = glm::min(minimum, vertex.position_);
+                maximum = glm::max(maximum, vertex.position_);
+            }
+        }
+        if (parts.empty()) {
+            throw std::runtime_error(std::format("模型没有可渲染的子网格：{}", path));
+        }
+        const glm::vec3 size = maximum - minimum;
+        const glm::vec3 center = (minimum + maximum) * 0.5f;
+        const float max_dimension = std::max({size.x, size.y, size.z});
+        const float scale = max_dimension > 1e-4f ? 3.0f / max_dimension : 1.0f;
+        const glm::vec3 position{-center.x * scale, -minimum.y * scale + 0.02f,
+                                 -center.z * scale};
+
+        ModelInfo info;
+        info.vertices_ = vertex_count;
+        info.triangles_ = triangle_count;
+        info.height_ = size.y * scale;
+        std::size_t texture_count = 0;
+        // 同一张贴图被多个材质引用时只上传一次
+        std::unordered_map<const ow::gfx::ModelImage*, std::shared_ptr<ow::gfx::Texture>>
+            texture_cache;
+
+        for (const ow::gfx::SubMeshData& part : parts) {
+            std::shared_ptr<ow::gfx::Material> material = fallback;
+            if (!part.material_.name_.empty() || part.material_.albedo_image_ != nullptr ||
+                part.material_.base_color_ != glm::vec4(1.0f)) {
+                material = std::make_shared<ow::gfx::Material>();
+                material->shading_ = ow::gfx::ShadingModel::Pbr;
+                material->base_color_ = glm::vec3(part.material_.base_color_);
+                material->metallic_ = part.material_.metallic_;
+                material->roughness_ = part.material_.roughness_;
+                material->alpha_cutoff_ = part.material_.alpha_cutoff_;
+                material->double_sided_ = part.material_.double_sided_;
+                if (part.material_.alpha_blend_) {
+                    material->alpha_ = std::min(part.material_.base_color_.a, 0.999f);
+                }
+                if (part.material_.albedo_image_ != nullptr) {
+                    const ow::gfx::ModelImage* image = part.material_.albedo_image_.get();
+                    const auto cached = texture_cache.find(image);
+                    if (cached != texture_cache.end()) {
+                        material->albedo_ = cached->second;
+                    } else {
+                        ow::rhi::TextureDesc desc{};
+                        desc.size_ = {image->width_, image->height_};
+                        desc.format_ = ow::rhi::TextureFormat::Rgba8Srgb;
+                        desc.pixels_ = image->pixels_;
+                        desc.generateMipmaps_ = true;
+                        auto texture = std::make_shared<ow::gfx::Texture>(
+                            device->createTexture(desc));
+                        texture_cache.emplace(image, texture);
+                        material->albedo_ = texture;
+                        ++texture_count;
+                    }
+                }
+            }
+
+            auto mesh = std::make_shared<ow::gfx::Mesh>(*device, part.geometry_.vertices_,
+                                                        part.geometry_.indices_);
+            const auto handle = scene.createEntity();
+            auto* entity = scene.getEntity(handle);
+            entity->transform().scale_ = glm::vec3(scale);
+            entity->transform().position_ = position;
+            entity->add<ow::gfx::MeshComponent>(mesh, material, path,
+                                                part.material_.name_);
+            info.handles_.push_back(handle);
+        }
+        info.textures_ = texture_count;
+        return info;
+    };
+
+    bool custom_model = false;
+    ModelInfo custom_info{};
+    std::string custom_name;
+    ow::life::Handle<ow::scene::Entity> torus{};
+    if (!options.model_.empty()) {
+        custom_model = true;
+        custom_info = addFittedModel(options.model_, white_material);
+        custom_name = std::filesystem::path(options.model_).filename().string();
+    } else {
+        torus = addModel(assetPath("torus.obj"), metal_material, -6.0f);
+        addModel(assetPath("models/Box.glb"), blue_material, -2.0f);
+        addModel(assetPath("models/Monkey.glb"), orange_material, 2.0f);
+        addModel(assetPath("models/Monkey.fbx"), orange_material, 6.0f);
+    }
 
     ow::gfx::Renderer renderer(*device, OW_SHADER_DIR);
     renderer.setSunDirection(glm::normalize(glm::vec3{-0.35f, 0.9f, 0.4f}));
-    renderer.setSunColor({1.0f, 0.95f, 0.87f}, 1.25f);
-    renderer.setAmbient({0.17f, 0.20f, 0.26f});
+    renderer.setSunColor({1.0f, 0.95f, 0.87f}, 1.55f);
+    renderer.setAmbient({0.24f, 0.27f, 0.33f});
 
     ow::input::Input input;
     ow::plugin::Context plugin_context{};
@@ -162,12 +272,22 @@ int main(int argc, char** argv) {
     try {
         overlay = std::make_unique<ow::debug::DebugOverlay>(*device, window);
         overlay->setVisible(false);
-        overlay->setHud([]() {
+        overlay->setHud([&, custom_model, custom_info, custom_name]() {
             auto* draw = ImGui::GetBackgroundDrawList();
-            draw->AddText({20.0f, 18.0f}, IM_COL32(255, 255, 255, 235),
-                          "左：FBX Monkey / GLB Monkey    中：GLB Box    右：OBJ Torus");
-            draw->AddText({20.0f, 44.0f}, IM_COL32(190, 200, 215, 210),
-                          "Mesh::load 按扩展名分发 .obj / .gltf / .glb / .fbx（Esc 退出）");
+            if (custom_model) {
+                const std::string line = std::format(
+                    "{}：{} 顶点 / {} 三角形 / {} 贴图（缩放后高 {:.2f}m）", custom_name,
+                    custom_info.vertices_, custom_info.triangles_, custom_info.textures_,
+                    custom_info.height_);
+                draw->AddText({20.0f, 18.0f}, IM_COL32(255, 255, 255, 235), line.c_str());
+                draw->AddText({20.0f, 44.0f}, IM_COL32(190, 200, 215, 210),
+                              "自动居中/缩放；Esc 退出");
+            } else {
+                draw->AddText({20.0f, 18.0f}, IM_COL32(255, 255, 255, 235),
+                              "左：FBX Monkey / GLB Monkey    中：GLB Box    右：OBJ Torus");
+                draw->AddText({20.0f, 44.0f}, IM_COL32(190, 200, 215, 210),
+                              "Mesh::load 按扩展名分发 .obj / .gltf / .glb / .fbx（Esc 退出）");
+            }
         });
     } catch (const std::exception& error) {
         OW_LOG_WARN("调试 UI 不可用：{}", error.what());
@@ -198,20 +318,34 @@ int main(int argc, char** argv) {
         plugins.update(delta_seconds);
 
         const float seconds = std::chrono::duration<float>(now - start_time).count();
-        const float sway = std::sin(seconds * 0.22f) * 0.5f;
-        camera.setPosition({std::sin(sway) * 13.5f, 3.8f, 8.0f - std::cos(sway) * 13.0f});
-        camera.setTarget({0.0f, 1.2f, 8.0f});
-
-        // OBJ 环面中心在原点，可安全自转
-        if (ow::scene::Entity* entity = scene.getEntity(torus); entity != nullptr) {
-            entity->transform().rotation_ =
-                glm::angleAxis(seconds * 0.5f, glm::vec3(0.0f, 1.0f, 0.0f));
+        if (custom_model) {
+            const float angle = seconds * 0.2f;
+            camera.setPosition({std::sin(angle) * 6.0f, 2.8f, std::cos(angle) * 6.0f});
+            camera.setTarget({0.0f, 1.4f, 0.0f});
+            const glm::quat rotation =
+                glm::angleAxis(seconds * 0.12f, glm::vec3(0.0f, 1.0f, 0.0f));
+            for (const auto& handle : custom_info.handles_) {
+                if (ow::scene::Entity* entity = scene.getEntity(handle);
+                    entity != nullptr) {
+                    entity->transform().rotation_ = rotation;
+                }
+            }
+        } else {
+            const float sway = std::sin(seconds * 0.22f) * 0.5f;
+            camera.setPosition({std::sin(sway) * 13.5f, 3.8f, 8.0f - std::cos(sway) * 13.0f});
+            camera.setTarget({0.0f, 1.2f, 8.0f});
+            // OBJ 环面中心在原点，可安全自转
+            if (ow::scene::Entity* entity = scene.getEntity(torus); entity != nullptr) {
+                entity->transform().rotation_ =
+                    glm::angleAxis(seconds * 0.5f, glm::vec3(0.0f, 1.0f, 0.0f));
+            }
         }
 
         if (!device->beginFrame()) {
             std::this_thread::sleep_for(std::chrono::milliseconds(8));
             continue;
         }
+        device->beginSwapchainPass();
         if (overlay) {
             overlay->beginFrame();
         }
@@ -225,6 +359,7 @@ int main(int argc, char** argv) {
                                .entity_count_ = static_cast<std::uint32_t>(scene.entityCount())});
             overlay->endFrame(device->commandList());
         }
+        device->endSwapchainPass();
         device->endFrame();
 
         ++frame;

@@ -25,6 +25,9 @@ enum class ShadingModel : std::uint8_t {
 
 struct Material {
     std::shared_ptr<Texture> albedo_;             // 可空：仅用基色与顶点色
+    std::shared_ptr<Texture> normal_;             // 切线空间法线贴图（可空）
+    std::shared_ptr<Texture> metallic_roughness_; // glTF ORM：G=roughness，B=metallic，R=AO（可空）
+    std::shared_ptr<Texture> occlusion_;          // 可选单独 AO 贴图（R 通道；为空时用 ORM 的 R）
     glm::vec3 base_color_{1.0f, 1.0f, 1.0f};      // 乘在贴图与顶点色之上
     float alpha_ = 1.0f;                          // 1 = 不透明
     float specular_ = 0.35f;                      // Lambert 高光强度 / Toon 高光强度
@@ -32,6 +35,8 @@ struct Material {
     glm::vec2 uv_scale_{1.0f, 1.0f};              // 贴图平铺倍数（地面等大面积物体用）
     // 透明物体是否双面渲染：玻璃球/薄壳用 true；水面用 false（避免内部面叠加出斑块）
     bool double_sided_ = true;
+    // alpha test 阈值（0 = 关闭；glTF MASK 材质使用）：着色器对低于阈值的像素 discard
+    float alpha_cutoff_ = 0.0f;
 
     ShadingModel shading_ = ShadingModel::Lambert;
 

@@ -8,7 +8,11 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <cstring>
+#include <filesystem>
 #include <format>
+#include <fstream>
+#include <functional>
 #include <map>
 #include <memory>
 #include <stdexcept>
@@ -17,7 +21,10 @@
 #include <unordered_map>
 #include <vector>
 
+#include <glm/gtc/quaternion.hpp>
 #include <glm/gtc/type_ptr.hpp>
+
+#include <stb_image.h>
 
 #include "ow/log.hpp"
 
@@ -78,6 +85,20 @@ void validate(MeshData& mesh, std::string_view path) {
             throw std::runtime_error(std::format("模型索引越界：{}", path));
         }
     }
+}
+
+std::vector<std::byte> readFileBytes(const std::string& path) {
+    std::ifstream file(path, std::ios::binary | std::ios::ate);
+    if (!file.is_open()) {
+        throw std::runtime_error(std::format("无法读取文件：{}", path));
+    }
+    const std::streamsize size = file.tellg();
+    file.seekg(0, std::ios::beg);
+    std::vector<std::byte> bytes(static_cast<std::size_t>(size));
+    if (!file.read(reinterpret_cast<char*>(bytes.data()), size)) {
+        throw std::runtime_error(std::format("读取文件失败：{}", path));
+    }
+    return bytes;
 }
 
 std::string lowerExtension(std::string_view path) {
@@ -148,7 +169,10 @@ MeshData loadObjData(std::string_view path) {
     return mesh;
 }
 
-MeshData loadGltfData(std::string_view path) {
+namespace {
+
+// glTF/GLB：按 primitive 拆分（独立材质），完成节点变换与线性混合蒙皮
+std::vector<SubMeshData> loadGltfParts(std::string_view path) {
     const std::string file_path(path);
     cgltf_options options{};
     cgltf_data* raw = nullptr;
@@ -158,7 +182,6 @@ MeshData loadGltfData(std::string_view path) {
             std::format("glTF/GLB 解析失败：{}（错误码 {}）", path, static_cast<int>(result)));
     }
     std::unique_ptr<cgltf_data, decltype(&cgltf_free)> data(raw, cgltf_free);
-
     result = cgltf_load_buffers(&options, data.get(), file_path.c_str());
     if (result != cgltf_result_success) {
         throw std::runtime_error(
@@ -166,10 +189,146 @@ MeshData loadGltfData(std::string_view path) {
                         path, static_cast<int>(result)));
     }
 
-    MeshData mesh;
-    std::vector<bool> used_meshes(data->meshes_count, false);
+    // 节点世界变换缓存（蒙皮与多级节点都会复用）
+    std::unordered_map<const cgltf_node*, glm::mat4> world_cache;
+    const std::function<glm::mat4(const cgltf_node*)> node_world = [&](const cgltf_node* node) {
+        const auto cached = world_cache.find(node);
+        if (cached != world_cache.end()) {
+            return cached->second;
+        }
+        glm::mat4 local(1.0f);
+        if (node->has_matrix) {
+            local = glm::make_mat4(node->matrix);
+        } else {
+            const glm::vec3 translation{node->translation[0], node->translation[1],
+                                        node->translation[2]};
+            const glm::quat rotation{node->rotation[3], node->rotation[0], node->rotation[1],
+                                     node->rotation[2]};
+            const glm::vec3 scale{node->scale[0], node->scale[1], node->scale[2]};
+            local = glm::translate(glm::mat4(1.0f), translation) * glm::mat4_cast(rotation) *
+                    glm::scale(glm::mat4(1.0f), scale);
+        }
+        const glm::mat4 world = node->parent != nullptr ? node_world(node->parent) * local : local;
+        world_cache.emplace(node, world);
+        return world;
+    };
 
-    const auto appendPrimitive = [&](const cgltf_primitive& primitive, const glm::mat4& world) {
+    const std::string base_dir = std::filesystem::path(file_path).parent_path().string();
+    std::unordered_map<const cgltf_image*, std::shared_ptr<ModelImage>> image_cache;
+
+    // 贴图：GLB 内嵌 buffer_view 或外部 URI；解码为 RGBA8（不翻转，v=0 顶部）
+    const std::function<std::shared_ptr<ModelImage>(const cgltf_image*)> load_image =
+        [&](const cgltf_image* image) -> std::shared_ptr<ModelImage> {
+        if (image == nullptr) {
+            return nullptr;
+        }
+        const auto cached = image_cache.find(image);
+        if (cached != image_cache.end()) {
+            return cached->second;
+        }
+
+        const unsigned char* encoded = nullptr;
+        int encoded_size = 0;
+        std::vector<std::byte> file_bytes;
+        if (image->buffer_view != nullptr) {
+            const cgltf_buffer_view* view = image->buffer_view;
+            const std::byte* base = static_cast<const std::byte*>(view->data);
+            if (base == nullptr && view->buffer != nullptr) {
+                base = static_cast<const std::byte*>(view->buffer->data);
+                if (base != nullptr) {
+                    base += view->offset;
+                }
+            }
+            if (base != nullptr) {
+                encoded = reinterpret_cast<const unsigned char*>(base);
+                encoded_size = static_cast<int>(view->size);
+            }
+        } else if (image->uri != nullptr) {
+            const std::string_view uri(image->uri);
+            if (uri.starts_with("data:")) {
+                OW_LOG_WARN("暂不支持 data URI 贴图：{}", path);
+                return nullptr;
+            }
+            const std::filesystem::path image_path =
+                std::filesystem::path(base_dir) / std::filesystem::path(uri);
+            file_bytes = readFileBytes(image_path.string());
+            encoded = reinterpret_cast<const unsigned char*>(file_bytes.data());
+            encoded_size = static_cast<int>(file_bytes.size());
+        }
+        if (encoded == nullptr || encoded_size <= 0) {
+            return nullptr;
+        }
+
+        int width = 0;
+        int height = 0;
+        int channels = 0;
+        unsigned char* pixels =
+            stbi_load_from_memory(encoded, encoded_size, &width, &height, &channels, 4);
+        if (pixels == nullptr) {
+            OW_LOG_WARN("贴图解码失败：{}（{}）", path, stbi_failure_reason());
+            return nullptr;
+        }
+        auto decoded = std::make_shared<ModelImage>();
+        decoded->width_ = static_cast<std::uint32_t>(width);
+        decoded->height_ = static_cast<std::uint32_t>(height);
+        const std::size_t size =
+            static_cast<std::size_t>(width) * static_cast<std::size_t>(height) * 4U;
+        decoded->pixels_.resize(size);
+        std::memcpy(decoded->pixels_.data(), pixels, size);
+        stbi_image_free(pixels);
+        image_cache.emplace(image, decoded);
+        return decoded;
+    };
+
+    const auto read_material = [&](const cgltf_material* material) {
+        ModelMaterial result;
+        if (material == nullptr) {
+            return result;
+        }
+        result.name_ = material->name != nullptr ? material->name : "";
+        const cgltf_pbr_metallic_roughness& pbr = material->pbr_metallic_roughness;
+        result.base_color_ = {pbr.base_color_factor[0], pbr.base_color_factor[1],
+                              pbr.base_color_factor[2], pbr.base_color_factor[3]};
+        result.metallic_ = pbr.metallic_factor;
+        result.roughness_ = pbr.roughness_factor;
+        result.double_sided_ = material->double_sided != 0;
+        result.alpha_blend_ = material->alpha_mode == cgltf_alpha_mode_blend;
+        if (material->alpha_mode == cgltf_alpha_mode_mask) {
+            result.alpha_cutoff_ = material->alpha_cutoff;
+        }
+        if (pbr.base_color_texture.texture != nullptr) {
+            result.albedo_image_ = load_image(pbr.base_color_texture.texture->image);
+        }
+        return result;
+    };
+
+    // 蒙皮矩阵：inverse(meshWorld) * jointWorld * inverseBind
+    const auto compute_joint_matrices = [&](const cgltf_skin* skin,
+                                            const glm::mat4& mesh_world) {
+        std::vector<glm::mat4> matrices;
+        if (skin == nullptr || skin->joints_count == 0) {
+            return matrices;
+        }
+        std::vector<glm::mat4> inverse_bind(skin->joints_count, glm::mat4(1.0f));
+        if (skin->inverse_bind_matrices != nullptr) {
+            for (cgltf_size j = 0; j < skin->joints_count; ++j) {
+                float values[16]{};
+                cgltf_accessor_read_float(skin->inverse_bind_matrices, j, values, 16);
+                inverse_bind[j] = glm::make_mat4(values);
+            }
+        }
+        const glm::mat4 inverse_mesh = glm::inverse(mesh_world);
+        matrices.reserve(skin->joints_count);
+        for (cgltf_size j = 0; j < skin->joints_count; ++j) {
+            matrices.push_back(inverse_mesh * node_world(skin->joints[j]) * inverse_bind[j]);
+        }
+        return matrices;
+    };
+
+    std::vector<SubMeshData> parts;
+    const auto append_primitive = [&](const cgltf_primitive& primitive,
+                                      const glm::mat4& mesh_world,
+                                      const std::vector<glm::mat4>& joint_matrices) {
         if (primitive.type != cgltf_primitive_type_triangles) {
             return;
         }
@@ -177,6 +336,8 @@ MeshData loadGltfData(std::string_view path) {
         const cgltf_accessor* normals = nullptr;
         const cgltf_accessor* uvs = nullptr;
         const cgltf_accessor* colors = nullptr;
+        const cgltf_accessor* joint_indices = nullptr;
+        const cgltf_accessor* joint_weights = nullptr;
         for (cgltf_size i = 0; i < primitive.attributes_count; ++i) {
             const cgltf_attribute& attribute = primitive.attributes[i];
             switch (attribute.type) {
@@ -196,6 +357,16 @@ MeshData loadGltfData(std::string_view path) {
                         colors = attribute.data;
                     }
                     break;
+                case cgltf_attribute_type_joints:
+                    if (attribute.index == 0) {
+                        joint_indices = attribute.data;
+                    }
+                    break;
+                case cgltf_attribute_type_weights:
+                    if (attribute.index == 0) {
+                        joint_weights = attribute.data;
+                    }
+                    break;
                 default:
                     break;
             }
@@ -204,17 +375,19 @@ MeshData loadGltfData(std::string_view path) {
             return;
         }
 
-        glm::vec3 material_color{1.0f};
-        if (primitive.material != nullptr) {
-            const cgltf_float* factor =
-                primitive.material->pbr_metallic_roughness.base_color_factor;
-            material_color = {factor[0], factor[1], factor[2]};
+        SubMeshData part;
+        part.material_ = read_material(primitive.material);
+        // MMD 物理刚体辅助网格（mmd_tools_rigid）不是角色外观，跳过
+        if (part.material_.name_.starts_with("mmd_tools_rigid")) {
+            return;
         }
+        const bool skinned = !joint_matrices.empty() && joint_indices != nullptr &&
+                             joint_weights != nullptr;
+        const glm::mat3 mesh_normal_matrix =
+            glm::transpose(glm::inverse(glm::mat3(mesh_world)));
 
-        const glm::mat3 normal_matrix = glm::transpose(glm::inverse(glm::mat3(world)));
-        const std::size_t base = mesh.vertices_.size();
         const cgltf_size count = positions->count;
-        mesh.vertices_.reserve(base + count);
+        part.geometry_.vertices_.reserve(count);
         for (cgltf_size i = 0; i < count; ++i) {
             float position[3]{};
             float normal[3]{};
@@ -235,63 +408,107 @@ MeshData loadGltfData(std::string_view path) {
                 }
             }
 
+            glm::mat4 final_matrix = mesh_world;
+            glm::mat3 final_normal_matrix = mesh_normal_matrix;
+            if (skinned) {
+                float joints[4]{};
+                float weights[4]{};
+                cgltf_accessor_read_float(joint_indices, i, joints, 4);
+                cgltf_accessor_read_float(joint_weights, i, weights, 4);
+                glm::mat4 skin_matrix(0.0f);
+                float weight_sum = 0.0f;
+                for (int k = 0; k < 4; ++k) {
+                    const int joint = std::clamp(static_cast<int>(joints[k]), 0,
+                                                 static_cast<int>(joint_matrices.size()) - 1);
+                    const float weight = std::max(weights[k], 0.0f);
+                    skin_matrix += joint_matrices[static_cast<std::size_t>(joint)] * weight;
+                    weight_sum += weight;
+                }
+                if (weight_sum > 1e-4f) {
+                    skin_matrix *= 1.0f / weight_sum;
+                    final_matrix = mesh_world * skin_matrix;
+                    final_normal_matrix = glm::mat3(final_matrix);
+                }
+            }
+
             Vertex vertex;
-            vertex.position_ = glm::vec3(world * glm::vec4(position[0], position[1], position[2], 1.0f));
-            vertex.normal_ = normals != nullptr
-                                 ? glm::normalize(normal_matrix *
-                                                  glm::vec3(normal[0], normal[1], normal[2]))
-                                 : glm::vec3(0.0f);
+            vertex.position_ = glm::vec3(
+                final_matrix * glm::vec4(position[0], position[1], position[2], 1.0f));
+            if (normals != nullptr) {
+                vertex.normal_ = glm::normalize(
+                    final_normal_matrix * glm::vec3(normal[0], normal[1], normal[2]));
+            }
             vertex.uv_ = {uv[0], uv[1]};  // glTF UV 原点在左上，与引擎约定一致
-            vertex.color_ = glm::vec3(color[0], color[1], color[2]) * material_color;
-            mesh.vertices_.push_back(vertex);
+            vertex.color_ = glm::vec3(color[0], color[1], color[2]);
+            part.geometry_.vertices_.push_back(vertex);
         }
 
         if (primitive.indices != nullptr) {
             const cgltf_size index_count = primitive.indices->count;
-            mesh.indices_.reserve(mesh.indices_.size() + index_count);
+            part.geometry_.indices_.reserve(index_count);
             for (cgltf_size i = 0; i < index_count; ++i) {
-                mesh.indices_.push_back(static_cast<std::uint32_t>(
-                    base + cgltf_accessor_read_index(primitive.indices, i)));
+                part.geometry_.indices_.push_back(
+                    static_cast<std::uint32_t>(cgltf_accessor_read_index(primitive.indices, i)));
             }
         } else {
             for (cgltf_size i = 0; i < count; ++i) {
-                mesh.indices_.push_back(static_cast<std::uint32_t>(base + i));
+                part.geometry_.indices_.push_back(static_cast<std::uint32_t>(i));
             }
         }
+
+        generateMissingNormals(part.geometry_);
+        validate(part.geometry_, path);
+        parts.push_back(std::move(part));
     };
 
-    // 通过节点加载（节点带世界变换；glTF 多实例/层级都能覆盖）
+    std::vector<bool> used_meshes(data->meshes_count, false);
     for (cgltf_size node_index = 0; node_index < data->nodes_count; ++node_index) {
         const cgltf_node& node = data->nodes[node_index];
         if (node.mesh == nullptr) {
             continue;
         }
-        float matrix[16]{};
-        cgltf_node_transform_world(&node, matrix);
-        const glm::mat4 world = glm::make_mat4(matrix);
+        const glm::mat4 mesh_world = node_world(&node);
+        const std::vector<glm::mat4> joint_matrices =
+            compute_joint_matrices(node.skin, mesh_world);
         const std::size_t mesh_index = static_cast<std::size_t>(node.mesh - data->meshes);
         used_meshes[mesh_index] = true;
         for (cgltf_size p = 0; p < node.mesh->primitives_count; ++p) {
-            appendPrimitive(node.mesh->primitives[p], world);
+            append_primitive(node.mesh->primitives[p], mesh_world, joint_matrices);
         }
     }
-    // 未被节点引用的 mesh：按单位变换加载
     for (cgltf_size mesh_index = 0; mesh_index < data->meshes_count; ++mesh_index) {
         if (used_meshes[mesh_index]) {
             continue;
         }
         const cgltf_mesh& gltf_mesh = data->meshes[mesh_index];
         for (cgltf_size p = 0; p < gltf_mesh.primitives_count; ++p) {
-            appendPrimitive(gltf_mesh.primitives[p], glm::mat4(1.0f));
+            append_primitive(gltf_mesh.primitives[p], glm::mat4(1.0f), {});
         }
     }
 
-    generateMissingNormals(mesh);
-    validate(mesh, path);
-    OW_LOG_INFO("glTF 已加载：{}（{} 顶点，{} 三角形，{} mesh，{} node）", path,
-                mesh.vertices_.size(), mesh.indices_.size() / 3, data->meshes_count,
-                data->nodes_count);
-    return mesh;
+    OW_LOG_INFO("glTF 已加载：{}（{} 个 primitive，{} 个节点，{} 张贴图）", path, parts.size(),
+                data->nodes_count, image_cache.size());
+    return parts;
+}
+
+} // namespace
+
+MeshData loadGltfData(std::string_view path) {
+    const std::vector<SubMeshData> parts = loadGltfParts(path);
+    MeshData merged;
+    for (const SubMeshData& part : parts) {
+        const auto base = static_cast<std::uint32_t>(merged.vertices_.size());
+        merged.vertices_.insert(merged.vertices_.end(), part.geometry_.vertices_.begin(),
+                                part.geometry_.vertices_.end());
+        merged.indices_.reserve(merged.indices_.size() + part.geometry_.indices_.size());
+        for (const std::uint32_t index : part.geometry_.indices_) {
+            merged.indices_.push_back(base + index);
+        }
+    }
+    validate(merged, path);
+    OW_LOG_INFO("glTF 合并完成：{}（{} 顶点，{} 三角形）", path, merged.vertices_.size(),
+                merged.indices_.size() / 3);
+    return merged;
 }
 
 MeshData loadFbxData(std::string_view path) {
@@ -394,6 +611,25 @@ MeshData loadMeshData(std::string_view path) {
     }
     if (extension == "fbx") {
         return loadFbxData(path);
+    }
+    throw std::runtime_error(
+        std::format("不支持的模型格式：{}（支持 .obj/.gltf/.glb/.fbx）", path));
+}
+
+std::vector<SubMeshData> loadModelParts(std::string_view path) {
+    const std::string extension = lowerExtension(path);
+    if (extension == "gltf" || extension == "glb") {
+        return loadGltfParts(path);
+    }
+    if (extension == "obj") {
+        SubMeshData part;
+        part.geometry_ = loadObjData(path);
+        return {std::move(part)};
+    }
+    if (extension == "fbx") {
+        SubMeshData part;
+        part.geometry_ = loadFbxData(path);
+        return {std::move(part)};
     }
     throw std::runtime_error(
         std::format("不支持的模型格式：{}（支持 .obj/.gltf/.glb/.fbx）", path));

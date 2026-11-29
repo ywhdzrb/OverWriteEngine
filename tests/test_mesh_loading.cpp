@@ -128,7 +128,35 @@ int main() {
         check(size.x > 0.5f && size.y > 0.5f && size.z > 0.5f, "FBX 节点变换已应用");
     }
 
-    // 6. 不支持格式显式报错
+    // 6. loadModelParts：材质拆分、贴图解码、蒙皮
+    {
+        const auto parts = ow::gfx::loadModelParts(assetPath("models/Box.glb"));
+        check(parts.size() == 1, "Box.glb 单子网格");
+        check(parts[0].material_.base_color_ != glm::vec4(1.0f), "Box 材质基色已读取");
+        check(parts[0].material_.double_sided_, "Box 材质双面（Blender 默认）");
+    }
+    {
+        const auto parts = ow::gfx::loadModelParts(assetPath("models/TexturedBox.glb"));
+        check(parts.size() == 1, "TexturedBox 单子网格");
+        check(parts[0].material_.albedo_image_ != nullptr, "TexturedBox 贴图已解码");
+        if (parts[0].material_.albedo_image_ != nullptr) {
+            const auto& image = *parts[0].material_.albedo_image_;
+            check(image.width_ == 64 && image.height_ == 64, "贴图尺寸 64x64");
+            check(image.pixels_.size() == 64U * 64U * 4U, "贴图像素为 RGBA8");
+        }
+    }
+    {
+        const auto parts = ow::gfx::loadModelParts(assetPath("models/SkinnedBox.glb"));
+        check(parts.size() == 1, "SkinnedBox 单子网格");
+        check(!parts[0].geometry_.vertices_.empty(), "蒙皮模型几何非空");
+        check(indicesValid(parts[0].geometry_), "蒙皮模型索引有效");
+        const glm::vec3 size = computeBounds(parts[0].geometry_).size();
+        check(approx(size.x, 2.0f, 0.2f) && approx(size.y, 2.0f, 0.2f) &&
+                  approx(size.z, 2.0f, 0.2f),
+              "蒙皮后尺寸保持 2m（绑定姿势）");
+    }
+
+    // 7. 不支持格式显式报错
     {
         bool threw = false;
         try {
