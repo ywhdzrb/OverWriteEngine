@@ -75,7 +75,35 @@ float shadowFactor(vec3 world_position) {
     return sum / 9.0;
 }
 
+// 8x8 Bayer 屏幕空间抖动（LOD 过渡互补丢弃用）。
+// 选有序抖动而非蓝噪声纹理：零资产依赖、结果确定可测；8x8 提供 64 级覆盖，
+// 无 TAA 时图案比 4x4 更细。若后续引入 TAA/时空蓝噪声可替换此函数。
+float bayer8x8(vec2 position) {
+    const float matrix[64] = float[64](
+        0.0, 32.0, 8.0, 40.0, 2.0, 34.0, 10.0, 42.0,
+        48.0, 16.0, 56.0, 24.0, 50.0, 18.0, 58.0, 26.0,
+        12.0, 44.0, 4.0, 36.0, 14.0, 46.0, 6.0, 38.0,
+        60.0, 28.0, 52.0, 20.0, 62.0, 30.0, 54.0, 22.0,
+        3.0, 35.0, 11.0, 43.0, 1.0, 33.0, 9.0, 41.0,
+        51.0, 19.0, 59.0, 27.0, 49.0, 17.0, 57.0, 25.0,
+        15.0, 47.0, 7.0, 39.0, 13.0, 45.0, 5.0, 37.0,
+        63.0, 31.0, 55.0, 23.0, 61.0, 29.0, 53.0, 21.0);
+    const ivec2 cell = ivec2(mod(position, 8.0));
+    return matrix[cell.y * 8 + cell.x] / 64.0;
+}
+
 void main() {
+    // LOD dither 过渡：近级按 fade 概率丢弃、远级按 1-fade 丢弃（互补，无重叠）
+    if (pc.params2.y >= 0.0) {
+        const float threshold = bayer8x8(gl_FragCoord.xy);
+        if (pc.params2.z < 0.5) {
+            if (threshold < pc.params2.y) {
+                discard;
+            }
+        } else if (threshold >= pc.params2.y) {
+            discard;
+        }
+    }
     vec4 texel = texture(albedo_texture, in_uv * pc.params0.zw);
     if (pc.params2.x > 0.0 && texel.a * pc.base_color.a < pc.params2.x) {
         discard;

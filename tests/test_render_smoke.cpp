@@ -317,6 +317,78 @@ int main() {
                         per_object_stats.draw_calls_, instanced_stats.draw_calls_, max_diff);
         }
 
+        // LOD dither 过渡：过渡带内近/远两级各画一次（draw calls 2），
+        // 画面与纯近级不同（证明远级参与混合）；非过渡带只画一级（draw calls 1）
+        {
+            const auto lod_sphere_mesh = ow::gfx::Mesh::createSphere(*device, 0.6f, 16, 12);
+            const auto build_lod_scene = [&](ow::scene::Scene& lod_scene, bool with_lod_chain) {
+                const auto handle = lod_scene.createEntity();
+                ow::scene::Entity* entity = lod_scene.getEntity(handle);
+                entity->transform().position_ = glm::vec3(0.0f);
+                auto& mesh =
+                    entity->add<ow::gfx::MeshComponent>(cube, material, "cube", "red");
+                if (with_lod_chain) {
+                    mesh.lod_meshes_ = {cube, lod_sphere_mesh};
+                    mesh.lod_max_distances_ = {2.0f, 100.0f};
+                }
+            };
+            ow::scene::Scene lod_scene;
+            ow::scene::Scene plain_cube_scene;
+            build_lod_scene(lod_scene, true);
+            build_lod_scene(plain_cube_scene, false);
+
+            const auto render_lod = [&](ow::scene::Scene& target_scene, float camera_z) {
+                ow::gfx::Camera lod_camera;
+                lod_camera.setPerspective(45.0f, 0.1f, 100.0f);
+                lod_camera.setAspectRatio(1.0f);
+                lod_camera.setPosition({0.0f, 0.0f, camera_z});
+                lod_camera.setTarget({0.0f, 0.0f, 0.0f});
+                device->beginFrame();
+                ow::rhi::RenderTarget* targets[] = {color_target.get()};
+                ow::rhi::RenderPassDesc pass{};
+                pass.color_targets_ = targets;
+                pass.depth_target_ = depth_target.get();
+                pass.clear_color_ = {.red_ = 0.05f, .green_ = 0.06f, .blue_ = 0.08f,
+                                     .alpha_ = 1.0f};
+                device->commandList().beginPass(pass);
+                const ow::gfx::RendererStats lod_stats =
+                    renderer.render(device->commandList(), {256, 256}, target_scene, lod_camera);
+                device->commandList().endPass();
+                device->endFrame();
+                device->waitIdle();
+                std::vector<std::byte> image;
+                device->readTexture(*color_target, image);
+                return std::pair<std::vector<std::byte>, ow::gfx::RendererStats>{
+                    std::move(image), lod_stats};
+            };
+
+            // 过渡带（距离 1.9，带 [1.7, 2.0]，fade≈0.67）：两级各一次
+            const auto [transition_image, transition_stats] = render_lod(lod_scene, 1.9f);
+            // 非过渡带（距离 0.5）：只有近级一次
+            const auto [near_image, near_stats] = render_lod(lod_scene, 0.5f);
+            // 纯近级对照（同距离 1.9，无 LOD 链）
+            const auto [plain_image, plain_stats] = render_lod(plain_cube_scene, 1.9f);
+
+            check(transition_stats.draw_calls_ == 2, "LOD 过渡带绘制近/远两级（2 draw calls）");
+            check(near_stats.draw_calls_ == 1, "LOD 非过渡带只绘制一级（1 draw call）");
+            check(plain_stats.draw_calls_ == 1, "无 LOD 链只绘制一次");
+            int mixed_diff = 0;
+            int non_background = 0;
+            for (std::size_t i = 0; i + 3 < transition_image.size(); i += 4) {
+                const int diff = std::abs(static_cast<int>(transition_image[i]) -
+                                          static_cast<int>(plain_image[i]));
+                mixed_diff = std::max(mixed_diff, diff);
+                if (static_cast<int>(transition_image[i]) > 30) {
+                    ++non_background;
+                }
+            }
+            check(non_background > 500, "LOD 过渡带画面可见");
+            check(mixed_diff > 10, "LOD 过渡带与纯近级画面不同（远级参与 dither 混合）");
+            std::printf("[OK] render_smoke LOD 过渡：draw calls 过渡=%u 非过渡=%u，"
+                        "与纯近级最大差 %d\n",
+                        transition_stats.draw_calls_, near_stats.draw_calls_, mixed_diff);
+        }
+
         // 透明实例：2 个重叠的半透明红色立方体，像素应为背景与物体色的混合
         {
             ow::scene::Scene transparent_scene;

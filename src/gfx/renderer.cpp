@@ -116,6 +116,7 @@ RendererStats Renderer::render(rhi::CommandList& commands, rhi::Extent2D extent,
 
     opaque_items_.clear();
     transparent_items_.clear();
+    next_lod_tag_ = 1;
     skinned_items_.clear();
     stats.culled_ = 0;
     const glm::vec3 camera_position = camera.position();
@@ -153,30 +154,58 @@ RendererStats Renderer::render(rhi::CommandList& commands, rhi::Extent2D extent,
         item.model_ = entity.transform().matrix();
         // 透明排序用模型原点到相机的距离；对单个网格足够，后续可换成包围盒中心
         item.distance_ = glm::length(glm::vec3(item.model_[3]) - camera_position);
-        // LOD：按距离选择网格（有 LOD 链时忽略基础网格）
+        // LOD：按距离选择网格（有 LOD 链时忽略基础网格）。
+        // 当前级上限前 15% 距离为过渡带：两级 dither 混合（近级淡出/远级淡入），
+        // 过渡 item 带唯一 tag，无法参与实例化合批（实例化无法逐实例 dither）
+        Mesh* second_mesh = nullptr;
         if (!mesh_component->lod_meshes_.empty()) {
             const std::size_t lod = selectLod(mesh_component->lod_max_distances_, item.distance_);
             if (lod < mesh_component->lod_meshes_.size() &&
                 mesh_component->lod_meshes_[lod] != nullptr) {
                 item.mesh_ = mesh_component->lod_meshes_[lod].get();
             }
+            if (lod + 1 < mesh_component->lod_meshes_.size() &&
+                mesh_component->lod_meshes_[lod + 1] != nullptr &&
+                lod < mesh_component->lod_max_distances_.size() &&
+                mesh_component->lod_max_distances_[lod] > 0.0f) {
+                const float limit = mesh_component->lod_max_distances_[lod];
+                const float band = std::max(limit * 0.15f, 0.01f);
+                if (item.distance_ > limit - band) {
+                    item.lod_fade_ = std::clamp(
+                        (item.distance_ - (limit - band)) / band, 0.0f, 1.0f);
+                    item.lod_tag_ = next_lod_tag_++;
+                    second_mesh = mesh_component->lod_meshes_[lod + 1].get();
+                }
+            }
         }
-        // 视锥剔除：世界空间包围球（模型变换 + 统一缩放近似）
-        const glm::vec3 world_center =
-            glm::vec3(item.model_ * glm::vec4(item.mesh_->boundsCenter(), 1.0f));
+        // 视锥剔除：世界空间包围球（用基础网格，LOD 级形状接近，保证两级一致）
+        const glm::vec3 world_center = glm::vec3(
+            item.model_ * glm::vec4(mesh_component->mesh_->boundsCenter(), 1.0f));
         const float world_scale =
             std::max({glm::length(glm::vec3(item.model_[0])),
                       glm::length(glm::vec3(item.model_[1])),
                       glm::length(glm::vec3(item.model_[2]))});
-        if (!view_frustum.intersectsSphere(world_center,
-                                           item.mesh_->boundsRadius() * world_scale)) {
+        if (!view_frustum.intersectsSphere(
+                world_center, mesh_component->mesh_->boundsRadius() * world_scale)) {
             ++stats.culled_;
             return;
         }
         if (material->transparent()) {
             transparent_items_.push_back(item);
+            if (second_mesh != nullptr) {
+                DrawItem second = item;
+                second.mesh_ = second_mesh;
+                second.lod_second_ = true;
+                transparent_items_.push_back(second);
+            }
         } else {
             opaque_items_.push_back(item);
+            if (second_mesh != nullptr) {
+                DrawItem second = item;
+                second.mesh_ = second_mesh;
+                second.lod_second_ = true;
+                opaque_items_.push_back(second);
+            }
         }
     });
 
@@ -386,7 +415,7 @@ void Renderer::buildInstanceBatches() {
         for (const DrawItem& item : transparent_items_) {
             transparent_instance_keys_.push_back(
                 {reinterpret_cast<std::uintptr_t>(item.mesh_),
-                 reinterpret_cast<std::uintptr_t>(item.material_)});
+                 reinterpret_cast<std::uintptr_t>(item.material_), item.lod_tag_});
         }
         buildInstanceGroups(transparent_instance_keys_, 2, transparent_instance_groups_);
         std::size_t transparent_total = 0;
@@ -604,7 +633,8 @@ Renderer::PushConstants Renderer::makePushConstants(const Material& material,
         material.metallic_, material.roughness_,
         material.shading_ == ShadingModel::Toon ? material.rim_ : material.ao_,
         material.toon_steps_);
-    push.params2_ = glm::vec4(material.alpha_cutoff_, 0.0f, 0.0f, 0.0f);
+    // y = LOD 过渡进度（< 0 禁用 dither），z = 远级标记；由 drawItem 覆盖
+    push.params2_ = glm::vec4(material.alpha_cutoff_, -1.0f, 0.0f, 0.0f);
     return push;
 }
 
@@ -945,7 +975,9 @@ void Renderer::drawTransparentSkinnedItems(rhi::CommandList& commands, RendererS
 }
 
 void Renderer::drawItem(rhi::CommandList& commands, const DrawItem& item) {
-    const PushConstants push = makePushConstants(*item.material_, item.model_);
+    PushConstants push = makePushConstants(*item.material_, item.model_);
+    push.params2_.y = item.lod_fade_;
+    push.params2_.z = item.lod_second_ ? 1.0f : 0.0f;
     commands.pushConstants(&push, static_cast<std::uint32_t>(sizeof(push)));
     bindMaterialTextures(commands, *item.material_);
 

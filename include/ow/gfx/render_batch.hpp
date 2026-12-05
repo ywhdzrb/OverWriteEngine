@@ -17,9 +17,12 @@ namespace ow::gfx {
 struct InstanceKey {
     std::uintptr_t mesh_ = 0;
     std::uintptr_t material_ = 0;
+    // 非 0 时强制唯一：LOD 过渡实例共享 push constant 无法逐实例 dither，
+    // 用唯一 tag 使它们无法合批、回退到逐物体绘制
+    std::uintptr_t tag_ = 0;
 
     [[nodiscard]] bool operator==(const InstanceKey& other) const noexcept {
-        return mesh_ == other.mesh_ && material_ == other.material_;
+        return mesh_ == other.mesh_ && material_ == other.material_ && tag_ == other.tag_;
     }
 };
 

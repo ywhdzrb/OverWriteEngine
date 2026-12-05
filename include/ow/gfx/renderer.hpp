@@ -156,6 +156,10 @@ private:
         const Material* material_ = nullptr;
         glm::mat4 model_{1.0f};
         float distance_ = 0.0f;
+        // LOD dither 过渡：-1 = 无过渡；0..1 = 近级淡出进度（远级共享同值）
+        float lod_fade_ = -1.0f;
+        bool lod_second_ = false;      // true = 该 item 画远级（淡入）
+        std::uintptr_t lod_tag_ = 0;   // 过渡 item 的唯一 tag（禁止实例化）
     };
 
     // 每种着色模型一套实例化管线（不透明 + 透明单/双面）
@@ -269,6 +273,7 @@ private:
     // 每帧复用，避免热路径分配
     std::vector<DrawItem> opaque_items_;
     std::vector<DrawItem> transparent_items_;
+    std::uintptr_t next_lod_tag_ = 1;
     std::vector<SkinnedDrawItem> skinned_items_;
     std::vector<const SkinnedDrawItem*> transparent_skinned_;
 
