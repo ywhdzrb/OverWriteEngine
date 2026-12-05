@@ -46,6 +46,9 @@ struct ModelMaterial {
     std::shared_ptr<ModelImage> normal_image_;  // 可空（切线空间法线，线性）
     // ORM：R=AO、G=roughness、B=metallic（glTF 约定，线性）
     std::shared_ptr<ModelImage> metallic_roughness_image_;
+    // 自发光：颜色因子 + 可选贴图（线性颜色；FBX emission_color/emission_map）
+    glm::vec3 emissive_color_{0.0f};
+    std::shared_ptr<ModelImage> emissive_image_;
 };
 
 // 子网格：一个 primitive（独立材质）；顶点已应用节点变换/蒙皮

@@ -245,6 +245,15 @@ ModelMaterial readMaterial(const ufbx_scene* scene, const ufbx_material* materia
     if (material->fbx.normal_map.texture != nullptr) {
         result.normal_image_ = extractTexture(scene, material->fbx.normal_map.texture, path);
     }
+    // 自发光：颜色因子与贴图（Blender FBX 导出可能为空——字段默认 0/空）
+    if (material->fbx.emission_color.has_value) {
+        const ufbx_vec4& color = material->fbx.emission_color.value_vec4;
+        result.emissive_color_ = {color.x, color.y, color.z};
+    }
+    if (material->fbx.emission_color.texture != nullptr) {
+        result.emissive_image_ =
+            extractTexture(scene, material->fbx.emission_color.texture, path);
+    }
     const ufbx_texture* roughness_texture = material->pbr.roughness.texture;
     const ufbx_texture* metalness_texture = material->pbr.metalness.texture;
     // 同一纹理/同一文件同时驱动 roughness 与 metalness：视为已打包的 ORM 图（R=AO/G/B）
