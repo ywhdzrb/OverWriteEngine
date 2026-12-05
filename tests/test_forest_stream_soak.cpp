@@ -46,12 +46,14 @@ void check(bool condition, const char* what) {
 const std::string kDir = "/tmp/opencode/forest_stream_cells";
 constexpr int kCells = 8;
 constexpr float kCellSpacing = 100.0f;
-constexpr int kTreesPerCell = 300;
-constexpr int kRocksPerCell = 40;
-constexpr int kGrassPerCell = 1200;
+// 每块 5000 实体（树 1000 + 岩石 200 + 草 3800）；load 半径覆盖相邻 2 块，
+// 同时加载 10000 实体（10k+ 规模）；总内容 8 块 = 40000 实体
+constexpr int kTreesPerCell = 1000;
+constexpr int kRocksPerCell = 200;
+constexpr int kGrassPerCell = 3800;
 constexpr int kEntitiesPerCell = kTreesPerCell + kRocksPerCell + kGrassPerCell;
-constexpr int kFrames = 300;
-constexpr int kSwitchInterval = 40;
+constexpr int kFrames = 1000;
+constexpr int kSwitchInterval = 60;
 
 std::size_t currentRssBytes() {
     std::ifstream status("/proc/self/status");
@@ -205,7 +207,9 @@ int main() {
             camera.setPosition(cell_center + glm::vec3(0.0f, 30.0f, 60.0f));
             camera.setTarget(cell_center + glm::vec3(0.0f, 5.0f, 0.0f));
             renderer.setTime(static_cast<float>(frame_index) * 0.016f);
-            streamer.update(camera.position(), 80.0f, 220.0f, 260.0f);
+            // load 125 覆盖相邻 2 块（相机到相邻块中心 120.4，同时 10000 实体）；
+            // unload 150 只保留 2 块
+            streamer.update(camera.position(), 125.0f, 220.0f, 150.0f);
             device->beginFrame();
             renderer.renderShadow(device->commandList(), scene, camera);
             ow::rhi::RenderTarget* targets[] = {color_target.get()};
@@ -270,19 +274,20 @@ int main() {
                     static_cast<double>(rss_at_end) / (1024.0 * 1024.0),
                     static_cast<double>(gpu_after_warmup) / (1024.0 * 1024.0),
                     static_cast<double>(gpu_at_end) / (1024.0 * 1024.0));
-        check(entity_count >= static_cast<std::size_t>(kEntitiesPerCell),
-              "流送挂载当前分块（1200+ 实体）");
-        check(entity_count <= static_cast<std::size_t>(2 * kEntitiesPerCell),
-              "流送实体数受控（相邻块保留上限）");
+        check(entity_count >= static_cast<std::size_t>(2 * kEntitiesPerCell),
+              "流送同时加载 10000+ 实体（10k+ 规模）");
+        // load 125 实际覆盖当前块 + 左右相邻 2 块（相机到相邻块中心 120.4）
+        check(entity_count <= static_cast<std::size_t>(3 * kEntitiesPerCell + 1),
+              "流送实体数受控（3 块 + 常驻地形上限）");
         check(last_stats.draw_calls_ > 0 && last_stats.draw_calls_ <= 200,
               "森林流送 draw call <= 200（实例化/合并生效）");
-        check(last_stats.opaque_ >= 1000, "流送实体全部参与渲染（opaque 千级）");
-        check(p95_ms < 150.0, "森林流送帧时 p95 < 150ms");
+        check(last_stats.opaque_ >= 3000, "流送实体大量参与渲染（opaque 千级+）");
+        check(p95_ms < 250.0, "森林流送帧时 p95 < 250ms");
         check(rss_at_end < rss_after_warmup + 64u * 1024u * 1024u, "RSS 增长 < 64MB");
         check(gpu_at_end <= gpu_after_warmup + 1024u * 1024u, "GPU 显式分配无增长");
 
         if (g_failures == 0) {
-            std::printf("[OK] forest_stream_soak：森林流送组合 %d 帧通过\n", kFrames);
+            std::printf("[OK] forest_stream_soak：森林流送组合 %d 帧（10k+ 实体）通过\n", kFrames);
             return 0;
         }
         std::fprintf(stderr, "[FAIL] %d 项失败\n", g_failures);
