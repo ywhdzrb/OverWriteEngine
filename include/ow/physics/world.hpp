@@ -35,7 +35,11 @@ struct BodyId {
 enum class ShapeType : std::uint8_t {
     Box,
     Sphere,
-    Capsule,  // 轴向 Y
+    Capsule,       // 轴向 Y
+    ConvexHull,    // points_（>= 4 点）
+    Compound,      // children_（子形状 + local_position_/local_rotation_）
+    HeightField,   // heights_（height_samples_^2 行主序）+ height_scale_
+    TriangleMesh,  // mesh_vertices_ + mesh_indices_（静态）
 };
 
 struct ShapeDesc {
@@ -43,6 +47,21 @@ struct ShapeDesc {
     glm::vec3 half_extent_{0.5f};  // Box
     float radius_ = 0.5f;          // Sphere / Capsule
     float half_height_ = 0.5f;     // Capsule 圆柱段半高（总高 = 2*(half_height + radius)）
+
+    // ConvexHull
+    std::vector<glm::vec3> points_;
+    // Compound：子形状列表（每个子形状用自身 local_position_/local_rotation_ 定位）
+    std::vector<ShapeDesc> children_;
+    glm::vec3 local_position_{0.0f};
+    glm::quat local_rotation_{1.0f, 0.0f, 0.0f, 0.0f};
+    // HeightField：height_samples_ × height_samples_ 高度（行主序），
+    // height_scale_ = (x 间距, y 高度缩放, z 间距)
+    std::vector<float> heights_;
+    std::uint32_t height_samples_ = 0;
+    glm::vec3 height_scale_{1.0f, 1.0f, 1.0f};
+    // TriangleMesh（静态碰撞）
+    std::vector<glm::vec3> mesh_vertices_;
+    std::vector<std::uint32_t> mesh_indices_;
 };
 
 struct BodyDesc {
@@ -59,8 +78,11 @@ struct BodyDesc {
 
 struct JointDesc {
     enum class Type : std::uint8_t {
-        Distance,  // 绳/链条：两点距离限制在 [min, max]
-        Hinge,     // 铰链：只允许绕轴旋转，可限制角度
+        Distance,     // 绳/链条：两点距离限制在 [min, max]
+        Hinge,        // 铰链：只允许绕轴旋转，可限制角度（支持速度马达）
+        Slider,       // 滑块：沿轴平移，可限制范围（支持速度马达）
+        SixDof,       // 六自由度：按轴锁定/自由（six_dof_linear_free_/angular_free_）
+        SwingTwist,   // 摆动扭转：锥形摆动 + 扭转限制
     };
 
     Type type_ = Type::Distance;
@@ -73,6 +95,21 @@ struct JointDesc {
     float max_distance_ = 2.0f;
     float min_angle_degrees_ = -180.0f;
     float max_angle_degrees_ = 180.0f;
+
+    // Hinge/Slider 速度马达
+    bool motor_enabled_ = false;
+    float motor_target_velocity_ = 0.0f;  // Hinge: rad/s；Slider: m/s
+    float motor_max_force_ = 20.0f;       // Hinge: N·m；Slider: N
+    // Slider 平移限制（米，沿 axis_）
+    float limits_min_ = -1.0f;
+    float limits_max_ = 1.0f;
+    // SixDof：true = 该轴自由；false = 锁定在锚点
+    bool six_dof_linear_free_[3] = {false, false, false};
+    bool six_dof_angular_free_[3] = {false, false, false};
+    // SwingTwist：摆动半锥角 / 扭转限制（度）
+    float swing_limit_degrees_ = 45.0f;
+    float twist_min_degrees_ = -30.0f;
+    float twist_max_degrees_ = 30.0f;
 };
 
 struct WorldDesc {

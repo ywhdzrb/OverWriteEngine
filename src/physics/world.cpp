@@ -29,6 +29,11 @@
 #include <Jolt/Physics/Collision/ObjectLayer.h>
 #include <Jolt/Physics/Collision/RayCast.h>
 #include <Jolt/Physics/Collision/Shape/BoxShape.h>
+#include <Jolt/Physics/Collision/Shape/ConvexHullShape.h>
+#include <Jolt/Physics/Collision/Shape/HeightFieldShape.h>
+#include <Jolt/Physics/Collision/Shape/MeshShape.h>
+#include <Jolt/Physics/Collision/Shape/StaticCompoundShape.h>
+#include <Jolt/Physics/Collision/Shape/TriangleShape.h>
 #include <Jolt/Physics/Collision/Shape/CapsuleShape.h>
 #include <Jolt/Physics/Collision/Shape/PlaneShape.h>
 #include <Jolt/Physics/Collision/Shape/RotatedTranslatedShape.h>
@@ -36,6 +41,9 @@
 #include <Jolt/Physics/Collision/ShapeFilter.h>
 #include <Jolt/Physics/Constraints/DistanceConstraint.h>
 #include <Jolt/Physics/Constraints/HingeConstraint.h>
+#include <Jolt/Physics/Constraints/SixDOFConstraint.h>
+#include <Jolt/Physics/Constraints/SliderConstraint.h>
+#include <Jolt/Physics/Constraints/SwingTwistConstraint.h>
 #include <Jolt/Physics/PhysicsSystem.h>
 #include <Jolt/Physics/Body/Body.h>
 #include <Jolt/RegisterTypes.h>
@@ -157,12 +165,91 @@ JPH::Shape* createShape(const ShapeDesc& desc) {
             // 胶囊原点在中心；Body 位置即中心
             return new JPH::CapsuleShape(half_cylinder, radius);
         }
+        case ShapeType::ConvexHull: {
+            if (desc.points_.size() < 4) {
+                break;  // 兜底为盒
+            }
+            std::vector<JPH::Vec3> points;
+            points.reserve(desc.points_.size());
+            for (const glm::vec3& point : desc.points_) {
+                points.push_back(toJolt(point));
+            }
+            JPH::ConvexHullShapeSettings settings(points.data(),
+                                                  static_cast<int>(points.size()));
+            const JPH::ShapeSettings::ShapeResult result = settings.Create();
+            if (result.IsValid()) {
+                JPH::Shape* shape = result.Get().GetPtr();
+                shape->AddRef();
+                return shape;
+            }
+            break;
+        }
+        case ShapeType::Compound: {
+            JPH::StaticCompoundShapeSettings settings;
+            for (const ShapeDesc& child : desc.children_) {
+                JPH::Shape* sub_shape = createShape(child);
+                settings.AddShape(toJolt(child.local_position_),
+                                  toJolt(child.local_rotation_), sub_shape);
+            }
+            const JPH::ShapeSettings::ShapeResult result = settings.Create();
+            if (result.IsValid()) {
+                JPH::Shape* shape = result.Get().GetPtr();
+                shape->AddRef();
+                return shape;
+            }
+            break;
+        }
+        case ShapeType::HeightField: {
+            if (desc.height_samples_ < 2 ||
+                desc.heights_.size() <
+                    static_cast<std::size_t>(desc.height_samples_) * desc.height_samples_) {
+                break;
+            }
+            JPH::HeightFieldShapeSettings settings(desc.heights_.data(), JPH::Vec3::sZero(),
+                                                   toJolt(desc.height_scale_),
+                                                   desc.height_samples_);
+            const JPH::ShapeSettings::ShapeResult result = settings.Create();
+            if (result.IsValid()) {
+                JPH::Shape* shape = result.Get().GetPtr();
+                shape->AddRef();
+                return shape;
+            }
+            break;
+        }
+        case ShapeType::TriangleMesh: {
+            if (desc.mesh_indices_.size() < 3 || desc.mesh_indices_.size() % 3 != 0) {
+                break;
+            }
+            JPH::TriangleList triangles;
+            triangles.reserve(desc.mesh_indices_.size() / 3);
+            for (std::size_t i = 0; i + 2 < desc.mesh_indices_.size(); i += 3) {
+                const std::uint32_t ia = desc.mesh_indices_[i];
+                const std::uint32_t ib = desc.mesh_indices_[i + 1];
+                const std::uint32_t ic = desc.mesh_indices_[i + 2];
+                if (ia >= desc.mesh_vertices_.size() || ib >= desc.mesh_vertices_.size() ||
+                    ic >= desc.mesh_vertices_.size()) {
+                    return new JPH::BoxShape(JPH::Vec3(0.5f, 0.5f, 0.5f));
+                }
+                triangles.push_back(JPH::Triangle(toJolt(desc.mesh_vertices_[ia]),
+                                                  toJolt(desc.mesh_vertices_[ib]),
+                                                  toJolt(desc.mesh_vertices_[ic])));
+            }
+            JPH::MeshShapeSettings settings(triangles);
+            const JPH::ShapeSettings::ShapeResult result = settings.Create();
+            if (result.IsValid()) {
+                JPH::Shape* shape = result.Get().GetPtr();
+                shape->AddRef();
+                return shape;
+            }
+            break;
+        }
         case ShapeType::Box:
         default:
-            return new JPH::BoxShape(JPH::Vec3(std::max(desc.half_extent_.x, 0.01f),
-                                               std::max(desc.half_extent_.y, 0.01f),
-                                               std::max(desc.half_extent_.z, 0.01f)));
+            break;
     }
+    return new JPH::BoxShape(JPH::Vec3(std::max(desc.half_extent_.x, 0.01f),
+                                       std::max(desc.half_extent_.y, 0.01f),
+                                       std::max(desc.half_extent_.z, 0.01f)));
 }
 
 } // namespace
@@ -462,39 +549,112 @@ std::uint32_t World::createJoint(const JointDesc& desc) {
             return 0;
         }
 
-        if (desc.type_ == JointDesc::Type::Distance) {
-            JPH::DistanceConstraintSettings settings;
-            settings.mSpace = JPH::EConstraintSpace::WorldSpace;
-            settings.mPoint1 = toJoltPosition(desc.anchor_a_);
-            settings.mPoint2 = toJoltPosition(desc.anchor_b_);
-            settings.mMinDistance = std::max(desc.min_distance_, 0.0f);
-            settings.mMaxDistance = std::max(desc.max_distance_, settings.mMinDistance);
-            constraint = new JPH::DistanceConstraint(*body_a, *body_b, settings);
-        } else {
-            glm::vec3 axis = desc.axis_;
-            if (glm::dot(axis, axis) < 1e-6f) {
-                axis = {0.0f, 1.0f, 0.0f};
-            }
-            axis = glm::normalize(axis);
-            // 与轴垂直的参考法线（Hinge 要求两个轴正交）
-            glm::vec3 normal = glm::cross(axis, glm::vec3{0.0f, 1.0f, 0.0f});
-            if (glm::dot(normal, normal) < 1e-6f) {
-                normal = glm::cross(axis, glm::vec3{1.0f, 0.0f, 0.0f});
-            }
-            normal = glm::normalize(normal);
+        glm::vec3 axis = desc.axis_;
+        if (glm::dot(axis, axis) < 1e-6f) {
+            axis = {0.0f, 1.0f, 0.0f};
+        }
+        axis = glm::normalize(axis);
+        // 与轴垂直的参考法线（Hinge/SwingTwist 要求两个轴正交）
+        glm::vec3 normal = glm::cross(axis, glm::vec3{0.0f, 1.0f, 0.0f});
+        if (glm::dot(normal, normal) < 1e-6f) {
+            normal = glm::cross(axis, glm::vec3{1.0f, 0.0f, 0.0f});
+        }
+        normal = glm::normalize(normal);
 
-            JPH::HingeConstraintSettings settings;
-            settings.mSpace = JPH::EConstraintSpace::WorldSpace;
-            settings.mPoint1 = toJoltPosition(desc.anchor_a_);
-            settings.mPoint2 = toJoltPosition(desc.anchor_b_);
-            settings.mHingeAxis1 = toJolt(axis);
-            settings.mHingeAxis2 = toJolt(axis);
-            settings.mNormalAxis1 = toJolt(normal);
-            settings.mNormalAxis2 = toJolt(normal);
-            settings.mLimitsMin = glm::radians(std::clamp(desc.min_angle_degrees_, -180.0f, 0.0f));
-            settings.mLimitsMax = glm::radians(std::clamp(desc.max_angle_degrees_, 0.0f, 180.0f));
-            settings.mMaxFrictionTorque = 0.0f;
-            constraint = new JPH::HingeConstraint(*body_a, *body_b, settings);
+        switch (desc.type_) {
+            case JointDesc::Type::Distance: {
+                JPH::DistanceConstraintSettings settings;
+                settings.mSpace = JPH::EConstraintSpace::WorldSpace;
+                settings.mPoint1 = toJoltPosition(desc.anchor_a_);
+                settings.mPoint2 = toJoltPosition(desc.anchor_b_);
+                settings.mMinDistance = std::max(desc.min_distance_, 0.0f);
+                settings.mMaxDistance = std::max(desc.max_distance_, settings.mMinDistance);
+                constraint = new JPH::DistanceConstraint(*body_a, *body_b, settings);
+                break;
+            }
+            case JointDesc::Type::Hinge: {
+                JPH::HingeConstraintSettings settings;
+                settings.mSpace = JPH::EConstraintSpace::WorldSpace;
+                settings.mPoint1 = toJoltPosition(desc.anchor_a_);
+                settings.mPoint2 = toJoltPosition(desc.anchor_b_);
+                settings.mHingeAxis1 = toJolt(axis);
+                settings.mHingeAxis2 = toJolt(axis);
+                settings.mNormalAxis1 = toJolt(normal);
+                settings.mNormalAxis2 = toJolt(normal);
+                settings.mLimitsMin =
+                    glm::radians(std::clamp(desc.min_angle_degrees_, -180.0f, 0.0f));
+                settings.mLimitsMax =
+                    glm::radians(std::clamp(desc.max_angle_degrees_, 0.0f, 180.0f));
+                settings.mMaxFrictionTorque = 0.0f;
+                settings.mMotorSettings =
+                    JPH::MotorSettings(10.0f, 2.0f, desc.motor_max_force_, desc.motor_max_force_);
+                auto* hinge = new JPH::HingeConstraint(*body_a, *body_b, settings);
+                if (desc.motor_enabled_) {
+                    hinge->SetMotorState(JPH::EMotorState::Velocity);
+                    hinge->SetTargetAngularVelocity(desc.motor_target_velocity_);
+                }
+                constraint = hinge;
+                break;
+            }
+            case JointDesc::Type::Slider: {
+                JPH::SliderConstraintSettings settings;
+                settings.mSpace = JPH::EConstraintSpace::WorldSpace;
+                settings.mPoint1 = toJoltPosition(desc.anchor_a_);
+                settings.mPoint2 = toJoltPosition(desc.anchor_b_);
+                settings.SetSliderAxis(toJolt(axis));
+                settings.mLimitsMin = desc.limits_min_;
+                settings.mLimitsMax = std::max(desc.limits_max_, desc.limits_min_);
+                settings.mMotorSettings =
+                    JPH::MotorSettings(10.0f, 2.0f, desc.motor_max_force_, desc.motor_max_force_);
+                auto* slider = new JPH::SliderConstraint(*body_a, *body_b, settings);
+                if (desc.motor_enabled_) {
+                    slider->SetMotorState(JPH::EMotorState::Velocity);
+                    slider->SetTargetVelocity(desc.motor_target_velocity_);
+                }
+                constraint = slider;
+                break;
+            }
+            case JointDesc::Type::SixDof: {
+                JPH::SixDOFConstraintSettings settings;
+                settings.mSpace = JPH::EConstraintSpace::WorldSpace;
+                settings.mPosition1 = toJoltPosition(desc.anchor_a_);
+                settings.mPosition2 = toJoltPosition(desc.anchor_b_);
+                using EAxis = JPH::SixDOFConstraintSettings::EAxis;
+                for (int i = 0; i < 3; ++i) {
+                    const auto translation =
+                        static_cast<EAxis>(static_cast<int>(EAxis::TranslationX) + i);
+                    const auto rotation =
+                        static_cast<EAxis>(static_cast<int>(EAxis::RotationX) + i);
+                    // 自由轴 = 限制范围 -inf..inf；锁定 = 0..0
+                    settings.SetLimitedAxis(translation, desc.six_dof_linear_free_[i] ? -1e30f : 0.0f,
+                                            desc.six_dof_linear_free_[i] ? 1e30f : 0.0f);
+                    settings.SetLimitedAxis(rotation, desc.six_dof_angular_free_[i] ? -1e30f : 0.0f,
+                                            desc.six_dof_angular_free_[i] ? 1e30f : 0.0f);
+                }
+                constraint = new JPH::SixDOFConstraint(*body_a, *body_b, settings);
+                break;
+            }
+            case JointDesc::Type::SwingTwist: {
+                JPH::SwingTwistConstraintSettings settings;
+                settings.mSpace = JPH::EConstraintSpace::WorldSpace;
+                settings.mPosition1 = toJoltPosition(desc.anchor_a_);
+                settings.mPosition2 = toJoltPosition(desc.anchor_b_);
+                settings.mTwistAxis1 = toJolt(axis);
+                settings.mTwistAxis2 = toJolt(axis);
+                settings.mPlaneAxis1 = toJolt(normal);
+                settings.mPlaneAxis2 = toJolt(normal);
+                settings.mSwingType = JPH::ESwingType::Cone;
+                const float swing =
+                    glm::radians(std::clamp(desc.swing_limit_degrees_, 0.0f, 180.0f));
+                settings.mNormalHalfConeAngle = swing;
+                settings.mPlaneHalfConeAngle = swing;
+                settings.mTwistMinAngle =
+                    glm::radians(std::clamp(desc.twist_min_degrees_, -180.0f, 0.0f));
+                settings.mTwistMaxAngle =
+                    glm::radians(std::clamp(desc.twist_max_degrees_, 0.0f, 180.0f));
+                constraint = new JPH::SwingTwistConstraint(*body_a, *body_b, settings);
+                break;
+            }
         }
     }
 
