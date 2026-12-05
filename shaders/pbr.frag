@@ -79,15 +79,20 @@ vec3 sdfTraceOnce(vec3 origin, vec3 direction) {
     return vec3(0.0);
 }
 
-// SDF GI：多方向抖动（4 个绕法线的固定抖动方向）分别 trace 后平均，
-// 近似多次反弹的方向性采样
+// 屏幕空间蓝噪声近似（hash 抖动，逐像素不同）
+float sdfJitter(vec2 pixel) {
+    return fract(sin(dot(pixel, vec2(12.9898, 78.233))) * 43758.5453);
+}
+
+// SDF GI：多方向抖动（4 个绕法线方向，角度按屏幕坐标蓝噪声抖动）trace 后平均
 vec3 sdfIndirectLight(vec3 world_position, vec3 normal) {
     const vec3 tangent = normalize(abs(normal.y) < 0.9 ? cross(normal, vec3(0.0, 1.0, 0.0))
                                                        : cross(normal, vec3(1.0, 0.0, 0.0)));
     const vec3 bitangent = cross(normal, tangent);
     vec3 sum = vec3(0.0);
+    const float jitter = sdfJitter(gl_FragCoord.xy) * 6.2831853;
     for (int k = 0; k < 4; ++k) {
-        const float angle = 1.5708 * float(k) + 0.4;
+        const float angle = 6.2831853 * float(k) * 0.25 + jitter;
         const vec3 direction = normalize(normal + tangent * cos(angle) * 0.55 +
                                          bitangent * sin(angle) * 0.55);
         sum += sdfTraceOnce(world_position, direction);

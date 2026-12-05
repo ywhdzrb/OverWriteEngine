@@ -1,0 +1,43 @@
+#version 450
+// 微三角形 compaction：遍历可见 cluster 三角形，剔除屏幕外/退化三角形，
+// 用原子计数器紧密打包到持久队列（uvec2：first_index, triangle_id）。
+layout(local_size_x = 64) in;
+
+layout(set = 0, binding = 0) readonly buffer Vertices { vec4 positions[]; };
+layout(set = 0, binding = 1) readonly buffer Indices { uint indices[]; };
+layout(set = 0, binding = 2) readonly buffer Commands { uint commands[]; };
+layout(set = 0, binding = 3) readonly buffer Counts { uint visible_count; };
+layout(set = 0, binding = 4) writeonly buffer Queue { uvec2 queue[]; };
+layout(set = 0, binding = 5) buffer QueueCount { uint queue_count; };
+
+void main() {
+    const uint thread = gl_GlobalInvocationID.x;
+    const uint cluster_count = visible_count;
+    for (uint cluster = 0; cluster < cluster_count; ++cluster) {
+        const uint base = cluster * 5u;
+        const uint index_count = commands[base + 0u];
+        const uint first_index = commands[base + 2u];
+        const uint triangle_count = index_count / 3u;
+        for (uint triangle = thread; triangle < triangle_count; triangle += 64u) {
+            const uint first = first_index + triangle * 3u;
+            const vec2 a = positions[indices[first]].xy;
+            const vec2 b = positions[indices[first + 1u]].xy;
+            const vec2 c = positions[indices[first + 2u]].xy;
+            const vec2 tri_min = min(a, min(b, c));
+            const vec2 tri_max = max(a, max(b, c));
+            // 屏幕 AABB 外剔除
+            if (tri_max.x < -1.0 || tri_min.x > 1.0 || tri_max.y < -1.0 ||
+                tri_min.y > 1.0) {
+                continue;
+            }
+            const float area = (b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x);
+            if (abs(area) < 1e-8) {
+                continue;
+            }
+            const uint slot = atomicAdd(queue_count, 1u);
+            if (slot < 4096u) {
+                queue[slot] = uvec2(first, first / 3u);
+            }
+        }
+    }
+}

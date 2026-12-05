@@ -1,0 +1,53 @@
+#version 450
+// FIFO/compaction 光栅：每像素只遍历 compacted 队列中的三角形。
+layout(local_size_x = 8, local_size_y = 8) in;
+
+layout(set = 0, binding = 0) readonly buffer Vertices { vec4 positions[]; };
+layout(set = 0, binding = 1) readonly buffer Indices { uint indices[]; };
+layout(set = 0, binding = 2) readonly buffer Queue { uvec2 queue[]; };
+layout(set = 0, binding = 3) readonly buffer QueueCount { uint queue_count; };
+layout(set = 0, binding = 4, rg32ui) uniform uimage2D visibility;
+
+void main() {
+    const ivec2 pixel = ivec2(gl_GlobalInvocationID.xy);
+    if (pixel.x >= 64 || pixel.y >= 64) {
+        return;
+    }
+    const vec2 p = (vec2(pixel) + 0.5) / 64.0 * 2.0 - 1.0;
+    float best_depth = 1.0;
+    uint best_id = 0xFFFFFFFFu;
+    for (uint i = 0; i < queue_count; ++i) {
+        const uvec2 item = queue[i];
+        const uint first = item.x;
+        const uint ia = indices[first];
+        const uint ib = indices[first + 1u];
+        const uint ic = indices[first + 2u];
+        const vec2 a = positions[ia].xy;
+        const vec2 b = positions[ib].xy;
+        const vec2 c = positions[ic].xy;
+        const float area = (b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x);
+        if (abs(area) < 1e-8) {
+            continue;
+        }
+        const float w0 = ((b.x - p.x) * (c.y - p.y) - (b.y - p.y) * (c.x - p.x)) / area;
+        const float w1 = ((c.x - p.x) * (a.y - p.y) - (c.y - p.y) * (a.x - p.x)) / area;
+        const float w2 = 1.0 - w0 - w1;
+        const bool inside = (w0 >= 0.0 && w1 >= 0.0 && w2 >= 0.0) ||
+                            (w0 <= 0.0 && w1 <= 0.0 && w2 <= 0.0);
+        if (!inside) {
+            continue;
+        }
+        const float depth = w0 * positions[ia].z + w1 * positions[ib].z +
+                            w2 * positions[ic].z;
+        if (depth < best_depth) {
+            best_depth = depth;
+            best_id = item.y;
+        }
+    }
+    if (best_id == 0xFFFFFFFFu) {
+        imageStore(visibility, pixel, uvec4(0xFFFFFFFFu, 0xFFFFFFFFu, 0u, 0u));
+    } else {
+        imageStore(visibility, pixel,
+                   uvec4(uint(best_depth * 16777215.0), best_id, 0u, 0u));
+    }
+}
