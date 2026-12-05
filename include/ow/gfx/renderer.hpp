@@ -12,6 +12,7 @@
 #pragma once
 
 #include <array>
+#include <cmath>
 #include <cstdint>
 #include <memory>
 #include <optional>
@@ -155,6 +156,9 @@ public:
         sdf_bounds_min_ = bounds_min;
         sdf_bounds_size_ = glm::max(bounds_max - bounds_min, glm::vec3(1e-5f));
     }
+
+    // 清空大场景收集缓存（静态标记变化后调用；下一帧全量重建并构建空间网格）
+    void invalidateCollectCache() noexcept { collect_cache_valid_ = false; }
 
     // 生成 cluster 遮挡剔除用的 HZB（32x32 缩减深度）。
     // 必须在场景 pass 的 endPass 之后、该深度目标被下一帧复用之前调用。
@@ -436,6 +440,33 @@ private:
         collect_cache_index_;
     // 蒙皮实体句柄（大场景缓存维护；渲染时只遍历该列表，避免每帧全场景扫描）
     std::vector<life::Handle<scene::Entity>> skinned_entities_;
+    // 静态实体空间网格：单元键 → 实体句柄；动态实体单独列表
+    struct GridKey {
+        int x_ = 0;
+        int y_ = 0;
+        int z_ = 0;
+        friend bool operator==(const GridKey&, const GridKey&) = default;
+    };
+    struct GridKeyHash {
+        std::size_t operator()(const GridKey& key) const noexcept {
+            return (static_cast<std::size_t>(static_cast<std::uint32_t>(key.x_)) * 73856093U) ^
+                   (static_cast<std::size_t>(static_cast<std::uint32_t>(key.y_)) * 19349663U) ^
+                   (static_cast<std::size_t>(static_cast<std::uint32_t>(key.z_)) * 83492791U);
+        }
+    };
+    struct GridCell {
+        glm::vec3 center_{0.0f};
+        std::vector<life::Handle<scene::Entity>> handles_;
+    };
+    std::unordered_map<GridKey, GridCell, GridKeyHash> static_grid_;
+    std::vector<life::Handle<scene::Entity>> dynamic_entities_;
+    float grid_cell_size_ = 64.0f;
+    GridKey cellKeyFor(const glm::vec3& position) const noexcept {
+        return GridKey{static_cast<int>(std::floor(position.x / grid_cell_size_)),
+                       static_cast<int>(std::floor(position.y / grid_cell_size_)),
+                       static_cast<int>(std::floor(position.z / grid_cell_size_))};
+    }
+    void removeFromStaticGrid(const glm::vec3& position, life::Handle<scene::Entity> handle);
     std::size_t collect_cache_entity_count_ = 0;
     std::uint64_t collect_cache_revision_ = 0;
     bool collect_cache_valid_ = false;

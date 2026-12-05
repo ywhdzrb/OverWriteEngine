@@ -267,6 +267,34 @@ void Renderer::appendCachedItem(const scene::Entity& entity,
         handle, &entity, mesh_component, mesh_component->mesh_.get(), material,
         transform.position_, transform.rotation_, transform.scale_,
         model, world_center, local_radius * world_scale, coarse_radius});
+    if (entity.isStatic()) {
+        // 静态实体按空间网格分桶（相机视锥只覆盖少量单元）
+        const GridKey key = cellKeyFor(transform.position_);
+        GridCell& cell = static_grid_[key];
+        cell.center_ = (glm::vec3(static_cast<float>(key.x_), static_cast<float>(key.y_),
+                                  static_cast<float>(key.z_)) +
+                        0.5f) * grid_cell_size_;
+        cell.handles_.push_back(handle);
+    } else {
+        dynamic_entities_.push_back(handle);
+    }
+}
+
+void Renderer::removeFromStaticGrid(const glm::vec3& position,
+                                    life::Handle<scene::Entity> handle) {
+    const GridKey key = cellKeyFor(position);
+    const auto cell_it = static_grid_.find(key);
+    if (cell_it == static_grid_.end()) {
+        return;
+    }
+    auto& handles = cell_it->second.handles_;
+    for (auto it = handles.begin(); it != handles.end(); ++it) {
+        if (*it == handle) {
+            *it = handles.back();
+            handles.pop_back();
+            break;
+        }
+    }
 }
 
 void Renderer::removeCachedItem(life::Handle<scene::Entity> handle) {
@@ -283,6 +311,20 @@ void Renderer::removeCachedItem(life::Handle<scene::Entity> handle) {
         return;  // 未缓存（蒙皮/无网格实体）
     }
     const std::size_t index = it->second;
+    const glm::vec3 position = collect_cache_[index].position_;
+    if (collect_cache_[index].entity_ != nullptr &&
+        collect_cache_[index].entity_->isStatic()) {
+        removeFromStaticGrid(position, handle);
+    } else {
+        for (auto dyn_it = dynamic_entities_.begin(); dyn_it != dynamic_entities_.end();
+             ++dyn_it) {
+            if (*dyn_it == handle) {
+                *dyn_it = dynamic_entities_.back();
+                dynamic_entities_.pop_back();
+                break;
+            }
+        }
+    }
     collect_cache_index_.erase(it);
     const std::size_t last = collect_cache_.size() - 1;
     if (index != last) {
@@ -297,6 +339,8 @@ void Renderer::rebuildCollectCache(const scene::Scene& scene) {
     collect_cache_index_.clear();
     skinned_entities_.clear();
     cluster_resources_.clear();
+    static_grid_.clear();
+    dynamic_entities_.clear();
     scene.forEachEntity([&](life::Handle<scene::Entity> handle, const scene::Entity& entity) {
         appendCachedItem(entity, handle);
     });
@@ -382,12 +426,12 @@ RendererStats Renderer::render(rhi::CommandList& commands, rhi::Extent2D extent,
             item.transparent_ = material->transparent();
             skinned_items_.push_back(item);
         }
-        for (CachedItem& cached : collect_cache_) {
+        const auto process_cached_item = [&](CachedItem& cached) {
             if (!refreshCachedItem(cached)) {
-                continue;
+                return;
             }
             if (!cached.entity_->visible()) {
-                continue;
+                return;
             }
             const Mesh& cached_mesh = *cached.mesh_component_->mesh_;
             const scene::Transform& transform = cached.entity_->transform();
@@ -398,7 +442,7 @@ RendererStats Renderer::render(rhi::CommandList& commands, rhi::Extent2D extent,
             // 静态场景尤其受益：未变检测直接复用缓存矩阵。
             if (!view_frustum.intersectsSphere(transform.position_, cached.coarse_radius_)) {
                 ++stats.culled_;
-                continue;
+                return;
             }
             const glm::mat4 model = unchanged ? cached.model_ : transform.matrix();
             const glm::vec3 world_center =
@@ -407,7 +451,7 @@ RendererStats Renderer::render(rhi::CommandList& commands, rhi::Extent2D extent,
             const float distance = glm::length(glm::vec3(model[3]) - camera_position);
             if (!view_frustum.intersectsSphere(world_center, cached.world_radius_)) {
                 ++stats.culled_;
-                continue;
+                return;
             }
             DrawItem item{};
             item.handle_ = cached.handle_;
@@ -458,7 +502,26 @@ RendererStats Renderer::render(rhi::CommandList& commands, rhi::Extent2D extent,
                     opaque_items_.push_back(second);
                 }
             }
+            };
+    // 静态实体：只遍历相机视锥覆盖的空间网格单元
+    for (auto& [grid_key, cell] : static_grid_) {
+        if (!view_frustum.intersectsSphere(cell.center_, grid_cell_size_ * 0.8660254f)) {
+            continue;
         }
+        for (const life::Handle<scene::Entity> handle : cell.handles_) {
+            const auto index_it = collect_cache_index_.find(handle);
+            if (index_it != collect_cache_index_.end()) {
+                process_cached_item(collect_cache_[index_it->second]);
+            }
+        }
+    }
+    // 动态实体：每帧遍历（数量应远小于静态总量）
+    for (const life::Handle<scene::Entity> handle : dynamic_entities_) {
+        const auto index_it = collect_cache_index_.find(handle);
+        if (index_it != collect_cache_index_.end()) {
+            process_cached_item(collect_cache_[index_it->second]);
+        }
+    }
     } else {
         scene.forEachEntity([&](life::Handle<scene::Entity> handle, const scene::Entity& entity) {
         if (!entity.visible()) {
@@ -2129,18 +2192,18 @@ void Renderer::renderShadow(rhi::CommandList& commands, const scene::Scene& scen
         Frustum::fromMatrix(camera.projectionMatrix() * camera.viewMatrix());
     if (ensureCollectCache(scene)) {
         // 大场景：直接消费收集缓存（Transform 未变时复用矩阵，粗剔除挡住视锥外实体）
-        for (CachedItem& cached : collect_cache_) {
+        const auto process_cached_item = [&](CachedItem& cached) {
             if (!refreshCachedItem(cached)) {
-                continue;
+                return;
             }
             if (!cached.entity_->visible()) {
-                continue;
+                return;
             }
             if (cached.material_->alpha_ < 1.0f) {
-                continue;
+                return;
             }
             if (!view_frustum.intersectsSphere(cached.position_, cached.coarse_radius_)) {
-                continue;
+                return;
             }
             const scene::Transform& transform = cached.entity_->transform();
             const bool unchanged = transform.position_ == cached.position_ &&
@@ -2153,11 +2216,30 @@ void Renderer::renderShadow(rhi::CommandList& commands, const scene::Scene& scen
                     : glm::vec3(model * glm::vec4(cached.mesh_component_->mesh_->boundsCenter(),
                                                   1.0f));
             if (!view_frustum.intersectsSphere(center, cached.world_radius_)) {
-                continue;
+                return;
             }
             shadow_item_meshes_.push_back(cached.mesh_component_->mesh_.get());
             shadow_item_models_.push_back(model);
+            };
+    // 静态实体：只遍历相机视锥覆盖的空间网格单元
+    for (auto& [grid_key, cell] : static_grid_) {
+        if (!view_frustum.intersectsSphere(cell.center_, grid_cell_size_ * 0.8660254f)) {
+            continue;
         }
+        for (const life::Handle<scene::Entity> handle : cell.handles_) {
+            const auto index_it = collect_cache_index_.find(handle);
+            if (index_it != collect_cache_index_.end()) {
+                process_cached_item(collect_cache_[index_it->second]);
+            }
+        }
+    }
+    // 动态实体：每帧遍历（数量应远小于静态总量）
+    for (const life::Handle<scene::Entity> handle : dynamic_entities_) {
+        const auto index_it = collect_cache_index_.find(handle);
+        if (index_it != collect_cache_index_.end()) {
+            process_cached_item(collect_cache_[index_it->second]);
+        }
+    }
     } else {
         scene.forEachEntity([&](life::Handle<scene::Entity>, const scene::Entity& entity) {
             if (!entity.visible()) {

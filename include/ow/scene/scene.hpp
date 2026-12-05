@@ -61,6 +61,12 @@ public:
     [[nodiscard]] bool visible() const noexcept;
     void setVisible(bool visible) noexcept;
 
+    // 静态标记：大场景中不变的实体（植被/建筑）。Renderer 收集缓存按空间网格
+    // 组织静态实体，每帧只遍历相机视锥覆盖的单元；标记后需调用
+    // Renderer::invalidateCollectCache() 重建缓存。静态实体约定不再移动。
+    [[nodiscard]] bool isStatic() const noexcept { return static_; }
+    void setStatic(bool is_static) noexcept { static_ = is_static; }
+
     // 添加组件；已存在同类型时返回现有实例（忽略构造参数）
     template <typename T, typename... Args>
     T& add(Args&&... args);
@@ -107,6 +113,7 @@ private:
 
     Transform transform_{};
     bool visible_ = true;
+    bool static_ = false;
     std::vector<ComponentEntry> components_;
 };
 
