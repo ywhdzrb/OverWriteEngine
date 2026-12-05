@@ -49,9 +49,9 @@ std::vector<float> buildSphereSdf(const glm::vec3& center, float radius) {
                 const std::size_t index =
                     ((static_cast<std::size_t>(z) * kSdfResolution + y) * kSdfResolution + x) * 4U;
                 pixels[index] = distance;
-                pixels[index + 1] = distance;
-                pixels[index + 2] = distance;
-                pixels[index + 3] = 1.0f;
+                pixels[index + 1] = 0.0f;  // GBA = 0：本测试只验证 AO，关闭 GI 反弹
+                pixels[index + 2] = 0.0f;
+                pixels[index + 3] = 0.0f;
             }
         }
     }

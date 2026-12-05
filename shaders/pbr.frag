@@ -42,6 +42,33 @@ float sampleSceneSdf(vec3 world_position) {
     return texture(sdf_texture, uv).r;
 }
 
+
+// 场景 SDF 命中点的表面反照率（GBA）
+vec3 sampleSceneSdfAlbedo(vec3 world_position) {
+    const vec3 kMin = vec3(-8.0);
+    const vec3 kSize = vec3(16.0);
+    const vec3 uv = (world_position - kMin) / kSize;
+    return texture(sdf_texture, uv).gba;
+}
+
+// SDF GI：沿法线软光追，命中表面返回其 albedo（单次反弹近似）。
+// 未命中返回 0（环境光已由 irradiance 提供）。
+vec3 sdfIndirectLight(vec3 world_position, vec3 normal) {
+    float t = 0.3;
+    for (int i = 0; i < 8; ++i) {
+        const vec3 sample_point = world_position + normal * t;
+        const float d = sampleSceneSdf(sample_point);
+        if (d < 0.15) {
+            return sampleSceneSdfAlbedo(sample_point);
+        }
+        t += max(d, 0.15);
+        if (t > 4.0) {
+            break;
+        }
+    }
+    return vec3(0.0);
+}
+
 // SDF 环境光遮蔽：沿法线逐步采样，表面附近距离越小遮蔽越强（Lumen 风格软光追的 AO 部分）
 float sdfAmbientOcclusion(vec3 world_position, vec3 normal) {
     float occlusion = 0.0;
@@ -230,7 +257,9 @@ void main() {
         environment = textureLod(environment_texture, directionToEquirectUV(reflection),
                                  roughness * max_lod).rgb;
     }
-    vec3 ambient_diffuse = albedo * irradiance * ambient_occlusion * (1.0 - metallic) *
+    const vec3 sdf_indirect = sdfIndirectLight(in_world_position, normal);
+    vec3 ambient_diffuse = albedo * (irradiance + sdf_indirect * frame.ambient_color.rgb * 0.6) *
+                           ambient_occlusion * (1.0 - metallic) *
                            sdfAmbientOcclusion(in_world_position, normal);
     vec3 ambient_specular = environment * environmentBRDF(f0, roughness, ndotv) *
                             ambient_occlusion * pc.params2.y;

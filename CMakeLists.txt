@@ -105,6 +105,7 @@ add_library(ow_engine STATIC
     src/gfx/window.cpp
     src/gfx/mesh.cpp
     src/gfx/clusterized_mesh.cpp
+    src/gfx/sdf.cpp
     src/gfx/skinned_mesh.cpp
     src/gfx/async_assets.cpp
     src/gfx/hot_assets.cpp
@@ -419,6 +420,19 @@ if(BUILD_TESTING)
         OW_SHADER_DIR="${OW_SHADER_DIR}"
     )
     add_test(NAME test_collect_cache COMMAND test_collect_cache)
+
+    add_executable(test_sdf_gi tests/test_sdf_gi.cpp)
+    target_link_libraries(test_sdf_gi PRIVATE ow_engine)
+    target_compile_options(test_sdf_gi PRIVATE ${OW_WARNINGS})
+    target_compile_definitions(test_sdf_gi PRIVATE
+        OW_SHADER_DIR="${OW_SHADER_DIR}"
+    )
+    add_test(NAME test_sdf_gi COMMAND test_sdf_gi)
+
+    add_executable(test_mesh_sdf tests/test_mesh_sdf.cpp)
+    target_link_libraries(test_mesh_sdf PRIVATE ow_engine)
+    target_compile_options(test_mesh_sdf PRIVATE ${OW_WARNINGS})
+    add_test(NAME test_mesh_sdf COMMAND test_mesh_sdf)
 
     add_executable(test_sdf_ao tests/test_sdf_ao.cpp)
     target_link_libraries(test_sdf_ao PRIVATE ow_engine)
