@@ -26,6 +26,7 @@
 #include <algorithm>
 #include <chrono>
 #include <cmath>
+#include <filesystem>
 #include <cstdio>
 #include <cstdlib>
 #include <format>
@@ -156,6 +157,26 @@ int main(int argc, char** argv) {
         OW_LOG_WARN("调试 UI 不可用：{}", error.what());
     }
 
+    // 着色器热重载：每秒扫描 SPIR-V 时间戳，变化时重建全部管线
+    const auto scanShaderMtime = [](std::string_view dir) {
+        std::error_code error;
+        // 注意：libstdc++ 的 file_clock epoch 与 1970 不同，2026 年的时间是负数，
+        // 不能用 file_time_type{} 当初始最大值（必须用 min()）
+        std::filesystem::file_time_type latest = std::filesystem::file_time_type::min();
+        for (const auto& entry : std::filesystem::directory_iterator(dir, error)) {
+            if (entry.path().extension() == ".spv") {
+                std::error_code time_error;
+                const auto time = entry.last_write_time(time_error);
+                if (!time_error && time > latest) {
+                    latest = time;
+                }
+            }
+        }
+        return latest;
+    };
+    auto last_shader_time = scanShaderMtime(OW_SHADER_DIR);
+    auto last_shader_check = std::chrono::steady_clock::now();
+
     const auto start_time = std::chrono::steady_clock::now();
     auto last_time = start_time;
     auto fps_window = start_time;
@@ -183,6 +204,20 @@ int main(int argc, char** argv) {
         last_time = now;
         delta_seconds = std::clamp(delta_seconds, 0.0f, 0.1f);
         (void)delta_seconds;
+
+        // 着色器热重载检查（每秒一次）
+        if (now - last_shader_check >= std::chrono::seconds(1)) {
+            last_shader_check = now;
+            const auto latest = scanShaderMtime(OW_SHADER_DIR);
+            if (latest > last_shader_time) {
+                last_shader_time = latest;
+                try {
+                    renderer.reloadShaders(OW_SHADER_DIR);
+                } catch (const std::exception& error) {
+                    OW_LOG_WARN("着色器热重载失败（继续使用旧管线）：{}", error.what());
+                }
+            }
+        }
 
         const float seconds = std::chrono::duration<float>(now - start_time).count();
         const float angle = seconds * 0.12f;

@@ -80,6 +80,10 @@ public:
         return last_stats_;
     }
 
+    // 重新加载着色器并重建全部管线（主线程；内部先等待 GPU 空闲）。
+    // 任一管线创建失败时恢复旧管线并抛异常，保证渲染不中断。
+    void reloadShaders(std::string_view shader_dir);
+
     // 实例化开关（默认开启）：关闭后逐物体绘制，用于 draw call 对比与调试
     void setInstancingEnabled(bool enabled) noexcept;
     [[nodiscard]] bool instancingEnabled() const noexcept;
@@ -161,6 +165,7 @@ private:
 
     void createPipelines(rhi::Device& device, std::string_view shader_dir);
     void createShadowResources(rhi::Device& device, std::string_view shader_dir);
+    void createShadowPipelines(rhi::Device& device, std::string_view shader_dir);
     void uploadFrameUniforms(const Camera& camera);
     void drawItem(rhi::CommandList& commands, const DrawItem& item);
     void bindPipeline(rhi::CommandList& commands, ShadingModel model, bool transparent,

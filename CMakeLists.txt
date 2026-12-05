@@ -84,6 +84,7 @@ add_library(ow_engine STATIC
     src/life.cpp
     src/task.cpp
     src/asset/async_loader.cpp
+    src/asset/hot_reloader.cpp
     src/input.cpp
     src/anim/skeleton.cpp
     src/anim/clip.cpp
@@ -377,6 +378,11 @@ if(BUILD_TESTING)
     target_link_libraries(test_async_loader PRIVATE ow_engine)
     target_compile_options(test_async_loader PRIVATE ${OW_WARNINGS})
     add_test(NAME test_async_loader COMMAND test_async_loader)
+
+    add_executable(test_hot_reload tests/test_hot_reload.cpp)
+    target_link_libraries(test_hot_reload PRIVATE ow_engine)
+    target_compile_options(test_hot_reload PRIVATE ${OW_WARNINGS})
+    add_test(NAME test_hot_reload COMMAND test_hot_reload)
 
     add_executable(test_async_assets tests/test_async_assets.cpp)
     target_link_libraries(test_async_assets PRIVATE ow_engine)

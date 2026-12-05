@@ -620,13 +620,7 @@ struct ShadowPushConstants {
 static_assert(sizeof(ShadowPushConstants) == 128, "阴影推送常量必须为 128 字节");
 } // namespace
 
-void Renderer::createShadowResources(rhi::Device& device, std::string_view shader_dir) {
-    try {
-        rhi::RenderTargetDesc target_desc{};
-        target_desc.size_ = {kShadowAtlasSize, kShadowAtlasSize};
-        target_desc.format_ = rhi::RenderTargetFormat::Depth32Float;
-        shadow_target_ = device.createRenderTarget(target_desc);
-
+void Renderer::createShadowPipelines(rhi::Device& device, std::string_view shader_dir) {
         const std::vector<std::byte> vertex_shader =
             readBinaryFile(std::format("{}/shadow.vert.spv", shader_dir));
         const std::vector<std::byte> fragment_shader =
@@ -715,6 +709,51 @@ void Renderer::createShadowResources(rhi::Device& device, std::string_view shade
         shadow_instanced_desc.color_attachment_ = false;
         shadow_instanced_desc.sample_count_ = 1;
         shadow_instanced_pipeline_ = device.createPipeline(shadow_instanced_desc);
+}
+
+void Renderer::reloadShaders(std::string_view shader_dir) {
+    // 先等 GPU 空闲：旧管线可能仍被在途帧引用
+    device_.waitIdle();
+
+    // 备份旧管线：重建失败时整体恢复，保证渲染不中断
+    auto old_pipelines = std::move(pipelines_);
+    auto old_instanced = std::move(instanced_pipelines_);
+    auto old_skinned = std::move(skinned_pipeline_);
+    auto old_skinned_double = std::move(skinned_pipeline_double_);
+    auto old_skinned_transparent = std::move(skinned_transparent_);
+    auto old_skinned_transparent_culled = std::move(skinned_transparent_culled_);
+    auto old_skinned_shadow = std::move(skinned_shadow_pipeline_);
+    auto old_shadow = std::move(shadow_pipeline_);
+    auto old_shadow_instanced = std::move(shadow_instanced_pipeline_);
+    auto old_sky = std::move(sky_pipeline_);
+    try {
+        createPipelines(device_, shader_dir);
+        createShadowPipelines(device_, shader_dir);
+    } catch (...) {
+        pipelines_ = std::move(old_pipelines);
+        instanced_pipelines_ = std::move(old_instanced);
+        skinned_pipeline_ = std::move(old_skinned);
+        skinned_pipeline_double_ = std::move(old_skinned_double);
+        skinned_transparent_ = std::move(old_skinned_transparent);
+        skinned_transparent_culled_ = std::move(old_skinned_transparent_culled);
+        skinned_shadow_pipeline_ = std::move(old_skinned_shadow);
+        shadow_pipeline_ = std::move(old_shadow);
+        shadow_instanced_pipeline_ = std::move(old_shadow_instanced);
+        sky_pipeline_ = std::move(old_sky);
+        OW_LOG_ERROR("着色器热重载失败，已恢复旧管线");
+        throw;
+    }
+    OW_LOG_INFO("着色器已热重载（管线全部重建）");
+}
+
+void Renderer::createShadowResources(rhi::Device& device, std::string_view shader_dir) {
+    try {
+        rhi::RenderTargetDesc target_desc{};
+        target_desc.size_ = {kShadowAtlasSize, kShadowAtlasSize};
+        target_desc.format_ = rhi::RenderTargetFormat::Depth32Float;
+        shadow_target_ = device.createRenderTarget(target_desc);
+
+        createShadowPipelines(device, shader_dir);
         ensureShadowInstanceCapacity(kInstanceCapacityInitial);
         OW_LOG_INFO("阴影贴图就绪：{}x{}（CSM 4 级 + 蒙皮投影 + 实例化）", kShadowAtlasSize,
                     kShadowAtlasSize);
@@ -722,6 +761,8 @@ void Renderer::createShadowResources(rhi::Device& device, std::string_view shade
         OW_LOG_WARN("阴影初始化失败（将禁用）：{}", error.what());
         shadow_target_.reset();
         shadow_pipeline_.reset();
+        skinned_shadow_pipeline_.reset();
+        shadow_instanced_pipeline_.reset();
     }
 }
 
