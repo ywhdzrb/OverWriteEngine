@@ -331,11 +331,16 @@ public:
             throw std::runtime_error("纹理尺寸不能为零");
         }
         pixel_bytes_ = texturePixelBytes(desc.format_);
-        const std::size_t expected = static_cast<std::size_t>(desc.size_.width_) *
-                                     static_cast<std::size_t>(desc.size_.height_) *
-                                     pixel_bytes_;
-        if (desc.pixels_.size() < expected) {
+        cube_ = desc.cube_;
+        const std::size_t layer_bytes =
+            static_cast<std::size_t>(desc.size_.width_) *
+            static_cast<std::size_t>(desc.size_.height_) * pixel_bytes_;
+        const std::size_t expected = layer_bytes * (cube_ ? 6U : 1U);
+        if (!desc.pixels_.empty() && desc.pixels_.size() < expected) {
             throw std::runtime_error("纹理像素数据长度不足");
+        }
+        if (desc.pixels_.empty() && !cube_) {
+            throw std::runtime_error("2D 纹理必须提供像素数据（cube 可留空由渲染填充）");
         }
 
         format_ = textureFormat(desc.format_);
@@ -347,7 +352,7 @@ public:
         }
 
         mip_levels_ = 1;
-        if (desc.generateMipmaps_) {
+        if (!cube_ && desc.generateMipmaps_) {
             const std::uint32_t max_dimension = std::max(desc.size_.width_, desc.size_.height_);
             mip_levels_ = static_cast<std::uint32_t>(std::floor(std::log2(max_dimension))) + 1;
             // 浮点格式不一定支持 blit（mipmap 生成），不支持时退回单级
@@ -362,7 +367,9 @@ public:
 
         try {
             createImage(desc.size_, mip_levels_);
-            uploadPixels(desc.pixels_, desc.size_);
+            if (!desc.pixels_.empty()) {
+                uploadPixels(desc.pixels_, desc.size_);
+            }
             createSampler(mip_levels_);
             createDescriptor(descriptor_layout);
         } catch (...) {
@@ -395,6 +402,10 @@ public:
         return format_;
     }
 
+    [[nodiscard]] bool isCube() const noexcept {
+        return cube_;
+    }
+
 private:
     void createImage(Extent2D size, std::uint32_t mip_levels) {
         VkImageCreateInfo image_info{};
@@ -402,7 +413,8 @@ private:
         image_info.imageType = VK_IMAGE_TYPE_2D;
         image_info.extent = {size.width_, size.height_, 1};
         image_info.mipLevels = mip_levels;
-        image_info.arrayLayers = 1;
+        image_info.arrayLayers = cube_ ? 6U : 1U;
+        image_info.flags = cube_ ? VK_IMAGE_CREATE_CUBE_COMPATIBLE_BIT : 0U;
         image_info.format = format_;
         image_info.tiling = VK_IMAGE_TILING_OPTIMAL;
         image_info.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
@@ -427,18 +439,83 @@ private:
         VkImageViewCreateInfo view_info{};
         view_info.sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO;
         view_info.image = image_;
-        view_info.viewType = VK_IMAGE_VIEW_TYPE_2D;
+        view_info.viewType = cube_ ? VK_IMAGE_VIEW_TYPE_CUBE : VK_IMAGE_VIEW_TYPE_2D;
         view_info.format = format_;
         view_info.subresourceRange.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
         view_info.subresourceRange.baseMipLevel = 0;
         view_info.subresourceRange.levelCount = mip_levels;
         view_info.subresourceRange.baseArrayLayer = 0;
-        view_info.subresourceRange.layerCount = 1;
+        view_info.subresourceRange.layerCount = cube_ ? 6U : 1U;
         requireSuccess(vkCreateImageView(context_.device(), &view_info, nullptr, &view_),
                        "纹理视图创建");
     }
 
+    // cube 上传：6 层逐层 transition + 一次多层拷贝（mip 禁用）
+    void uploadCubePixels(std::span<const std::byte> pixels, Extent2D size) {
+        const VkDeviceSize layer_bytes = static_cast<VkDeviceSize>(size.width_) *
+                                         static_cast<VkDeviceSize>(size.height_) * pixel_bytes_;
+        const VkDeviceSize total_bytes = layer_bytes * 6U;
+        RawBuffer staging = createRawBuffer(context_, total_bytes, VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
+                                            VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT |
+                                                VK_MEMORY_PROPERTY_HOST_COHERENT_BIT);
+        try {
+            void* mapped = nullptr;
+            requireSuccess(
+                vkMapMemory(context_.device(), staging.memory_, 0, total_bytes, 0, &mapped),
+                "cube 暂存映射");
+            std::memcpy(mapped, pixels.data(), static_cast<std::size_t>(total_bytes));
+            vkUnmapMemory(context_.device(), staging.memory_);
+            submitOnce(context_, [&](VkCommandBuffer commands) {
+                for (std::uint32_t layer = 0; layer < 6; ++layer) {
+                    transitionLayer(commands, layer, VK_IMAGE_LAYOUT_UNDEFINED,
+                                    VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 0,
+                                    VK_ACCESS_TRANSFER_WRITE_BIT,
+                                    VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT,
+                                    VK_PIPELINE_STAGE_TRANSFER_BIT);
+                }
+                VkBufferImageCopy copy{};
+                copy.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 6};
+                copy.imageExtent = {size.width_, size.height_, 1};
+                vkCmdCopyBufferToImage(commands, staging.buffer_, image_,
+                                       VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &copy);
+                for (std::uint32_t layer = 0; layer < 6; ++layer) {
+                    transitionLayer(commands, layer, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+                                    VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+                                    VK_ACCESS_TRANSFER_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT,
+                                    VK_PIPELINE_STAGE_TRANSFER_BIT,
+                                    VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT);
+                }
+            });
+        } catch (...) {
+            destroyRawBuffer(context_, staging);
+            throw;
+        }
+        destroyRawBuffer(context_, staging);
+    }
+
+    void transitionLayer(VkCommandBuffer commands, std::uint32_t layer,
+                         VkImageLayout old_layout, VkImageLayout new_layout,
+                         VkAccessFlags src_access, VkAccessFlags dst_access,
+                         VkPipelineStageFlags src_stage, VkPipelineStageFlags dst_stage) {
+        VkImageMemoryBarrier barrier{};
+        barrier.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER;
+        barrier.oldLayout = old_layout;
+        barrier.newLayout = new_layout;
+        barrier.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+        barrier.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+        barrier.image = image_;
+        barrier.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, layer, 1};
+        barrier.srcAccessMask = src_access;
+        barrier.dstAccessMask = dst_access;
+        vkCmdPipelineBarrier(commands, src_stage, dst_stage, 0, 0, nullptr, 0, nullptr, 1,
+                             &barrier);
+    }
+
     void uploadPixels(std::span<const std::byte> pixels, Extent2D size) {
+        if (cube_) {
+            uploadCubePixels(pixels, size);
+            return;
+        }
         const VkDeviceSize byte_size = static_cast<VkDeviceSize>(size.width_) *
                                        static_cast<VkDeviceSize>(size.height_) * pixel_bytes_;
         RawBuffer staging = createRawBuffer(context_, byte_size, VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
@@ -597,6 +674,7 @@ private:
     Extent2D size_{};
     std::uint32_t mip_levels_ = 1;
     std::uint32_t pixel_bytes_ = 4;
+    bool cube_ = false;
 };
 
 // ===== 离屏渲染目标 =====
@@ -633,6 +711,30 @@ public:
             createImage();
             createSampler();
             createDescriptor(texture_layout);
+        } catch (...) {
+            destroy();
+            throw;
+        }
+    }
+
+    // cube 面视图：引用外部 image（不拥有），只创建 2D 层视图；
+    // 采样走 cube 纹理本身，面视图仅作为渲染附件
+    VulkanRenderTarget(Context& context, VkImage image, VkFormat format, Extent2D size,
+                       std::uint32_t face)
+        : context_(context), size_(size), face_(face) {
+        image_ = image;
+        format_ = format;
+        owning_ = false;
+        try {
+            VkImageViewCreateInfo view_info{};
+            view_info.sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO;
+            view_info.image = image_;
+            view_info.viewType = VK_IMAGE_VIEW_TYPE_2D;
+            view_info.format = format_;
+            view_info.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, face_, 1};
+            requireSuccess(
+                vkCreateImageView(context_.device(), &view_info, nullptr, &view_),
+                "cube 面视图创建");
         } catch (...) {
             destroy();
             throw;
@@ -727,7 +829,7 @@ private:
             depth_ ? VK_IMAGE_ASPECT_DEPTH_BIT : VK_IMAGE_ASPECT_COLOR_BIT;
         barrier.subresourceRange.baseMipLevel = 0;
         barrier.subresourceRange.levelCount = 1;
-        barrier.subresourceRange.baseArrayLayer = 0;
+        barrier.subresourceRange.baseArrayLayer = face_;
         barrier.subresourceRange.layerCount = 1;
         barrier.srcAccessMask = src_access;
         barrier.dstAccessMask = dst_access;
@@ -830,14 +932,19 @@ private:
             vkDestroyImageView(context_.device(), view_, nullptr);
             view_ = VK_NULL_HANDLE;
         }
-        if (memory_ != VK_NULL_HANDLE) {
-            context_.trackMemoryFree(memory_);
-            vkFreeMemory(context_.device(), memory_, nullptr);
-            memory_ = VK_NULL_HANDLE;
-        }
-        if (image_ != VK_NULL_HANDLE) {
-            vkDestroyImage(context_.device(), image_, nullptr);
+        if (owning_) {
+            if (memory_ != VK_NULL_HANDLE) {
+                context_.trackMemoryFree(memory_);
+                vkFreeMemory(context_.device(), memory_, nullptr);
+                memory_ = VK_NULL_HANDLE;
+            }
+            if (image_ != VK_NULL_HANDLE) {
+                vkDestroyImage(context_.device(), image_, nullptr);
+                image_ = VK_NULL_HANDLE;
+            }
+        } else {
             image_ = VK_NULL_HANDLE;
+            memory_ = VK_NULL_HANDLE;
         }
     }
 
@@ -852,6 +959,9 @@ private:
     Extent2D size_{};
     bool depth_ = false;
     VkImageLayout layout_ = VK_IMAGE_LAYOUT_UNDEFINED;
+    // 面视图模式：不拥有 image/memory；face_ 用于 transition 的层索引
+    bool owning_ = true;
+    std::uint32_t face_ = 0;
 };
 
 // ===== 管线 =====
@@ -1370,6 +1480,7 @@ public:
         VkFormat format = VK_FORMAT_UNDEFINED;
         Extent2D extent{};
         bool is_depth = false;
+        bool is_cube = false;
         if (auto* render_target = dynamic_cast<VulkanRenderTarget*>(&texture)) {
             is_depth = render_target->isDepth();
             image = render_target->image();
@@ -1379,6 +1490,7 @@ public:
             image = plain->image();
             format = plain->format();
             extent = plain->size();
+            is_cube = plain->isCube();
         } else {
             throw std::runtime_error("未知纹理类型（非 Vulkan 后端资源）");
         }
@@ -1395,30 +1507,52 @@ public:
 
         const VkImageAspectFlags aspect =
             is_depth ? VK_IMAGE_ASPECT_DEPTH_BIT : VK_IMAGE_ASPECT_COLOR_BIT;
-        const VkDeviceSize bytes =
+        const std::uint32_t layer_count = is_cube ? 6U : 1U;
+        const VkDeviceSize layer_bytes =
             static_cast<VkDeviceSize>(extent.width_) * extent.height_ * 4U;
+        const VkDeviceSize bytes = layer_bytes * layer_count;
         RawBuffer staging = createRawBuffer(context_, bytes, VK_BUFFER_USAGE_TRANSFER_DST_BIT,
                                             VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT |
                                                 VK_MEMORY_PROPERTY_HOST_COHERENT_BIT);
         try {
+            const auto transition_one = [&](VkCommandBuffer commands, std::uint32_t layer,
+                                            VkImageLayout old_layout, VkImageLayout new_layout,
+                                            VkAccessFlags src_access, VkAccessFlags dst_access,
+                                            VkPipelineStageFlags src_stage,
+                                            VkPipelineStageFlags dst_stage) {
+                VkImageMemoryBarrier barrier{};
+                barrier.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER;
+                barrier.oldLayout = old_layout;
+                barrier.newLayout = new_layout;
+                barrier.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+                barrier.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+                barrier.image = image;
+                barrier.subresourceRange = {aspect, 0, 1, layer, 1};
+                barrier.srcAccessMask = src_access;
+                barrier.dstAccessMask = dst_access;
+                vkCmdPipelineBarrier(commands, src_stage, dst_stage, 0, 0, nullptr, 0, nullptr,
+                                     1, &barrier);
+            };
             submitOnce(context_, [&](VkCommandBuffer commands) {
-                transitionImageLayout(commands, image, aspect, 0,
-                                      VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
-                                      VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
-                                      VK_ACCESS_SHADER_READ_BIT, VK_ACCESS_TRANSFER_READ_BIT,
-                                      VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
-                                      VK_PIPELINE_STAGE_TRANSFER_BIT);
+                for (std::uint32_t layer = 0; layer < layer_count; ++layer) {
+                    transition_one(commands, layer, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+                                   VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+                                   VK_ACCESS_SHADER_READ_BIT, VK_ACCESS_TRANSFER_READ_BIT,
+                                   VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
+                                   VK_PIPELINE_STAGE_TRANSFER_BIT);
+                }
                 VkBufferImageCopy region{};
-                region.imageSubresource = {aspect, 0, 0, 1};
+                region.imageSubresource = {aspect, 0, 0, layer_count};
                 region.imageExtent = {extent.width_, extent.height_, 1};
                 vkCmdCopyImageToBuffer(commands, image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
                                        staging.buffer_, 1, &region);
-                transitionImageLayout(commands, image, aspect, 0,
-                                      VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
-                                      VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
-                                      VK_ACCESS_TRANSFER_READ_BIT, VK_ACCESS_SHADER_READ_BIT,
-                                      VK_PIPELINE_STAGE_TRANSFER_BIT,
-                                      VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT);
+                for (std::uint32_t layer = 0; layer < layer_count; ++layer) {
+                    transition_one(commands, layer, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+                                   VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+                                   VK_ACCESS_TRANSFER_READ_BIT, VK_ACCESS_SHADER_READ_BIT,
+                                   VK_PIPELINE_STAGE_TRANSFER_BIT,
+                                   VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT);
+                }
             });
             void* mapped = nullptr;
             requireSuccess(vkMapMemory(context_.device(), staging.memory_, 0, bytes, 0, &mapped),
@@ -1492,6 +1626,19 @@ public:
         const RenderTargetDesc& desc) override {
         return std::make_unique<VulkanRenderTarget>(context_, descriptor_pool_, texture_layout_,
                                                     desc);
+    }
+
+    [[nodiscard]] std::unique_ptr<RenderTarget> createCubeRenderTargetFace(
+        Texture& cube, std::uint32_t face) override {
+        auto* texture = dynamic_cast<VulkanTexture*>(&cube);
+        if (texture == nullptr || !texture->isCube()) {
+            throw std::runtime_error("cube 渲染目标需要 cube 纹理");
+        }
+        if (face > 5) {
+            throw std::runtime_error("cube 面索引必须在 0..5");
+        }
+        return std::make_unique<VulkanRenderTarget>(context_, texture->image(),
+                                                    texture->format(), texture->size(), face);
     }
 
     [[nodiscard]] CommandList& commandList() override {

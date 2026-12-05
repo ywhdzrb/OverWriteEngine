@@ -410,6 +410,11 @@ if(BUILD_TESTING)
     target_compile_options(test_hot_reload PRIVATE ${OW_WARNINGS})
     add_test(NAME test_hot_reload COMMAND test_hot_reload)
 
+    add_executable(test_cube tests/test_cube.cpp)
+    target_link_libraries(test_cube PRIVATE ow_engine)
+    target_compile_options(test_cube PRIVATE ${OW_WARNINGS})
+    add_test(NAME test_cube COMMAND test_cube)
+
     add_executable(test_mt_stress tests/test_mt_stress.cpp)
     target_link_libraries(test_mt_stress PRIVATE ow_engine)
     target_compile_options(test_mt_stress PRIVATE ${OW_WARNINGS})

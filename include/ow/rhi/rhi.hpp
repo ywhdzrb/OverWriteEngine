@@ -17,6 +17,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <stdexcept>
 #include <memory>
 #include <optional>
 #include <vector>
@@ -97,6 +98,9 @@ struct TextureDesc {
     std::span<const std::byte> pixels_{};
     // 生成完整 mip 链（棋盘地面等大纹理需要，否则远处闪烁）
     bool generateMipmaps_ = true;
+    // cube 纹理：6 层（pixels 为 6 层连续数据，长度 = 6×宽×高×像素字节）。
+    // cube 暂不支持 mip 链（generateMipmaps_ 被忽略）。
+    bool cube_ = false;
 };
 
 // 离屏渲染目标格式
@@ -316,6 +320,15 @@ public:
     [[nodiscard]] virtual std::unique_ptr<Texture> createTexture(const TextureDesc& desc) = 0;
     [[nodiscard]] virtual std::unique_ptr<RenderTarget> createRenderTarget(
         const RenderTargetDesc& desc) = 0;
+
+    // cube 纹理的单个面作为渲染目标（cube 必须 cube_=true；face 0..5）。
+    // 面视图只用于渲染附件，不作为可采样纹理绑定。
+    [[nodiscard]] virtual std::unique_ptr<RenderTarget> createCubeRenderTargetFace(
+        Texture& cube, std::uint32_t face) {
+        (void)cube;
+        (void)face;
+        throw std::runtime_error("后端不支持 cube 纹理渲染目标");
+    }
 
     // 当前帧命令录制（beginFrame 返回 true 后有效）
     [[nodiscard]] virtual CommandList& commandList() = 0;
