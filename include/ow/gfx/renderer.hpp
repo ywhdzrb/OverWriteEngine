@@ -429,6 +429,10 @@ private:
         glm::vec3 world_center_{0.0f};
         float world_radius_ = 0.0f;
         float coarse_radius_ = 0.0f;  // 实体原点粗剔除球半径（含局部中心偏移）
+        int cell_x_ = 0;               // 所在空间网格单元（静态/动态统一分桶）
+        int cell_y_ = 0;
+        int cell_z_ = 0;
+        bool gridded_ = false;
     };
     // 缓存项运行时校验：组件/网格/材质被替换时就地重算快照；
     // 返回 false 表示实体已无网格组件（跳过渲染）
@@ -467,6 +471,8 @@ private:
                        static_cast<int>(std::floor(position.z / grid_cell_size_))};
     }
     void removeFromStaticGrid(const glm::vec3& position, life::Handle<scene::Entity> handle);
+    // 每帧更新动态实体的网格归属（移动跨单元时迁移）；静态实体不更新
+    void updateDynamicGrid();
     std::size_t collect_cache_entity_count_ = 0;
     std::uint64_t collect_cache_revision_ = 0;
     bool collect_cache_valid_ = false;

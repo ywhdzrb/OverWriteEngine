@@ -267,16 +267,20 @@ void Renderer::appendCachedItem(const scene::Entity& entity,
         handle, &entity, mesh_component, mesh_component->mesh_.get(), material,
         transform.position_, transform.rotation_, transform.scale_,
         model, world_center, local_radius * world_scale, coarse_radius});
-    if (entity.isStatic()) {
-        // 静态实体按空间网格分桶（相机视锥只覆盖少量单元）
-        const GridKey key = cellKeyFor(transform.position_);
-        GridCell& cell = static_grid_[key];
-        cell.center_ = (glm::vec3(static_cast<float>(key.x_), static_cast<float>(key.y_),
-                                  static_cast<float>(key.z_)) +
-                        0.5f) * grid_cell_size_;
-        cell.handles_.push_back(handle);
-    } else {
-        dynamic_entities_.push_back(handle);
+    // 静态与动态实体统一按空间网格分桶（相机视锥只覆盖少量单元）
+    const GridKey key = cellKeyFor(transform.position_);
+    GridCell& cell = static_grid_[key];
+    cell.center_ = (glm::vec3(static_cast<float>(key.x_), static_cast<float>(key.y_),
+                              static_cast<float>(key.z_)) +
+                    0.5f) * grid_cell_size_;
+    cell.handles_.push_back(handle);
+    CachedItem& item = collect_cache_.back();
+    item.cell_x_ = key.x_;
+    item.cell_y_ = key.y_;
+    item.cell_z_ = key.z_;
+    item.gridded_ = true;
+    if (!entity.isStatic()) {
+        dynamic_entities_.push_back(handle);  // 每帧检查是否跨单元
     }
 }
 
@@ -311,18 +315,20 @@ void Renderer::removeCachedItem(life::Handle<scene::Entity> handle) {
         return;  // 未缓存（蒙皮/无网格实体）
     }
     const std::size_t index = it->second;
-    const glm::vec3 position = collect_cache_[index].position_;
-    if (collect_cache_[index].entity_ != nullptr &&
-        collect_cache_[index].entity_->isStatic()) {
-        removeFromStaticGrid(position, handle);
-    } else {
-        for (auto dyn_it = dynamic_entities_.begin(); dyn_it != dynamic_entities_.end();
-             ++dyn_it) {
-            if (*dyn_it == handle) {
-                *dyn_it = dynamic_entities_.back();
-                dynamic_entities_.pop_back();
-                break;
-            }
+    if (collect_cache_[index].gridded_) {
+        const CachedItem& removed = collect_cache_[index];
+        removeFromStaticGrid(
+            (glm::vec3(static_cast<float>(removed.cell_x_), static_cast<float>(removed.cell_y_),
+                       static_cast<float>(removed.cell_z_)) +
+             0.5f) * grid_cell_size_,
+            handle);
+    }
+    for (auto dyn_it = dynamic_entities_.begin(); dyn_it != dynamic_entities_.end();
+         ++dyn_it) {
+        if (*dyn_it == handle) {
+            *dyn_it = dynamic_entities_.back();
+            dynamic_entities_.pop_back();
+            break;
         }
     }
     collect_cache_index_.erase(it);
@@ -332,6 +338,38 @@ void Renderer::removeCachedItem(life::Handle<scene::Entity> handle) {
         collect_cache_index_[collect_cache_[index].handle_] = index;
     }
     collect_cache_.pop_back();
+}
+
+void Renderer::updateDynamicGrid() {
+    for (const life::Handle<scene::Entity> handle : dynamic_entities_) {
+        const auto index_it = collect_cache_index_.find(handle);
+        if (index_it == collect_cache_index_.end()) {
+            continue;
+        }
+        CachedItem& item = collect_cache_[index_it->second];
+        if (item.entity_ == nullptr) {
+            continue;
+        }
+        const glm::vec3 position = item.entity_->transform().position_;
+        const GridKey key = cellKeyFor(position);
+        if (key.x_ == item.cell_x_ && key.y_ == item.cell_y_ && key.z_ == item.cell_z_) {
+            continue;
+        }
+        // 跨单元：从旧单元迁移到新单元
+        removeFromStaticGrid(
+            (glm::vec3(static_cast<float>(item.cell_x_), static_cast<float>(item.cell_y_),
+                       static_cast<float>(item.cell_z_)) +
+             0.5f) * grid_cell_size_,
+            handle);
+        GridCell& cell = static_grid_[key];
+        cell.center_ = (glm::vec3(static_cast<float>(key.x_), static_cast<float>(key.y_),
+                                  static_cast<float>(key.z_)) +
+                        0.5f) * grid_cell_size_;
+        cell.handles_.push_back(handle);
+        item.cell_x_ = key.x_;
+        item.cell_y_ = key.y_;
+        item.cell_z_ = key.z_;
+    }
 }
 
 void Renderer::rebuildCollectCache(const scene::Scene& scene) {
@@ -406,6 +444,7 @@ RendererStats Renderer::render(rhi::CommandList& commands, rhi::Extent2D extent,
     // 每帧只做 Transform 未变检测、视锥测试与绘制项组装
     const bool large_scene = ensureCollectCache(scene);
     if (large_scene) {
+        updateDynamicGrid();  // 动态实体跨单元迁移（静态实体不更新）
         // 蒙皮实体：只遍历登记列表（大场景中通常很少，避免每帧百万级全场景扫描）
         for (const life::Handle<scene::Entity> handle : skinned_entities_) {
             const scene::Entity* entity = scene.getEntity(handle);
@@ -515,13 +554,7 @@ RendererStats Renderer::render(rhi::CommandList& commands, rhi::Extent2D extent,
             }
         }
     }
-    // 动态实体：每帧遍历（数量应远小于静态总量）
-    for (const life::Handle<scene::Entity> handle : dynamic_entities_) {
-        const auto index_it = collect_cache_index_.find(handle);
-        if (index_it != collect_cache_index_.end()) {
-            process_cached_item(collect_cache_[index_it->second]);
-        }
-    }
+
     } else {
         scene.forEachEntity([&](life::Handle<scene::Entity> handle, const scene::Entity& entity) {
         if (!entity.visible()) {
@@ -2233,13 +2266,7 @@ void Renderer::renderShadow(rhi::CommandList& commands, const scene::Scene& scen
             }
         }
     }
-    // 动态实体：每帧遍历（数量应远小于静态总量）
-    for (const life::Handle<scene::Entity> handle : dynamic_entities_) {
-        const auto index_it = collect_cache_index_.find(handle);
-        if (index_it != collect_cache_index_.end()) {
-            process_cached_item(collect_cache_[index_it->second]);
-        }
-    }
+
     } else {
         scene.forEachEntity([&](life::Handle<scene::Entity>, const scene::Entity& entity) {
             if (!entity.visible()) {
