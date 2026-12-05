@@ -41,6 +41,7 @@
 #include <Jolt/Physics/Collision/ShapeFilter.h>
 #include <Jolt/Physics/Constraints/DistanceConstraint.h>
 #include <Jolt/Physics/Constraints/HingeConstraint.h>
+#include <Jolt/Physics/Constraints/TwoBodyConstraint.h>
 #include <Jolt/Physics/Constraints/SixDOFConstraint.h>
 #include <Jolt/Physics/Constraints/SliderConstraint.h>
 #include <Jolt/Physics/Constraints/SwingTwistConstraint.h>
@@ -418,6 +419,29 @@ void World::destroyBody(BodyId body) {
     }
     const JPH::BodyID id(body.value_);
     auto& body_interface = impl_->physics_.GetBodyInterface();
+
+    // 先清理引用该刚体的约束：约束持有 body 指针，body 销毁后继续求解会访问
+    // 空 MotionProperties（Jolt 求解线程 SEGFAULT）
+    for (std::size_t index = 0; index < impl_->constraints_.size(); ++index) {
+        JPH::Ref<JPH::Constraint>& constraint = impl_->constraints_[index];
+        if (constraint == nullptr) {
+            continue;
+        }
+        auto* two_body = static_cast<JPH::TwoBodyConstraint*>(constraint.GetPtr());
+        if (two_body == nullptr ||
+            (two_body->GetBody1()->GetID() != id && two_body->GetBody2()->GetID() != id)) {
+            continue;
+        }
+        impl_->physics_.RemoveConstraint(constraint.GetPtr());
+        constraint = nullptr;
+        // 约束创建时生成的世界锚点一并清理
+        const JPH::BodyID anchor = impl_->anchor_bodies_[index];
+        if (!anchor.IsInvalid()) {
+            body_interface.RemoveBody(anchor);
+            body_interface.DestroyBody(anchor);
+            impl_->anchor_bodies_[index] = JPH::BodyID();
+        }
+    }
     impl_->body_users_.erase(id.GetIndexAndSequenceNumber());
     for (auto it = impl_->user_bodies_.begin(); it != impl_->user_bodies_.end(); ++it) {
         if (it->second == id) {
@@ -599,14 +623,19 @@ std::uint32_t World::createJoint(const JointDesc& desc) {
             case JointDesc::Type::Slider: {
                 JPH::SliderConstraintSettings settings;
                 settings.mSpace = JPH::EConstraintSpace::WorldSpace;
-                settings.mPoint1 = toJoltPosition(desc.anchor_a_);
-                settings.mPoint2 = toJoltPosition(desc.anchor_b_);
+                // Slider 的约束从 body1 求解，body1 应为较重的一端；
+                // 世界锚点（静态体，无限质量）必须作为 body1，否则动态体被拉向锚点
+                const bool anchor_swap = !desc.body_b_.valid();
+                JPH::Body* slider_body1 = anchor_swap ? body_b : body_a;
+                JPH::Body* slider_body2 = anchor_swap ? body_a : body_b;
+                settings.mPoint1 = toJoltPosition(anchor_swap ? desc.anchor_b_ : desc.anchor_a_);
+                settings.mPoint2 = toJoltPosition(anchor_swap ? desc.anchor_a_ : desc.anchor_b_);
                 settings.SetSliderAxis(toJolt(axis));
                 settings.mLimitsMin = desc.limits_min_;
                 settings.mLimitsMax = std::max(desc.limits_max_, desc.limits_min_);
                 settings.mMotorSettings =
                     JPH::MotorSettings(10.0f, 2.0f, desc.motor_max_force_, desc.motor_max_force_);
-                auto* slider = new JPH::SliderConstraint(*body_a, *body_b, settings);
+                auto* slider = new JPH::SliderConstraint(*slider_body1, *slider_body2, settings);
                 if (desc.motor_enabled_) {
                     slider->SetMotorState(JPH::EMotorState::Velocity);
                     slider->SetTargetVelocity(desc.motor_target_velocity_);

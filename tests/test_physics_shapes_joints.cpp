@@ -161,8 +161,9 @@ int main() {
         world.destroyBody(body);
     }
 
-    // 6. Slider 约束：重力驱动沿轴滑落（限制范围）
+    // 6. Slider：世界锚点滑动（限制范围）+ 双动态体对照
     {
+        // 6a. 世界锚点：动态体受重力沿轴下滑，被 limits 限制
         physics::BodyDesc box{};
         box.shape_.type_ = physics::ShapeType::Box;
         box.shape_.half_extent_ = {0.2f, 0.2f, 0.2f};
@@ -178,14 +179,46 @@ int main() {
         joint.limits_min_ = -2.0f;
         joint.limits_max_ = 2.0f;
         const std::uint32_t constraint = world.createJoint(joint);
-        check(constraint != 0, "Slider 关节创建");
+        check(constraint != 0, "Slider（世界锚点）关节创建");
         step_frames(world, 60);
         const glm::vec3 position = world.bodyPosition(body);
-        std::printf("[INFO] Slider y=%.3f（Jolt mAutoDetectPoint/limits 语义待校准）\n",
-                    position.y);
-        // 说明：当前只验证构造与求解稳定性；滑动的行为断言待 mAutoDetectPoint 语义确认后补
-        check(finite(position), "Slider 约束求解稳定（位置有限）");
-        world.destroyBody(body);
+        std::printf("[INFO] Slider 锚点 y=%.3f\n", position.y);
+        check(position.y < 1.5f && position.y > 0.5f, "Slider 沿轴滑到 limits 下限（y≈1）");
+        world.destroyBody(body);  // 约束应被自动清理
+
+        // 6b. 双动态体：一起下落且沿轴间距保持
+        physics::BodyDesc box_a{};
+        box_a.shape_.type_ = physics::ShapeType::Box;
+        box_a.shape_.half_extent_ = {0.2f, 0.2f, 0.2f};
+        box_a.position_ = {0.0f, 6.0f, 0.0f};
+        const physics::BodyId body_a = world.createBody(box_a);
+        physics::BodyDesc box_b{};
+        box_b.shape_.type_ = physics::ShapeType::Box;
+        box_b.shape_.half_extent_ = {0.2f, 0.2f, 0.2f};
+        box_b.position_ = {0.0f, 8.0f, 0.0f};
+        box_b.gravity_ = false;
+        const physics::BodyId body_b = world.createBody(box_b);
+
+        physics::JointDesc joint2{};
+        joint2.type_ = physics::JointDesc::Type::Slider;
+        joint2.body_a_ = body_a;
+        joint2.body_b_ = body_b;
+        joint2.anchor_a_ = {0.0f, 6.0f, 0.0f};
+        joint2.anchor_b_ = {0.0f, 8.0f, 0.0f};
+        joint2.axis_ = {0.0f, 1.0f, 0.0f};
+        joint2.limits_min_ = -2.0f;
+        joint2.limits_max_ = 2.0f;
+        const std::uint32_t constraint2 = world.createJoint(joint2);
+        check(constraint2 != 0, "Slider（双动态体）关节创建");
+        step_frames(world, 60);
+        const glm::vec3 position_a = world.bodyPosition(body_a);
+        const glm::vec3 position_b = world.bodyPosition(body_b);
+        std::printf("[INFO] Slider 双体 a.y=%.3f b.y=%.3f\n", position_a.y, position_b.y);
+        check(position_a.y < 5.5f, "Slider 双体：a 下落");
+        check(std::abs((position_b.y - position_a.y) - 2.0f) < 0.5f,
+              "Slider 双体：轴向间距保持约 2");
+        world.destroyBody(body_a);
+        world.destroyBody(body_b);
     }
 
     // 7. SixDof 全锁定：重力下保持锚点位置
