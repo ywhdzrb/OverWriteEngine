@@ -479,6 +479,62 @@ int main() {
                         left_red, left_blue, right_red, right_blue);
         }
 
+        // Toon 几何描边：inverted-hull 外壳在轮廓处比本体内部暗
+        {
+            const auto toon_material = std::make_shared<ow::gfx::Material>();
+            toon_material->shading_ = ow::gfx::ShadingModel::Toon;
+            toon_material->base_color_ = glm::vec3(0.9f, 0.9f, 0.9f);
+            ow::scene::Scene toon_scene;
+            {
+                const auto handle = toon_scene.createEntity();
+                ow::scene::Entity* entity = toon_scene.getEntity(handle);
+                entity->transform().position_ = glm::vec3(0.0f);
+                entity->add<ow::gfx::MeshComponent>(cube, toon_material, "cube", "red");
+            }
+            ow::gfx::Camera toon_camera;
+            toon_camera.setPerspective(45.0f, 0.1f, 100.0f);
+            toon_camera.setAspectRatio(1.0f);
+            toon_camera.setPosition({0.0f, 0.0f, 4.0f});
+            toon_camera.setTarget({0.0f, 0.0f, 0.0f});
+            device->beginFrame();
+            ow::rhi::RenderTarget* targets[] = {color_target.get()};
+            ow::rhi::RenderPassDesc pass{};
+            pass.color_targets_ = targets;
+            pass.depth_target_ = depth_target.get();
+            pass.clear_color_ = {.red_ = 0.05f, .green_ = 0.06f, .blue_ = 0.08f, .alpha_ = 1.0f};
+            device->commandList().beginPass(pass);
+            (void)renderer.render(device->commandList(), {256, 256}, toon_scene, toon_camera);
+            device->commandList().endPass();
+            device->endFrame();
+            device->waitIdle();
+            device->readTexture(*color_target, pixels);
+            const auto toon_pixel = [&](int x, int y) {
+                const std::size_t index = (static_cast<std::size_t>(y) * 256 + x) * 4;
+                return static_cast<int>(pixels[index]);
+            };
+            // 中心行从左扫描：第一个明显亮于背景的像素 = 本体左边界
+            const int center_row = 128;
+            int body_left = -1;
+            for (int x = 0; x < 256; ++x) {
+                if (toon_pixel(x, center_row) > 120) {
+                    body_left = x;
+                    break;
+                }
+            }
+            check(body_left > 0, "Toon 物体可见");
+            check(toon_pixel(128, center_row) > 150, "Toon 本体内部为亮色");
+            // 本体左边界外侧应有描边（0.02 线性 ≈ sRGB 39，比背景 63 更暗）
+            int dark_outline = 0;
+            for (int x = std::max(0, body_left - 3); x < body_left; ++x) {
+                if (toon_pixel(x, center_row) < 55) {
+                    ++dark_outline;
+                }
+            }
+            check(dark_outline > 0, "Toon 轮廓描边比本体内部暗");
+            std::printf("[OK] render_smoke Toon 描边：本体左边界=%d，外侧暗像素=%d\n",
+                        body_left, dark_outline);
+        }
+
         // 透明实例：2 个重叠的半透明红色立方体，像素应为背景与物体色的混合
         {
             ow::scene::Scene transparent_scene;

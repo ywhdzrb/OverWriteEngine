@@ -217,6 +217,30 @@ RendererStats Renderer::render(rhi::CommandList& commands, rhi::Extent2D extent,
     // 实例化批次：共享网格+材质的不透明物体合并（逐实例矩阵走 binding 1）
     buildInstanceBatches();
 
+    // Toon 几何描边：先画挤出外壳（双面、写深度），随后所有不透明本体
+    // （实例化 + 逐物体）覆盖内部，只在轮廓处保留深色外壳
+    if (toon_outline_pipeline_ != nullptr) {
+        bool outline_bound = false;
+        for (const DrawItem& item : opaque_items_) {
+            if (item.material_->shading_ != ShadingModel::Toon) {
+                continue;
+            }
+            if (!outline_bound) {
+                commands.bindPipeline(*toon_outline_pipeline_);
+                commands.bindUniformBuffer(*frame_uniforms_[device_.frameSlot()]);
+                outline_bound = true;
+            }
+            PushConstants push = makePushConstants(*item.material_, item.model_);
+            push.params2_.z = 0.04f;  // 世界单位描边宽度
+            commands.pushConstants(&push, static_cast<std::uint32_t>(sizeof(push)));
+            commands.bindVertexBuffer(item.mesh_->vertexBuffer());
+            commands.bindIndexBuffer(item.mesh_->indexBuffer());
+            commands.drawIndexed(item.mesh_->indexCount());
+            ++stats.draw_calls_;
+            ++stats.opaque_;
+        }
+    }
+
     // 实例化批次优先（减少管线切换）
     drawInstancedBatches(commands, stats);
 
@@ -1513,6 +1537,33 @@ void Renderer::createPipelines(rhi::Device& device, std::string_view shader_dir)
         // 透明物体多为薄壳（玻璃/水面）：不写深度；默认双面，单面材质走 culled 管线
         set.transparent_ = device.createPipeline(makeDesc(true, false, false));
         set.transparent_culled_ = device.createPipeline(makeDesc(true, false, true));
+    }
+
+    // Toon 几何描边：双面渲染挤出外壳（RHI 无 front-only 剔除；
+    // 本体后画覆盖内部，轮廓处保留深色外壳）
+    {
+        const std::vector<std::byte> outline_vertex =
+            readBinaryFile(std::format("{}/toon_outline.vert.spv", shader_dir));
+        const std::vector<std::byte> outline_fragment =
+            readBinaryFile(std::format("{}/toon_outline.frag.spv", shader_dir));
+        rhi::PipelineDesc desc{};
+        desc.vertexShader_ = outline_vertex;
+        desc.fragmentShader_ = outline_fragment;
+        desc.vertexLayout_ = {.stride_ = static_cast<std::uint32_t>(sizeof(Vertex)),
+                              .attributes_ = attributes};
+        desc.depthTest_ = true;
+        // 双面外壳先画且不写深度：正面外壳比本体更近，若写深度会挡住本体；
+        // 本体随后写深度覆盖内部，轮廓处保留外壳像素
+        desc.depthWrite_ = false;
+        desc.cullBack_ = false;
+        desc.pushConstantSize_ = static_cast<std::uint32_t>(sizeof(PushConstants));
+        desc.uniformBuffer_ = true;
+        desc.texture_ = false;
+        desc.blend_ = false;
+        if (scene_format_.has_value()) {
+            desc.color_format_ = *scene_format_;
+        }
+        toon_outline_pipeline_ = device.createPipeline(desc);
     }
 
     // 天空：全屏三角形，读取帧 uniform 与 environment（set4）
