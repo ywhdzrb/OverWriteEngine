@@ -51,6 +51,7 @@ struct Options {
     int frames = 0;
     bool validation = true;
     bool instancing = true;
+    bool snap_test = false;
     int entity_count = 1600;
 };
 
@@ -66,6 +67,8 @@ Options parseOptions(int argc, char** argv) {
             options.entity_count = std::max(1, std::atoi(argv[++i]));
         } else if (arg == "--no-instancing") {
             options.instancing = false;
+        } else if (arg == "--snap-test") {
+            options.snap_test = true;
         } else if (arg == "--help") {
             std::printf("用法：ow_instancing_demo [--count N] [--frames N] [--no-validation]\n");
             std::exit(0);
@@ -183,6 +186,11 @@ int main(int argc, char** argv) {
 
     ow::input::Input input;
 
+    glm::mat4 previous_cascade(1.0f);
+    bool has_previous_cascade = false;
+    int snap_compare_count = 0;
+    int snap_stable_count = 0;
+
     std::unique_ptr<ow::debug::DebugOverlay> overlay;
     try {
         overlay = std::make_unique<ow::debug::DebugOverlay>(*device, window);
@@ -266,9 +274,12 @@ int main(int argc, char** argv) {
         }
 
         const float seconds = std::chrono::duration<float>(now - start_time).count();
-        const float angle = seconds * 0.12f;
-        // 相机贴近场景：视野外大量实例被视锥剔除
-        camera.setPosition({std::sin(angle) * 20.0f, 8.0f, std::cos(angle) * 20.0f});
+        const float angle = options.snap_test ? 0.0f : seconds * 0.12f;
+        // 相机贴近场景：视野外大量实例被视锥剔除。
+        // snap-test：固定机位 + 1mm 抖动，验证 texel snapping 后级联矩阵保持稳定。
+        const float jitter = options.snap_test && (frame % 2 == 1) ? 0.001f : 0.0f;
+        camera.setPosition({std::sin(angle) * 20.0f + jitter, 8.0f,
+                            std::cos(angle) * 20.0f});
         camera.setTarget({0.0f, 1.0f, 0.0f});
 
         if (!device->beginFrame()) {
@@ -276,6 +287,33 @@ int main(int argc, char** argv) {
             continue;
         }
         renderer.renderShadow(device->commandList(), scene, camera);
+
+        // snap-test：比较相邻帧（相机抖动 1mm）的级联 0 矩阵是否完全一致
+        if (options.snap_test) {
+            const auto& current = renderer.cascadeMatrices()[0];
+            if (has_previous_cascade) {
+                bool identical = true;
+                for (int column = 0; column < 4; ++column) {
+                    for (int row = 0; row < 4; ++row) {
+                        if (std::abs(current[column][row] - previous_cascade[column][row]) >
+                            1e-5f) {
+                            identical = false;
+                        }
+                    }
+                }
+                ++snap_compare_count;
+                if (identical) {
+                    ++snap_stable_count;
+                }
+            }
+            previous_cascade = current;
+            has_previous_cascade = true;
+            if (snap_compare_count == 180) {
+                OW_LOG_INFO("snap-test：相机抖动 1mm 下级联矩阵稳定 {}/{} 帧",
+                            snap_stable_count, snap_compare_count);
+            }
+        }
+
         device->beginSwapchainPass();
         if (overlay) {
             overlay->beginFrame();

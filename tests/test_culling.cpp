@@ -138,7 +138,85 @@ int main() {
         check(all_inside, "光源正交矩阵覆盖全部级联角点");
     }
 
-    // 6. 退化输入防护
+    // 6. texel snapping：光空间中心对齐到纹素网格，且只平移不改旋转
+    {
+        const glm::vec3 center(0.123f, 0.456f, 0.0f);
+        const float radius = 10.0f;
+        constexpr std::uint32_t kResolution = 2048;
+        const float texel = 2.0f * radius / static_cast<float>(kResolution);
+        const glm::mat4 view = glm::lookAt(center + glm::vec3(0.0f, 20.0f, 0.0f), center,
+                                           glm::vec3(0.0f, 0.0f, 1.0f));
+        const glm::mat4 snapped = snapLightViewToTexels(view, center, radius, kResolution);
+        const glm::vec3 snapped_center = glm::vec3(snapped * glm::vec4(center, 1.0f));
+        const float qx = snapped_center.x / texel;
+        const float qy = snapped_center.y / texel;
+        check(near(qx, std::round(qx), 1e-3f), "光空间中心 x 对齐到纹素网格");
+        check(near(qy, std::round(qy), 1e-3f), "光空间中心 y 对齐到纹素网格");
+        bool rotation_preserved = true;
+        for (int column = 0; column < 3; ++column) {
+            for (int row = 0; row < 3; ++row) {
+                if (!near(view[column][row], snapped[column][row], 1e-5f)) {
+                    rotation_preserved = false;
+                }
+            }
+        }
+        check(rotation_preserved, "对齐只做平移不改旋转");
+        check(near(snapped_center.z, glm::vec3(view * glm::vec4(center, 1.0f)).z, 1e-5f),
+              "深度方向不受对齐影响");
+
+        // 相机在纹素内微移：对齐后的量化格保持不变（阴影稳定）
+        const float initial_qx = std::floor(snapped_center.x / texel);
+        const float initial_qy = std::floor(snapped_center.y / texel);
+        bool stable = true;
+        for (const float fraction : {0.1f, 0.2f, 0.4f}) {
+            const glm::vec3 moved = center + glm::vec3(fraction * texel, 0.0f, 0.0f);
+            const glm::mat4 moved_view = glm::lookAt(moved + glm::vec3(0.0f, 20.0f, 0.0f),
+                                                     moved, glm::vec3(0.0f, 0.0f, 1.0f));
+            const glm::mat4 moved_snapped =
+                snapLightViewToTexels(moved_view, moved, radius, kResolution);
+            const glm::vec3 moved_center = glm::vec3(moved_snapped * glm::vec4(moved, 1.0f));
+            if (std::floor(moved_center.x / texel) != initial_qx ||
+                std::floor(moved_center.y / texel) != initial_qy) {
+                stable = false;
+            }
+        }
+        check(stable, "纹素内相机移动保持对齐格不变");
+    }
+
+    // 7. 对齐后的正交矩阵仍覆盖全部角点
+    {
+        const FrustumCorners corners =
+            computeFrustumCorners(glm::vec3(0.0f, 3.0f, 8.0f),
+                                  glm::normalize(glm::vec3(0.0f, -0.2f, -1.0f)),
+                                  glm::vec3(0.0f, 1.0f, 0.0f), glm::radians(60.0f),
+                                  16.0f / 9.0f, 0.1f, 40.0f);
+        const glm::mat4 snapped = makeLightOrthoSnapped(corners, glm::vec3(0.3f, 0.9f, 0.2f),
+                                                        2048);
+        bool all_inside = true;
+        for (const glm::vec3& corner : corners.corners_) {
+            const glm::vec4 clip = snapped * glm::vec4(corner, 1.0f);
+            const glm::vec3 ndc = glm::vec3(clip) / clip.w;
+            if (!(ndc.x >= -1.02f && ndc.x <= 1.02f && ndc.y >= -1.02f && ndc.y <= 1.02f &&
+                  ndc.z >= -0.01f && ndc.z <= 1.01f)) {
+                all_inside = false;
+            }
+        }
+        check(all_inside, "对齐矩阵覆盖全部级联角点");
+
+        // 对齐版与原版旋转一致（仅平移）
+        const glm::mat4 original = makeLightOrtho(corners, glm::vec3(0.3f, 0.9f, 0.2f));
+        bool same_rotation = true;
+        for (int column = 0; column < 3; ++column) {
+            for (int row = 0; row < 3; ++row) {
+                if (!near(original[column][row], snapped[column][row], 1e-4f)) {
+                    same_rotation = false;
+                }
+            }
+        }
+        check(same_rotation, "对齐版与原始版旋转一致");
+    }
+
+    // 8. 退化输入防护
     {
         const Frustum empty{};
         check(empty.intersectsSphere(glm::vec3(0.0f), 1.0f), "零平面视锥不误判剔除");

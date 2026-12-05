@@ -76,6 +76,39 @@ void computeCornersBounds(const FrustumCorners& corners, glm::vec3& center,
     radius = std::max(radius, 0.05f);
 }
 
+glm::mat4 snapLightViewToTexels(const glm::mat4& light_view, const glm::vec3& world_center,
+                                float radius, std::uint32_t resolution) noexcept {
+    if (resolution == 0 || !(radius > 0.0f)) {
+        return light_view;
+    }
+    const float texel_world = 2.0f * radius / static_cast<float>(resolution);
+    if (!(texel_world > 0.0f)) {
+        return light_view;
+    }
+    const glm::vec3 center_light = glm::vec3(light_view * glm::vec4(world_center, 1.0f));
+    const float snapped_x = std::floor(center_light.x / texel_world) * texel_world;
+    const float snapped_y = std::floor(center_light.y / texel_world) * texel_world;
+    // 对齐平移只作用于光空间 x/y；z（深度方向）保持不变
+    const glm::vec3 delta(snapped_x - center_light.x, snapped_y - center_light.y, 0.0f);
+    return glm::translate(glm::mat4(1.0f), -delta) * light_view;
+}
+
+glm::mat4 makeLightOrthoSnapped(const FrustumCorners& corners, const glm::vec3& light_dir,
+                                std::uint32_t resolution) noexcept {
+    glm::vec3 center(0.0f);
+    float radius = 0.0f;
+    computeCornersBounds(corners, center, radius);
+    const glm::vec3 light = glm::normalize(light_dir);
+    const glm::vec3 up = std::abs(glm::dot(light, glm::vec3(0.0f, 1.0f, 0.0f))) > 0.99f
+                             ? glm::vec3(0.0f, 0.0f, 1.0f)
+                             : glm::vec3(0.0f, 1.0f, 0.0f);
+    const glm::mat4 view = glm::lookAt(center + light * (radius * 2.0f), center, up);
+    const glm::mat4 snapped_view = snapLightViewToTexels(view, center, radius, resolution);
+    const glm::mat4 projection =
+        glm::ortho(-radius, radius, -radius, radius, 0.05f, radius * 4.0f);
+    return projection * snapped_view;
+}
+
 glm::mat4 makeLightOrtho(const FrustumCorners& corners, const glm::vec3& light_dir) noexcept {
     glm::vec3 center(0.0f);
     float radius = 0.0f;

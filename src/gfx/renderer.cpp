@@ -788,7 +788,9 @@ void Renderer::renderShadow(rhi::CommandList& commands, const scene::Scene& scen
         const FrustumCorners corners = computeFrustumCorners(
             camera.position(), forward, camera.up(), glm::radians(camera.fovYDegrees()),
             camera.aspectRatio(), previous_split, splits[cascade]);
-        const glm::mat4 light_vp = makeLightOrtho(corners, sun_direction_);
+        // 光空间纹素对齐：相机移动时阴影纹素采样保持稳定（消除抖动）
+        const glm::mat4 light_vp = makeLightOrthoSnapped(
+            corners, sun_direction_, static_cast<std::uint32_t>(kShadowCascadeResolution));
         // 图集象限映射：NDC 缩放 0.5 + 平移；渲染与采样使用同一矩阵
         glm::mat4 atlas(1.0f);
         atlas[0][0] = 0.5f;

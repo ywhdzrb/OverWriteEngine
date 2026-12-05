@@ -80,6 +80,11 @@ public:
         return last_stats_;
     }
 
+    // 最近一帧的级联光源矩阵（含图集映射；调试/热重载验证用）
+    [[nodiscard]] const std::array<glm::mat4, 4>& cascadeMatrices() const noexcept {
+        return cascade_matrices_;
+    }
+
     // 重新加载着色器并重建全部管线（主线程；内部先等待 GPU 空闲）。
     // 任一管线创建失败时恢复旧管线并抛异常，保证渲染不中断。
     void reloadShaders(std::string_view shader_dir);
