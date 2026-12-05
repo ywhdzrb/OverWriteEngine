@@ -1,0 +1,29 @@
+#version 450
+// GI 时间累积（GPU 双缓冲链路）：
+// 读取历史累积纹理 + 当前帧 GI 噪声，钳制后按 alpha 混合写回另一张纹理。
+// 绑定：0 = 当前帧 GI（vec4 数组）、1 = 历史累积（rgba8 storage image）、
+//       2 = 输出累积（rgba8 storage image）；push = alpha + 纹理尺寸。
+layout(local_size_x = 8, local_size_y = 8) in;
+
+layout(set = 0, binding = 0) readonly buffer CurrentGi { vec4 current_values[]; };
+layout(set = 0, binding = 1, rgba8) uniform image2D history_image;
+layout(set = 0, binding = 2, rgba8) uniform image2D output_image;
+
+layout(push_constant) uniform Push {
+    float alpha;
+    vec2 size;
+} push;
+
+void main() {
+    const ivec2 pixel = ivec2(gl_GlobalInvocationID.xy);
+    if (pixel.x >= int(push.size.x) || pixel.y >= int(push.size.y)) {
+        return;
+    }
+    const int width = int(push.size.x);
+    const vec4 current_value = current_values[pixel.y * width + pixel.x];
+    // 历史钳制：限制在当前值 ±0.5（抑制拖影/噪声离群）
+    vec4 history = imageLoad(history_image, pixel);
+    history = clamp(history, current_value - vec4(0.5), current_value + vec4(0.5));
+    const vec4 accumulated = mix(history, current_value, clamp(push.alpha, 0.0, 1.0));
+    imageStore(output_image, pixel, accumulated);
+}

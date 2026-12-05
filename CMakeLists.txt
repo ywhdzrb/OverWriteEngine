@@ -181,7 +181,8 @@ foreach(shader_file shaders/object.vert shaders/object.frag shaders/skinned.vert
         shaders/software_raster_cluster.comp
         shaders/raster_compare.vert shaders/raster_compare.frag
         shaders/software_raster_tile.comp
-        shaders/triangle_compact.comp shaders/software_raster_fifo.comp)
+        shaders/triangle_compact.comp shaders/software_raster_fifo.comp
+        shaders/gi_accumulate.comp)
     get_filename_component(shader_name ${shader_file} NAME)
     set(spirv_file ${OW_SHADER_DIR}/${shader_name}.spv)
     add_custom_command(
@@ -440,6 +441,14 @@ if(BUILD_TESTING)
     target_link_libraries(test_physics_shapes_joints PRIVATE ow_engine)
     target_compile_options(test_physics_shapes_joints PRIVATE ${OW_WARNINGS})
     add_test(NAME test_physics_shapes_joints COMMAND test_physics_shapes_joints)
+
+    add_executable(test_gi_accumulation tests/test_gi_accumulation.cpp)
+    target_link_libraries(test_gi_accumulation PRIVATE ow_engine)
+    target_compile_options(test_gi_accumulation PRIVATE ${OW_WARNINGS})
+    target_compile_definitions(test_gi_accumulation PRIVATE
+        OW_SHADER_DIR="${OW_SHADER_DIR}"
+    )
+    add_test(NAME test_gi_accumulation COMMAND test_gi_accumulation)
 
     add_executable(test_gi_temporal tests/test_gi_temporal.cpp)
     target_link_libraries(test_gi_temporal PRIVATE ow_engine)
