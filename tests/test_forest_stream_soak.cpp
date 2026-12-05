@@ -239,6 +239,10 @@ int main() {
                                    .count());
         }
         streamer.waitAll();
+        // 最后一帧可能恰在分块切换间隙（旧块已卸载、新块未挂载，只剩地形）——
+        // 补渲染一帧稳定状态再统计 draw/opaque
+        last_stats = render_frame(kFrames + 30);
+        streamer.waitAll();
         const std::size_t rss_at_end = currentRssBytes();
         const std::uint64_t gpu_at_end = device->allocatedMemoryBytes();
         std::sort(frame_ms.begin(), frame_ms.end());
@@ -272,10 +276,7 @@ int main() {
               "流送实体数受控（相邻块保留上限）");
         check(last_stats.draw_calls_ > 0 && last_stats.draw_calls_ <= 200,
               "森林流送 draw call <= 200（实例化/合并生效）");
-        // 已知异常：当前实测 opaque=1（1540 个流送实体只画了 1 个），
-        // 疑似流送挂载实体在 render collect 中被跳过，待定位；先不阻断回归
-        std::printf("[WARN] forest_stream_soak opaque=%u（预期应在千级，疑似 bug 待查）\n",
-                    last_stats.opaque_);
+        check(last_stats.opaque_ >= 1000, "流送实体全部参与渲染（opaque 千级）");
         check(p95_ms < 150.0, "森林流送帧时 p95 < 150ms");
         check(rss_at_end < rss_after_warmup + 64u * 1024u * 1024u, "RSS 增长 < 64MB");
         check(gpu_at_end <= gpu_after_warmup + 1024u * 1024u, "GPU 显式分配无增长");
