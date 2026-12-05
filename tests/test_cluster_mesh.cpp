@@ -123,7 +123,7 @@ int main() {
         const auto depth_target = device->createRenderTarget(depth_desc);
 
         std::vector<std::byte> pixels;
-        const auto render_frame = [&]() {
+        const auto render_frame = [&](bool generate_hzb = false) {
             device->beginFrame();
             rhi::RenderTarget* targets[] = {color_target.get()};
             rhi::RenderPassDesc pass{};
@@ -135,6 +135,9 @@ int main() {
             const gfx::RendererStats stats =
                 renderer.render(device->commandList(), {128, 128}, scene, camera);
             device->commandList().endPass();
+            if (generate_hzb) {
+                renderer.generateClusterHzb(device->commandList(), *depth_target, {128, 128});
+            }
             device->endFrame();
             device->waitIdle();
             return stats;
@@ -203,6 +206,50 @@ int main() {
             check(pixels.size() == normal_pixels.size() &&
                       std::memcmp(pixels.data(), normal_pixels.data(), pixels.size()) == 0,
                   "GPU 剔除路径与 CPU 路径像素完全一致");
+        }
+
+        // 3.6 HZB 遮挡剔除：在相机与 cluster 平面之间放遮挡平面，
+        //     生成 HZB 后 cluster 应被遮挡剔除，且画面与剔除前一致（本来不可见）
+        {
+            auto occluder_mesh = gfx::Mesh::createPlane(*device, 20.0f);
+            auto occluder_material = std::make_shared<gfx::Material>();
+            occluder_material->base_color_ = glm::vec3(0.5f);
+            const auto occluder_handle = scene.createEntity();
+            scene::Entity* occluder = scene.getEntity(occluder_handle);
+            occluder->transform().position_ = glm::vec3(4.0f, 10.0f, 4.0f);
+            occluder->add<gfx::MeshComponent>(occluder_mesh, occluder_material, "plane",
+                                              "occluder");
+
+            // 恢复全景相机（16 个 cluster 都在视锥内）
+            camera.setPosition({4.0f, 12.0f, 12.0f});
+            camera.setTarget({4.0f, 0.0f, 4.0f});
+            render_frame();
+            const std::uint32_t count_all = renderer.debugClusterVisibleCount(handle);
+            check(count_all == 16, "HZB 遮挡前：cluster 全部可见");
+
+            // 第一帧生成 HZB（含遮挡平面深度），下一帧剔除才会使用
+            render_frame(true);
+            render_frame();
+            const std::uint32_t count_occluded = renderer.debugClusterVisibleCount(handle);
+            device->readTexture(*color_target, pixels);
+            const std::vector<std::byte> occluded_pixels = pixels;
+
+            // 移除 cluster 实体后再渲染（纯遮挡平面），用于像素对照
+            entity->setVisible(false);
+            render_frame();
+            device->readTexture(*color_target, normal_pixels);
+            entity->setVisible(true);
+
+            std::printf("[INFO] HZB 遮挡：可见 %u / 16\n", count_occluded);
+            check(count_occluded < count_all, "HZB 遮挡剔除生效（可见 cluster 减少）");
+            check(occluded_pixels.size() == normal_pixels.size() &&
+                      std::memcmp(occluded_pixels.data(), normal_pixels.data(),
+                                  occluded_pixels.size()) == 0,
+                  "HZB 遮挡剔除后像素与无 cluster 场景一致（剔除不改变画面）");
+
+            // 移除遮挡物，恢复后续用例场景
+            scene.destroyEntity(occluder_handle);
+            scene.collect();
         }
 
         // 4. 相机背对平面：全部 cluster 剔除，无绘制

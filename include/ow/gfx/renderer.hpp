@@ -146,6 +146,11 @@ public:
     // 调试：读回某实体最近一次 GPU 剔除的可见 cluster 数（需 waitIdle 后调用）
     [[nodiscard]] std::uint32_t debugClusterVisibleCount(life::Handle<scene::Entity> handle);
 
+    // 生成 cluster 遮挡剔除用的 HZB（32x32 缩减深度）。
+    // 必须在场景 pass 的 endPass 之后、该深度目标被下一帧复用之前调用。
+    void generateClusterHzb(rhi::CommandList& commands, rhi::Texture& depth_texture,
+                            rhi::Extent2D depth_size);
+
     // 方向光级联阴影：在 beginFrame 之后、场景 pass 之前调用（内部完成深度 pass）。
     // 以相机视锥计算 4 级级联，渲染到 4096 图集的 4 个象限；调用后场景绘制会采样阴影。
     void renderShadow(rhi::CommandList& commands, const scene::Scene& scene,
@@ -258,11 +263,11 @@ private:
 
     // 计算全部蒙皮实例的关节矩阵并上传到本帧槽位（render/renderShadow 前调用）
     void prepareSkinnedJoints();
-    // 虚拟几何（Nanite 风格）：逐 cluster 视锥剔除后间接绘制（CPU 或 GPU 路径）
+    // 虚拟几何（Nanite 风格）：逐 cluster 视锥/遮挡剔除后间接绘制（CPU 或 GPU 路径）
     void drawClusterItems(rhi::CommandList& commands, const Frustum& view_frustum,
-                          RendererStats& stats);
+                          const glm::mat4& view_projection, RendererStats& stats);
     void drawClusterItemsGpu(rhi::CommandList& commands, const Frustum& view_frustum,
-                             RendererStats& stats);
+                             const glm::mat4& view_projection, RendererStats& stats);
 
     // 每实体的 GPU 剔除资源（cluster 数据 / 间接命令 / 可见计数）
     struct GpuCluster {
@@ -280,8 +285,11 @@ private:
         life::Handle<scene::Entity> handle, const MeshComponent& component);
 
     static constexpr std::uint32_t kMaxGpuClusterEntities = 64;
+    static constexpr std::uint32_t kClusterHzbSize = 32;
     bool gpu_cluster_culling_ = false;
     std::unique_ptr<rhi::Pipeline> cluster_cull_pipeline_;
+    std::unique_ptr<rhi::Pipeline> cluster_hzb_pipeline_;
+    std::unique_ptr<rhi::Buffer> cluster_hzb_buffer_;
     std::vector<std::unique_ptr<rhi::Buffer>> cluster_planes_buffers_;
     std::unordered_map<life::Handle<scene::Entity>, ClusterGpuResources, EntityHandleHash>
         cluster_resources_;

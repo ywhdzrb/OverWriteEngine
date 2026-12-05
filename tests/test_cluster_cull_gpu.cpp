@@ -161,32 +161,55 @@ int main() {
         count_desc.dynamic_ = true;
         const auto count_buffer = device->createBuffer(count_desc);
 
+        // HZB 缓冲：32x32 缩减深度（初始 1.0 = 无遮挡）
+        std::vector<float> hzb_data(32 * 32, 1.0f);
+        rhi::BufferDesc hzb_desc{};
+        hzb_desc.usage_ = rhi::BufferUsage::Storage;
+        hzb_desc.data_ = std::as_bytes(std::span(hzb_data));
+        hzb_desc.dynamic_ = true;
+        const auto hzb_buffer = device->createBuffer(hzb_desc);
+
         const std::vector<std::byte> spirv = loadSpirv("cluster_cull.comp.spv");
         rhi::ComputePipelineDesc pipeline_desc{};
         pipeline_desc.computeShader_ = spirv;
-        pipeline_desc.storage_buffer_count_ = 4;
-        pipeline_desc.pushConstantSize_ = static_cast<std::uint32_t>(sizeof(glm::mat4));
+        pipeline_desc.storage_buffer_count_ = 5;
+        pipeline_desc.pushConstantSize_ = static_cast<std::uint32_t>(sizeof(glm::mat4) * 2);
         const std::unique_ptr<rhi::Pipeline> pipeline =
             device->createComputePipeline(pipeline_desc);
 
-        const glm::mat4 model{1.0f};
-        device->beginFrame();
-        rhi::CommandList& cmd = device->commandList();
-        cmd.bindComputePipeline(*pipeline);
-        cmd.bindComputeStorageBuffer(*cluster_buffer, 0);
-        cmd.bindComputeStorageBuffer(*plane_buffer, 1);
-        cmd.bindComputeStorageBuffer(*command_buffer, 2);
-        cmd.bindComputeStorageBuffer(*count_buffer, 3);
-        cmd.pushConstants(&model, static_cast<std::uint32_t>(sizeof(model)));
-        cmd.dispatch(1, 1, 1);
-        cmd.computeBarrier();
-        device->endFrame();
-        device->waitIdle();
+        struct PushData {
+            glm::mat4 view_projection_;
+            glm::mat4 model_;
+        };
+        PushData push{};
+        push.view_projection_ = camera.projectionMatrix() * camera.viewMatrix();
+        push.model_ = glm::mat4(1.0f);
 
-        std::uint32_t gpu_count = 0;
-        count_buffer->readRange(std::as_writable_bytes(std::span(&gpu_count, 1)), 0);
-        check(gpu_count == expected.size(), "GPU 可见 cluster 数与 CPU 视锥测试一致");
-        check(gpu_count > 0 && gpu_count < clusters.size(), "部分 cluster 被剔除");
+        const auto dispatch_cull = [&]() {
+            const std::uint32_t zero = 0;
+            count_buffer->updateRange(std::as_bytes(std::span(&zero, 1)), 0);
+            device->beginFrame();
+            rhi::CommandList& cmd = device->commandList();
+            cmd.bindComputePipeline(*pipeline);
+            cmd.bindComputeStorageBuffer(*cluster_buffer, 0);
+            cmd.bindComputeStorageBuffer(*plane_buffer, 1);
+            cmd.bindComputeStorageBuffer(*command_buffer, 2);
+            cmd.bindComputeStorageBuffer(*count_buffer, 3);
+            cmd.bindComputeStorageBuffer(*hzb_buffer, 4);
+            cmd.pushConstants(&push, static_cast<std::uint32_t>(sizeof(push)));
+            cmd.dispatch(1, 1, 1);
+            cmd.computeBarrier();
+            device->endFrame();
+            device->waitIdle();
+            std::uint32_t count = 0;
+            count_buffer->readRange(std::as_writable_bytes(std::span(&count, 1)), 0);
+            return count;
+        };
+
+        // 场景 A：HZB 全 1.0（无遮挡）→ 与 CPU 视锥测试一致
+        const std::uint32_t gpu_count = dispatch_cull();
+        check(gpu_count == expected.size(), "HZB 无遮挡时 GPU 可见 cluster 数与 CPU 视锥测试一致");
+        check(gpu_count > 0 && gpu_count < clusters.size(), "部分 cluster 被视锥剔除");
 
         std::vector<std::uint32_t> gpu_commands(commands.size(), 0);
         command_buffer->readRange(std::as_writable_bytes(std::span(gpu_commands)), 0);
@@ -201,6 +224,18 @@ int main() {
             }
         }
         check(actual == expected, "GPU 间接命令集合与 CPU 可见 cluster 一致");
+
+        // 场景 B：HZB 全 0（表面紧贴近平面）→ 遮挡剔除生效，可见数减少
+        std::fill(hzb_data.begin(), hzb_data.end(), 0.0f);
+        hzb_buffer->updateRange(std::as_bytes(std::span(hzb_data)), 0);
+        const std::uint32_t occluded_count = dispatch_cull();
+        std::printf("[INFO] HZB 全 0 时可见 cluster：%u / 16\n", occluded_count);
+        check(occluded_count < gpu_count, "HZB 遮挡剔除生效（可见数减少）");
+
+        // 场景 C：HZB 全 1.0 → 恢复到视锥结果（遮挡不误剔）
+        std::fill(hzb_data.begin(), hzb_data.end(), 1.0f);
+        hzb_buffer->updateRange(std::as_bytes(std::span(hzb_data)), 0);
+        check(dispatch_cull() == gpu_count, "HZB 全 1.0 时恢复视锥可见数（无误剔）");
 
         if (g_failures == 0) {
             std::printf("[OK] cluster_cull_gpu 全部用例通过\n");

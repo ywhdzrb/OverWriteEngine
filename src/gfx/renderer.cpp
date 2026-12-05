@@ -114,12 +114,31 @@ Renderer::Renderer(rhi::Device& device, std::string_view shader_dir,
             readBinaryFile(std::format("{}/cluster_cull.comp.spv", shader_dir));
         rhi::ComputePipelineDesc desc{};
         desc.computeShader_ = code;
-        desc.storage_buffer_count_ = 4;
+        desc.storage_buffer_count_ = 5;  // cluster/planes/commands/count/hzb
         desc.max_descriptor_sets_ = kMaxGpuClusterEntities;
-        desc.pushConstantSize_ = static_cast<std::uint32_t>(sizeof(glm::mat4));
+        desc.pushConstantSize_ = static_cast<std::uint32_t>(sizeof(glm::mat4) * 2);
         cluster_cull_pipeline_ = device_.createComputePipeline(desc);
     } catch (...) {
         cluster_cull_pipeline_ = nullptr;  // 缺少计算着色器时回退 CPU 剔除
+    }
+    // cluster 遮挡剔除 HZB 生成管线（深度 → 32x32 缩减深度）
+    try {
+        const std::vector<std::byte> hzb_code =
+            readBinaryFile(std::format("{}/hzb.comp.spv", shader_dir));
+        rhi::ComputePipelineDesc hzb_desc{};
+        hzb_desc.computeShader_ = hzb_code;
+        hzb_desc.storage_buffer_count_ = 1;
+        hzb_desc.sampled_texture_ = true;
+        hzb_desc.pushConstantSize_ = static_cast<std::uint32_t>(sizeof(glm::uvec2) * 2);
+        cluster_hzb_pipeline_ = device_.createComputePipeline(hzb_desc);
+        std::vector<float> ones(kClusterHzbSize * kClusterHzbSize, 1.0f);
+        rhi::BufferDesc hzb_buffer_desc{};
+        hzb_buffer_desc.usage_ = rhi::BufferUsage::Storage;
+        hzb_buffer_desc.data_ = std::as_bytes(std::span(ones));
+        hzb_buffer_desc.dynamic_ = true;  // 主机初始化 1.0（无遮挡）
+        cluster_hzb_buffer_ = device_.createBuffer(hzb_buffer_desc);
+    } catch (...) {
+        cluster_hzb_pipeline_ = nullptr;
     }
     {
         std::array<glm::vec4, 6> zero_planes{};
@@ -610,8 +629,9 @@ RendererStats Renderer::render(rhi::CommandList& commands, rhi::Extent2D extent,
         ++stats.opaque_;
     }
 
-    // 虚拟几何：逐 cluster 视锥剔除 + 间接绘制（不透明，阶段 1）
-    drawClusterItems(commands, view_frustum, stats);
+    // 虚拟几何：逐 cluster 视锥/遮挡剔除 + 间接绘制（不透明）
+    drawClusterItems(commands, view_frustum,
+                     camera.projectionMatrix() * camera.viewMatrix(), stats);
 
     // 蒙皮不透明：GPU 蒙皮顶点着色，关节矩阵按帧槽上传
     drawSkinnedItems(commands, stats);
@@ -1655,9 +1675,9 @@ static_assert(sizeof(ShadowPushConstants) == 128, "阴影推送常量必须为 1
 } // namespace
 
 void Renderer::drawClusterItems(rhi::CommandList& commands, const Frustum& view_frustum,
-                                RendererStats& stats) {
+                                const glm::mat4& view_projection, RendererStats& stats) {
     if (gpu_cluster_culling_ && cluster_cull_pipeline_ != nullptr) {
-        drawClusterItemsGpu(commands, view_frustum, stats);
+        drawClusterItemsGpu(commands, view_frustum, view_projection, stats);
         return;
     }
     rhi::Buffer* indirect = cluster_indirect_buffers_[device_.frameSlot()].get();
@@ -1783,8 +1803,24 @@ std::uint32_t Renderer::debugClusterVisibleCount(life::Handle<scene::Entity> han
     return count;
 }
 
+void Renderer::generateClusterHzb(rhi::CommandList& commands, rhi::Texture& depth_texture,
+                                  rhi::Extent2D depth_size) {
+    if (cluster_hzb_pipeline_ == nullptr || cluster_hzb_buffer_ == nullptr) {
+        return;
+    }
+    commands.bindComputePipeline(*cluster_hzb_pipeline_);
+    commands.bindComputeStorageBuffer(*cluster_hzb_buffer_, 0);
+    commands.bindComputeTexture(depth_texture, 1);
+    const glm::uvec2 sizes[2] = {glm::uvec2(kClusterHzbSize, kClusterHzbSize),
+                                 glm::uvec2(depth_size.width_, depth_size.height_)};
+    commands.pushConstants(sizes, static_cast<std::uint32_t>(sizeof(sizes)));
+    const std::uint32_t groups = (kClusterHzbSize + 7U) / 8U;
+    commands.dispatch(groups, groups, 1);
+    commands.computeBarrier();
+}
+
 void Renderer::drawClusterItemsGpu(rhi::CommandList& commands, const Frustum& view_frustum,
-                                   RendererStats& stats) {
+                                   const glm::mat4& view_projection, RendererStats& stats) {
     std::vector<const DrawItem*> items;
     for (const DrawItem& item : opaque_items_) {
         if (item.cluster_component_ != nullptr && !item.cluster_component_->clusters_.empty()) {
@@ -1799,7 +1835,7 @@ void Renderer::drawClusterItemsGpu(rhi::CommandList& commands, const Frustum& vi
     if (items.size() > kMaxGpuClusterEntities) {
         // 超出预分配描述符集槽位：本帧回退 CPU 逐簇剔除
         gpu_cluster_culling_ = false;
-        drawClusterItems(commands, view_frustum, stats);
+        drawClusterItems(commands, view_frustum, view_projection, stats);
         gpu_cluster_culling_ = true;
         return;
     }
@@ -1821,7 +1857,15 @@ void Renderer::drawClusterItemsGpu(rhi::CommandList& commands, const Frustum& vi
         commands.bindComputeStorageBuffer(planes, 1, slot);
         commands.bindComputeStorageBuffer(*resources.commands_, 2, slot);
         commands.bindComputeStorageBuffer(*resources.count_, 3, slot);
-        commands.pushConstants(&item->model_, static_cast<std::uint32_t>(sizeof(glm::mat4)));
+        if (cluster_hzb_buffer_ != nullptr) {
+            commands.bindComputeStorageBuffer(*cluster_hzb_buffer_, 4, slot);
+        }
+        struct ClusterCullPush {
+            glm::mat4 view_projection_;
+            glm::mat4 model_;
+        };
+        const ClusterCullPush cull_push{view_projection, item->model_};
+        commands.pushConstants(&cull_push, static_cast<std::uint32_t>(sizeof(cull_push)));
         commands.dispatch(1, 1, 1);
         ++slot;
     }
