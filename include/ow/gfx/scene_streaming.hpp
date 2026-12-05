@@ -1,0 +1,99 @@
+// 场景分块流送：按相机位置加载/卸载场景文件分块。
+// 职责：大世界的区域流送——后台解析分块、主线程增量挂载、按引用计数释放资产。
+// 设计：
+//   - 分块 = 中心/触发半径/场景 JSON 文件（saveScene 格式）
+//   - update() 主线程按距离决定加载/卸载；加载中（Loading）不重复提交
+//   - 后台：loadSceneFile 到临时 Scene 并提取实体模板（纯 CPU，不触碰 GPU/主场景）
+//   - 主线程：按资产名解析共享资产、创建实体、持有 shared_ptr（引用计数）
+//   - 卸载：destroyEntity 全部实体并清空引用；引用归零时资产随 shared_ptr 释放
+//   - 加载失败：状态回到 Unloaded，下个 update 可重试
+// 线程安全：update/addCell 主线程调用；后台任务经 AsyncLoader 完成回调在主线程执行。
+// 生命周期：析构自动 waitAll；scene/assets 必须活得比流送器久。
+
+#pragma once
+
+#include <cstddef>
+#include <exception>
+#include <memory>
+#include <string>
+#include <vector>
+
+#include <glm/glm.hpp>
+
+#include "ow/asset/async_loader.hpp"
+#include "ow/scene/scene.hpp"
+
+namespace ow {
+class TaskScheduler;
+}
+
+namespace ow::asset {
+class AssetManager;
+}
+
+namespace ow::gfx {
+
+class Mesh;
+class Material;
+
+class SceneStreamer {
+public:
+    struct Stats {
+        std::size_t loaded_cells_ = 0;
+        std::size_t loading_cells_ = 0;
+        std::size_t entities_ = 0;
+    };
+
+    SceneStreamer(TaskScheduler& scheduler, scene::Scene& scene,
+                  asset::AssetManager& assets);
+    ~SceneStreamer();
+
+    SceneStreamer(const SceneStreamer&) = delete;
+    SceneStreamer& operator=(const SceneStreamer&) = delete;
+    SceneStreamer(SceneStreamer&&) = delete;
+    SceneStreamer& operator=(SceneStreamer&&) = delete;
+
+    // 注册分块（仅登记，不加载）
+    void addCell(const glm::vec3& center, float radius, std::string scene_file);
+    [[nodiscard]] std::size_t cellCount() const noexcept;
+
+    // 主线程每帧调用：相机位置 → 加载/卸载决策
+    void update(const glm::vec3& camera_position, float load_radius, float unload_radius);
+
+    // 等待全部在途分块加载（测试/关闭）
+    void waitAll();
+
+    [[nodiscard]] Stats stats() const noexcept;
+
+private:
+    struct MountSpec {
+        scene::Transform transform_;
+        std::string mesh_asset_;
+        std::string material_asset_;
+    };
+
+    enum class CellState { Unloaded, Loading, Loaded };
+
+    struct Cell {
+        glm::vec3 center_{0.0f};
+        float radius_ = 0.0f;
+        std::string scene_file_;
+        CellState state_ = CellState::Unloaded;
+        // 实体组件的 shared_ptr 即资产引用计数：卸载销毁实体即释放
+        std::vector<life::Handle<scene::Entity>> entities_;
+    };
+
+    void submitLoad(std::size_t index);
+    void mount(std::size_t index, const std::vector<MountSpec>& specs);
+    void unload(std::size_t index) noexcept;
+    [[nodiscard]] static float distanceTo(const Cell& cell,
+                                          const glm::vec3& position) noexcept;
+
+    // cells_ 先声明、loader_ 后声明：析构逆序时 loader_ 先排空任务，Cell 数据仍存活
+    std::vector<std::unique_ptr<Cell>> cells_;
+    std::unique_ptr<asset::AsyncLoader> loader_;
+    scene::Scene& scene_;
+    asset::AssetManager& assets_;
+};
+
+} // namespace ow::gfx

@@ -115,6 +115,7 @@ add_library(ow_engine STATIC
     src/gfx/post_process.cpp
     src/gfx/mesh_batcher.cpp
     src/gfx/render_batch.cpp
+    src/gfx/scene_streaming.cpp
     src/gfx/frustum.cpp
     src/gfx/shadow_cascade.cpp
     src/gfx/renderer.cpp
@@ -323,6 +324,15 @@ target_compile_definitions(ow_model_viewer PRIVATE
     OW_ASSET_DIR="${CMAKE_CURRENT_SOURCE_DIR}/examples/assets"
 )
 
+# 场景流送示例：分块按相机距离加载/卸载
+add_executable(ow_streaming_demo examples/streaming_demo/main.cpp)
+target_link_libraries(ow_streaming_demo PRIVATE ow_engine imgui)
+target_compile_options(ow_streaming_demo PRIVATE ${OW_WARNINGS})
+add_dependencies(ow_streaming_demo ow_shaders)
+target_compile_definitions(ow_streaming_demo PRIVATE
+    OW_SHADER_DIR="${OW_SHADER_DIR}"
+)
+
 # 场景编辑器（最小版本）：实体列表 + 变换编辑 + 保存/加载
 add_executable(ow_editor_demo examples/editor_demo/main.cpp)
 target_link_libraries(ow_editor_demo PRIVATE ow_engine imgui)
@@ -395,6 +405,11 @@ if(BUILD_TESTING)
     target_link_libraries(test_hot_reload PRIVATE ow_engine)
     target_compile_options(test_hot_reload PRIVATE ${OW_WARNINGS})
     add_test(NAME test_hot_reload COMMAND test_hot_reload)
+
+    add_executable(test_streaming tests/test_streaming.cpp)
+    target_link_libraries(test_streaming PRIVATE ow_engine)
+    target_compile_options(test_streaming PRIVATE ${OW_WARNINGS})
+    add_test(NAME test_streaming COMMAND test_streaming)
 
     add_executable(test_async_assets tests/test_async_assets.cpp)
     target_link_libraries(test_async_assets PRIVATE ow_engine)
