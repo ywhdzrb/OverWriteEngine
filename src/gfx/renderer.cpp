@@ -735,16 +735,20 @@ void Renderer::drawSkinnedItems(rhi::CommandList& commands, RendererStats& stats
     bool pipeline_bound = false;
     bool bound_double_sided = false;
     bool bound_instanced = false;
+    bool bound_pbr = false;
     for (std::size_t group_index = 0; group_index < groups.size(); ++group_index) {
         const Group& group = groups[group_index];
         const Material& material = *group.material_;
         const bool double_sided = material.double_sided_;
         const bool instantiate = group.items_.size() >= 2;
+        const bool pbr = material.shading_ == ShadingModel::Pbr;
         if (!pipeline_bound || double_sided != bound_double_sided ||
-            instantiate != bound_instanced) {
+            instantiate != bound_instanced || pbr != bound_pbr) {
             if (instantiate) {
                 commands.bindPipeline(double_sided ? *skinned_instanced_double_
                                                    : *skinned_instanced_);
+            } else if (pbr) {
+                commands.bindPipeline(double_sided ? *skinned_pbr_double_ : *skinned_pbr_);
             } else {
                 commands.bindPipeline(double_sided ? *skinned_pipeline_double_
                                                    : *skinned_pipeline_);
@@ -752,6 +756,7 @@ void Renderer::drawSkinnedItems(rhi::CommandList& commands, RendererStats& stats
             pipeline_bound = true;
             bound_double_sided = double_sided;
             bound_instanced = instantiate;
+            bound_pbr = pbr;
         }
         commands.bindUniformBuffer(*frame_uniforms_[device_.frameSlot()]);
         commands.bindVertexBuffer(group.mesh_->vertexBuffer());
@@ -1308,10 +1313,11 @@ void Renderer::createPipelines(rhi::Device& device, std::string_view shader_dir)
             {.location_ = 5, .offset_ = static_cast<std::uint32_t>(offsetof(SkinnedVertex, weights_)),
              .componentCount_ = 4},
         };
-        const auto make_skinned_desc = [&](bool cull_back, bool transparent) {
+        const auto make_skinned_desc = [&](bool cull_back, bool transparent,
+                                           const std::vector<std::byte>& fragment) {
             rhi::PipelineDesc desc{};
             desc.vertexShader_ = skinned_vertex;
-            desc.fragmentShader_ = skinned_fragment;
+            desc.fragmentShader_ = fragment;
             desc.vertexLayout_ = {.stride_ = static_cast<std::uint32_t>(sizeof(SkinnedVertex)),
                                   .attributes_ = skinned_attributes};
             desc.depthTest_ = true;
@@ -1327,10 +1333,20 @@ void Renderer::createPipelines(rhi::Device& device, std::string_view shader_dir)
             }
             return desc;
         };
-        skinned_pipeline_ = device.createPipeline(make_skinned_desc(true, false));
-        skinned_pipeline_double_ = device.createPipeline(make_skinned_desc(false, false));
-        skinned_transparent_ = device.createPipeline(make_skinned_desc(false, true));
-        skinned_transparent_culled_ = device.createPipeline(make_skinned_desc(true, true));
+        skinned_pipeline_ = device.createPipeline(make_skinned_desc(true, false, skinned_fragment));
+        skinned_pipeline_double_ =
+            device.createPipeline(make_skinned_desc(false, false, skinned_fragment));
+        skinned_transparent_ =
+            device.createPipeline(make_skinned_desc(false, true, skinned_fragment));
+        skinned_transparent_culled_ =
+            device.createPipeline(make_skinned_desc(true, true, skinned_fragment));
+
+        // 蒙皮 PBR 片元（法线/ORM 贴图在 PBR 着色器生效）
+        const std::vector<std::byte> skinned_pbr_fragment =
+            readBinaryFile(std::format("{}/pbr.frag.spv", shader_dir));
+        skinned_pbr_ = device.createPipeline(make_skinned_desc(true, false, skinned_pbr_fragment));
+        skinned_pbr_double_ =
+            device.createPipeline(make_skinned_desc(false, false, skinned_pbr_fragment));
 
         // 实例化蒙皮：顶点属性 0-5 + 实例模型矩阵 6-9（binding 1）
         const std::vector<std::byte> skinned_instanced_vertex =

@@ -20,6 +20,7 @@
 
 #include <glm/glm.hpp>
 
+#include <algorithm>
 #include <array>
 #include <cstdio>
 #include <cstdlib>
@@ -300,6 +301,95 @@ int main() {
                 std::printf("[OK] render_smoke 贴图蒙皮：中心 R=%d G=%d B=%d，红色格子=%d\n",
                             textured_center[0], textured_center[1], textured_center[2],
                             has_red_pixels ? 1 : 0);
+            }
+        }
+
+        // 法线/ORM 贴图：同一 PBR 蒙皮模型渲染两次（无法线 vs 有法线），统计像素差异
+        {
+            const auto pbr_model = std::make_shared<ow::gfx::SkeletalModel>(
+                ow::gfx::loadSkeletalModel(std::string(OW_ASSET_DIR) +
+                                           "/models/FbxArmPbr.fbx"));
+            check(!pbr_model->parts_.empty(), "PBR FBX 网格块存在");
+            if (!pbr_model->parts_.empty()) {
+                const ow::gfx::SkinnedPart& part = pbr_model->parts_.front();
+                check(part.material_.normal_image_ != nullptr, "PBR FBX 法线贴图存在");
+                check(part.material_.metallic_roughness_image_ != nullptr, "PBR FBX ORM 贴图存在");
+                if (part.material_.normal_image_ != nullptr) {
+                    const auto& normal_image = *part.material_.normal_image_;
+                    const auto normal_texture = ow::gfx::Texture::create(
+                        *device, normal_image.pixels_, normal_image.width_,
+                        normal_image.height_, false);
+                    const auto pbr_mesh = ow::gfx::SkinnedMesh::create(*device, part);
+                    const auto pbr_animator = std::make_shared<ow::anim::Animator>();
+                    pbr_animator->setBoneCount(pbr_model->skeleton_.boneCount());
+                    pbr_animator->play(&pbr_model->clips_.front(), 0.0f);
+                    pbr_animator->update(0.3f);
+
+                    const auto pbr_material = std::make_shared<ow::gfx::Material>();
+                    pbr_material->shading_ = ow::gfx::ShadingModel::Pbr;
+                    pbr_material->base_color_ = glm::vec3(0.9f);
+                    pbr_material->metallic_ = 0.1f;
+                    pbr_material->roughness_ = 0.6f;
+
+                    ow::gfx::Camera pbr_camera;
+                    pbr_camera.setPerspective(45.0f, 0.1f, 100.0f);
+                    pbr_camera.setAspectRatio(1.0f);
+                    pbr_camera.setPosition({0.0f, 1.5f, 4.0f});
+                    pbr_camera.setTarget({0.0f, 1.2f, 0.0f});
+
+                    const auto render_pbr = [&](bool with_normal) {
+                        pbr_material->normal_ = with_normal ? normal_texture : nullptr;
+                        ow::scene::Scene pbr_scene;
+                        const auto pbr_handle = pbr_scene.createEntity();
+                        auto& pbr_component = pbr_scene.getEntity(pbr_handle)
+                                                  ->add<ow::gfx::SkinnedMeshComponent>();
+                        pbr_component.mesh_ = pbr_mesh;
+                        pbr_component.model_ = pbr_model;
+                        pbr_component.animator_ = pbr_animator;
+                        pbr_component.material_ = pbr_material;
+                        device->beginFrame();
+                        ow::rhi::RenderTarget* pbr_targets[] = {color_target.get()};
+                        ow::rhi::RenderPassDesc pbr_pass{};
+                        pbr_pass.color_targets_ = pbr_targets;
+                        pbr_pass.depth_target_ = depth_target.get();
+                        pbr_pass.clear_color_ = {.red_ = 0.05f, .green_ = 0.06f,
+                                                 .blue_ = 0.08f, .alpha_ = 1.0f};
+                        device->commandList().beginPass(pbr_pass);
+                        (void)renderer.render(device->commandList(), {256, 256}, pbr_scene,
+                                              pbr_camera);
+                        device->commandList().endPass();
+                        device->endFrame();
+                        device->waitIdle();
+                        device->readTexture(*color_target, pixels);
+                    };
+
+                    render_pbr(false);
+                    std::vector<std::byte> without_normal = pixels;
+                    render_pbr(true);
+                    int different = 0;
+                    int sampled = 0;
+                    for (int y = 0; y < 256; y += 4) {
+                        for (int x = 0; x < 256; x += 4) {
+                            const std::size_t index =
+                                (static_cast<std::size_t>(y) * 256 + x) * 4;
+                            const int dr = std::abs(static_cast<int>(pixels[index]) -
+                                                    static_cast<int>(without_normal[index]));
+                            const int dg = std::abs(static_cast<int>(pixels[index + 1]) -
+                                                    static_cast<int>(without_normal[index + 1]));
+                            const int db = std::abs(static_cast<int>(pixels[index + 2]) -
+                                                    static_cast<int>(without_normal[index + 2]));
+                            const int delta = std::max({dr, dg, db});
+                            if (delta > 10) {
+                                ++different;
+                            }
+                            ++sampled;
+                        }
+                    }
+                    check(sampled > 0, "法线对比采样数量");
+                    check(different > sampled * 2 / 100, "法线贴图改变光照（像素差异 >2%）");
+                    std::printf("[OK] render_smoke 法线贴图：差异像素 %d/%d\n", different,
+                                sampled);
+                }
             }
         }
     } catch (const std::exception& error) {

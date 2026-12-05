@@ -221,6 +221,8 @@ private:
     std::unique_ptr<rhi::Pipeline> skinned_transparent_culled_;
     std::unique_ptr<rhi::Pipeline> skinned_instanced_;
     std::unique_ptr<rhi::Pipeline> skinned_instanced_double_;
+    std::unique_ptr<rhi::Pipeline> skinned_pbr_;
+    std::unique_ptr<rhi::Pipeline> skinned_pbr_double_;
     std::array<std::unique_ptr<rhi::Buffer>, 2> skinned_instance_buffers_;
     std::uint32_t skinned_instance_capacity_ = 0;
     std::vector<glm::mat4> skinned_instance_matrices_;

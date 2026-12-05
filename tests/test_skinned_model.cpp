@@ -239,6 +239,40 @@ int main() {
         }
     }
 
+    // 9. FBX 法线/ORM 贴图
+    {
+        const ow::gfx::SkeletalModel pbr = ow::gfx::loadFbxSkeletalModel(
+            std::string(OW_ASSET_DIR) + "/models/FbxArmPbr.fbx");
+        check(!pbr.parts_.empty(), "PBR FBX 网格块存在");
+        if (!pbr.parts_.empty()) {
+            const ow::gfx::ModelMaterial& material = pbr.parts_.front().material_;
+            check(material.normal_image_ != nullptr, "FBX 法线贴图已提取");
+            check(material.metallic_roughness_image_ != nullptr, "FBX ORM 贴图已合成");
+            if (material.normal_image_ != nullptr) {
+                const auto& pixels = material.normal_image_->pixels_;
+                int bright_blue = 0;
+                int total = 0;
+                for (std::size_t i = 0; i + 3 < pixels.size(); i += 4) {
+                    ++total;
+                    if (static_cast<int>(pixels[i + 2]) > 128) {
+                        ++bright_blue;
+                    }
+                }
+                check(total > 0 && bright_blue * 2 > total, "法线贴图 B 通道主导");
+            }
+            if (material.metallic_roughness_image_ != nullptr) {
+                const auto& pixels = material.metallic_roughness_image_->pixels_;
+                check(pixels.size() >= 4, "ORM 贴图像素存在");
+                const int r = static_cast<int>(pixels[0]);
+                const int g = static_cast<int>(pixels[1]);
+                const int b = static_cast<int>(pixels[2]);
+                check(r >= 250, "ORM R 通道 AO 占位");
+                check(g >= 70 && g <= 85, "ORM G 通道 roughness 值");
+                check(b >= 180 && b <= 200, "ORM B 通道 metalness 值");
+            }
+        }
+    }
+
     if (g_failures == 0) {
         std::printf("[OK] skinned_model 全部用例通过\n");
         return 0;

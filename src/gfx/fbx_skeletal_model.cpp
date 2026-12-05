@@ -155,6 +155,70 @@ std::shared_ptr<ModelImage> extractTexture(const ufbx_scene* scene,
     return image;
 }
 
+// 合成 ORM 贴图：R = AO（暂用 1.0）、G = roughness 灰度、B = metalness 灰度。
+// 尺寸取 roughness（缺失则 metalness），最近邻缩放对齐。
+std::shared_ptr<ModelImage> buildOrmImage(const std::shared_ptr<ModelImage>& roughness,
+                                          const std::shared_ptr<ModelImage>& metalness) {
+    const ModelImage* source = roughness != nullptr ? roughness.get() : metalness.get();
+    if (source == nullptr || source->width_ == 0 || source->height_ == 0) {
+        return nullptr;
+    }
+    auto image = std::make_shared<ModelImage>();
+    image->width_ = source->width_;
+    image->height_ = source->height_;
+    image->pixels_.resize(static_cast<std::size_t>(image->width_) * image->height_ * 4U);
+
+    const auto sample_gray = [&](const std::shared_ptr<ModelImage>& texture, std::uint32_t x,
+                                 std::uint32_t y) -> std::uint8_t {
+        if (texture == nullptr || texture->width_ == 0 || texture->height_ == 0) {
+            return 255;
+        }
+        const std::uint32_t sx =
+            static_cast<std::uint32_t>(static_cast<std::uint64_t>(x) * texture->width_ /
+                                       image->width_);
+        const std::uint32_t sy =
+            static_cast<std::uint32_t>(static_cast<std::uint64_t>(y) * texture->height_ /
+                                       image->height_);
+        const std::size_t index =
+            (static_cast<std::size_t>(sy) * texture->width_ + sx) * 4U;
+        const int r = static_cast<int>(texture->pixels_[index]);
+        const int g = static_cast<int>(texture->pixels_[index + 1]);
+        const int b = static_cast<int>(texture->pixels_[index + 2]);
+        return static_cast<std::uint8_t>((r + g + b) / 3);
+    };
+
+    for (std::uint32_t y = 0; y < image->height_; ++y) {
+        for (std::uint32_t x = 0; x < image->width_; ++x) {
+            const std::size_t index =
+                (static_cast<std::size_t>(y) * image->width_ + x) * 4U;
+            image->pixels_[index] = static_cast<std::byte>(255);  // AO 占位
+            image->pixels_[index + 1] = static_cast<std::byte>(sample_gray(roughness, x, y));
+            image->pixels_[index + 2] = static_cast<std::byte>(sample_gray(metalness, x, y));
+            image->pixels_[index + 3] = static_cast<std::byte>(255);
+        }
+    }
+    return image;
+}
+
+// 判断贴图是否彩色（通道差异明显）：彩色 roughness 图通常是打包的 ORM 贴图
+bool imageIsColorful(const ModelImage& image) noexcept {
+    const std::size_t count = static_cast<std::size_t>(image.width_) * image.height_;
+    if (count == 0 || image.pixels_.size() < count * 4) {
+        return false;
+    }
+    const std::size_t step = std::max<std::size_t>(1, count / 512);
+    for (std::size_t i = 0; i < count; i += step) {
+        const std::byte* pixel = image.pixels_.data() + i * 4;
+        const int r = static_cast<int>(pixel[0]);
+        const int g = static_cast<int>(pixel[1]);
+        const int b = static_cast<int>(pixel[2]);
+        if (std::abs(r - g) > 24 || std::abs(g - b) > 24 || std::abs(r - b) > 24) {
+            return true;
+        }
+    }
+    return false;
+}
+
 ModelMaterial readMaterial(const ufbx_scene* scene, const ufbx_material* material,
                            std::string_view path) {
     ModelMaterial result;
@@ -177,6 +241,36 @@ ModelMaterial readMaterial(const ufbx_scene* scene, const ufbx_material* materia
     if (material->pbr.base_color.texture != nullptr) {
         result.albedo_image_ = extractTexture(scene, material->pbr.base_color.texture, path);
         // 有贴图时基色乘以贴图（FBX 常见语义：base_color 为因子）
+    }
+    if (material->fbx.normal_map.texture != nullptr) {
+        result.normal_image_ = extractTexture(scene, material->fbx.normal_map.texture, path);
+    }
+    const ufbx_texture* roughness_texture = material->pbr.roughness.texture;
+    const ufbx_texture* metalness_texture = material->pbr.metalness.texture;
+    // 同一纹理/同一文件同时驱动 roughness 与 metalness：视为已打包的 ORM 图（R=AO/G/B）
+    const bool packed_orm =
+        roughness_texture != nullptr && metalness_texture != nullptr &&
+        (roughness_texture == metalness_texture ||
+         (roughness_texture->file_index != UFBX_NO_INDEX &&
+          roughness_texture->file_index == metalness_texture->file_index));
+    if (packed_orm) {
+        result.metallic_roughness_image_ =
+            extractTexture(scene, roughness_texture, path);
+    } else {
+        const std::shared_ptr<ModelImage> roughness_image =
+            roughness_texture != nullptr ? extractTexture(scene, roughness_texture, path)
+                                         : nullptr;
+        const std::shared_ptr<ModelImage> metalness_image =
+            metalness_texture != nullptr ? extractTexture(scene, metalness_texture, path)
+                                         : nullptr;
+        if (metalness_image == nullptr && roughness_image != nullptr &&
+            imageIsColorful(*roughness_image)) {
+            // 只有一张彩色 roughness 贴图：视为已打包的 ORM 图直接使用
+            result.metallic_roughness_image_ = roughness_image;
+        } else if (roughness_image != nullptr || metalness_image != nullptr) {
+            result.metallic_roughness_image_ =
+                buildOrmImage(roughness_image, metalness_image);
+        }
     }
     return result;
 }
