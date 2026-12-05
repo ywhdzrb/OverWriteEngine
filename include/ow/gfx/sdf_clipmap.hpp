@@ -17,6 +17,7 @@
 #include <mutex>
 #include <span>
 #include <cstddef>
+#include <unordered_map>
 
 #include <glm/glm.hpp>
 
@@ -50,9 +51,14 @@ public:
 
     // 主线程每帧调用：应用已完成的重建；需要时提交新重建。
     // 返回 true 表示本次调用后 volume() 是新结果。
-    bool update(const glm::vec3& camera_position, std::span<const SdfMeshInstance> instances);
+    // dynamic_instance_ids：需要逐帧跟踪变换的实例稳定 ID（刚体/角色）。
+    // 相机未越过重建阈值、但其中任一实例变换变化时，在同一体积包围盒上
+    // 提交 delta 重建（只刷新旧/新 AABB 影响的体素）。
+    bool update(const glm::vec3& camera_position, std::span<const SdfMeshInstance> instances,
+                std::span<const std::uint64_t> dynamic_instance_ids = {});
     // 从场景常驻网格收集实例并提交（只有当前常驻数据进入 SDF）
-    bool update(const glm::vec3& camera_position, const scene::Scene& scene);
+    bool update(const glm::vec3& camera_position, const scene::Scene& scene,
+                std::span<const std::uint64_t> dynamic_instance_ids = {});
 
     // 阻塞等待在途重建并应用（测试/退出用）
     void wait();
@@ -72,6 +78,8 @@ public:
         std::size_t transformed_instances_ = 0;
         std::size_t rebuilt_instances_ = 0;
         std::size_t transformed_triangles_ = 0;
+        // 本次重建是否由动态实例（刚体/角色）触发
+        bool dynamic_update_ = false;
     };
 
     [[nodiscard]] const SdfVolume& volume() const noexcept { return *volume_; }
@@ -89,6 +97,7 @@ private:
         std::vector<SdfMeshInstance> instances_;  // 该体积对应的实例快照
         std::size_t signature_ = 0;
         RebuildStats stats_;
+        bool dynamic_ = false;
     };
 
     // 体积包围盒最小吸附到全局体素网格（保证相邻重建的体素中心重合）
@@ -97,7 +106,11 @@ private:
     [[nodiscard]] static std::size_t instanceSignature(
         std::span<const SdfMeshInstance> instances) noexcept;
     void submitBuild(const glm::vec3& center, std::span<const SdfMeshInstance> instances,
-                     std::size_t signature, bool allow_reuse);
+                     std::size_t signature, bool allow_reuse, bool dynamic = false);
+    // 任一被跟踪实例的变换相对当前体积快照发生变化（含新增/缺失）
+    [[nodiscard]] bool dynamicInstancesChanged(
+        std::span<const SdfMeshInstance> instances,
+        std::span<const std::uint64_t> dynamic_instance_ids) const;
     bool applyCompleted();
 
     TaskScheduler& scheduler_;
@@ -108,6 +121,8 @@ private:
     std::shared_ptr<CompletedVolume> completed_;
     // 当前体积对应的实例列表（跨格增量/内容签名的基准）
     std::vector<SdfMeshInstance> volume_instances_;
+    // 稳定 ID → volume_instances_ 下标（动态实例变换比较用）
+    std::unordered_map<std::uint64_t, std::size_t> volume_instance_lookup_;
     std::atomic<bool> ready_{false};
     std::atomic<bool> building_{false};
     std::size_t volume_signature_ = 0;

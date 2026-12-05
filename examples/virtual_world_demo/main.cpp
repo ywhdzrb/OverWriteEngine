@@ -259,6 +259,61 @@ int main(int argc, char** argv) {
             box_handles.push_back(handle);
         }
 
+        // Hinge：静态锚点 + 水平木板，重力使其绕 Z 轴摆下
+        const auto hinge_anchor_handle = scene.createEntity();
+        scene.getEntity(hinge_anchor_handle)->transform().position_ = {0.0f, 6.0f, 0.0f};
+        physics::BodyDesc anchor_desc{};
+        anchor_desc.shape_.half_extent_ = {0.1f, 0.1f, 0.1f};
+        anchor_desc.position_ = {0.0f, 6.0f, 0.0f};
+        anchor_desc.dynamic_ = false;
+        const physics::BodyId hinge_anchor = physics_world.createBody(anchor_desc, 100U);
+
+        const auto plank_handle = scene.createEntity();
+        auto& plank_entity = *scene.getEntity(plank_handle);
+        plank_entity.transform().position_ = {1.5f, 5.5f, 0.0f};
+        plank_entity.transform().scale_ = {3.0f, 0.3f, 0.4f};
+        auto& plank_component = plank_entity.add<gfx::MeshComponent>(
+            cube_mesh, cube_material_b, "cube", "cube_mat_b");
+        plank_component.clusters_ = dynamic_box_clusters;
+        physics::BodyDesc plank_desc{};
+        plank_desc.shape_.half_extent_ = {1.5f, 0.15f, 0.2f};
+        plank_desc.position_ = {1.5f, 5.5f, 0.0f};
+        plank_desc.friction_ = 0.4f;
+        plank_desc.restitution_ = 0.1f;
+        const physics::BodyId plank_body = physics_world.createBody(plank_desc, 101U);
+        physics::JointDesc hinge{};
+        hinge.type_ = physics::JointDesc::Type::Hinge;
+        hinge.body_a_ = hinge_anchor;
+        hinge.body_b_ = plank_body;
+        hinge.anchor_a_ = {0.0f, 5.5f, 0.0f};
+        hinge.anchor_b_ = {0.0f, 5.5f, 0.0f};
+        hinge.axis_ = {0.0f, 0.0f, 1.0f};
+        const std::uint32_t hinge_joint = physics_world.createJoint(hinge);
+
+        // 角色控制器 + 可视化胶囊（box 网格）
+        const auto character_handle = scene.createEntity();
+        auto& character_entity = *scene.getEntity(character_handle);
+        character_entity.transform().position_ = {8.0f, 0.85f, 0.0f};
+        character_entity.transform().scale_ = {0.7f, 1.7f, 0.7f};
+        auto& character_component = character_entity.add<gfx::MeshComponent>(
+            cube_mesh, cube_material_a, "cube", "cube_mat_a");
+        character_component.clusters_ = dynamic_box_clusters;
+        auto character = physics_world.createCharacter(
+            {.position_ = {8.0f, 0.1f, 0.0f}, .radius_ = 0.35f, .height_ = 1.7f});
+
+        // 被 SDF clipmap 逐帧跟踪的动态实例 ID
+        const auto sdf_instance_id = [](life::Handle<scene::Entity> handle) {
+            return ((static_cast<std::uint64_t>(handle.index) << 32) ^
+                    static_cast<std::uint64_t>(handle.generation)) +
+                   1U;
+        };
+        std::vector<std::uint64_t> dynamic_instance_ids;
+        for (const auto& handle : box_handles) {
+            dynamic_instance_ids.push_back(sdf_instance_id(handle));
+        }
+        dynamic_instance_ids.push_back(sdf_instance_id(plank_handle));
+        dynamic_instance_ids.push_back(sdf_instance_id(character_handle));
+
         // SDF clipmap：首次构建在后台，先用"远离表面"的占位体积启动渲染。
         constexpr std::uint32_t kSdfResolution = 32;
         constexpr float kSdfExtent = 24.0f;
@@ -336,6 +391,7 @@ int main(int argc, char** argv) {
         int first_cell_frame = -1;
         int first_sdf_frame = -1;
         int sdf_applies = 0;
+        int dynamic_sdf_updates = 0;
         int gi_frames = 0;
         int frame = 0;
         bool gi_enabled = true;
@@ -373,6 +429,18 @@ int main(int argc, char** argv) {
                 box->transform().position_ = physics_world.bodyPosition(box_bodies[i]);
                 box->transform().rotation_ = physics_world.bodyRotation(box_bodies[i]);
             }
+            {
+                auto* plank = scene.getEntity(plank_handle);
+                plank->transform().position_ = physics_world.bodyPosition(plank_body);
+                plank->transform().rotation_ = physics_world.bodyRotation(plank_body);
+            }
+            character->setVelocity({2.0f, 0.0f, 0.0f});
+            character->update(1.0f / 60.0f);
+            {
+                auto* visual = scene.getEntity(character_handle);
+                visual->transform().position_ =
+                    character->position() + glm::vec3(0.0f, 0.85f, 0.0f);
+            }
             streamer.update(camera.position(), kLoadRadius, kUnloadRadius);
             clusterize_scene();
             const std::size_t loaded_cells = streamer.stats().loaded_cells_;
@@ -380,7 +448,10 @@ int main(int argc, char** argv) {
                 first_cell_frame = frame;
             }
             max_loaded_cells = std::max(max_loaded_cells, loaded_cells);
-            if (clipmap.update(camera.position(), scene)) {
+            if (clipmap.update(camera.position(), scene, dynamic_instance_ids)) {
+                if (clipmap.lastRebuildStats().dynamic_update_) {
+                    ++dynamic_sdf_updates;
+                }
                 device->updateTexture(sdf_texture->rhiTexture(),
                                       std::as_bytes(std::span(clipmap.volume().pixels_)));
                 sdf_bounds_min = clipmap.volume().bounds_min_;
@@ -470,11 +541,17 @@ int main(int argc, char** argv) {
                     ++settled_boxes;
                 }
             }
-            float max_body_speed = 0.0f;
+            float max_box_speed = 0.0f;
             physics_world.forEachDynamicBody([&](const physics::BodySnapshot& snapshot) {
-                max_body_speed =
-                    std::max(max_body_speed, glm::length(snapshot.linear_velocity_));
+                if (snapshot.user_data_ >= 1U &&
+                    snapshot.user_data_ <= static_cast<std::uint64_t>(kDynamicBoxes)) {
+                    max_box_speed =
+                        std::max(max_box_speed, glm::length(snapshot.linear_velocity_));
+                }
             });
+            const glm::vec3 plank_position = physics_world.bodyPosition(plank_body);
+            const glm::vec3 character_position = character->position();
+            const bool character_grounded = character->onGround();
             bool material_emission_in_sdf = false;
             const std::vector<gfx::SdfMeshInstance> final_instances =
                 gfx::collectSceneSdfInstances(scene);
@@ -484,9 +561,12 @@ int main(int argc, char** argv) {
                     break;
                 }
             }
-            std::printf("[INFO] 物理：落地 %zu/%d，最大速度 %.3f m/s，动态体 %zu\n",
-                        settled_boxes, kDynamicBoxes, max_body_speed,
-                        physics_world.bodyCount());
+            std::printf("[INFO] 物理：落地 %zu/%d，box 最大速度 %.3f m/s，动态体 %zu，"
+                        "木板 (%.2f,%.2f,%.2f)，角色 (%.2f,%.2f,%.2f) 贴地=%d\n",
+                        settled_boxes, kDynamicBoxes, max_box_speed,
+                        physics_world.bodyCount(), plank_position.x, plank_position.y,
+                        plank_position.z, character_position.x, character_position.y,
+                        character_position.z, static_cast<int>(character_grounded));
 
         int failures = 0;
         const auto check = [&](bool condition, const char* name) {
@@ -499,6 +579,57 @@ int main(int argc, char** argv) {
         };
 
         if (options.frames > 0) {
+            // 动态 SDF：相机靠近世界中心建立覆盖动态体的体积，移动一个 box，
+            // 在同一体积上做 delta 重建，断言 SDF 变化且只更新移动实例。
+            camera.setPosition({0.0f, 8.0f, 14.0f});
+            camera.setTarget({0.0f, 2.0f, 0.0f});
+            (void)clipmap.update(camera.position(), scene);
+            clipmap.wait();
+            const std::vector<float> sdf_before = clipmap.volume().pixels_;
+            std::size_t moved_box = box_bodies.size();
+            for (std::size_t i = 0; i < box_bodies.size(); ++i) {
+                if (physics_world.bodyPosition(box_bodies[i]).z > 0.0f) {
+                    moved_box = i;
+                    break;
+                }
+            }
+            if (moved_box < box_bodies.size()) {
+                const glm::vec3 moved_position =
+                    physics_world.bodyPosition(box_bodies[moved_box]) +
+                    glm::vec3(0.0f, 2.0f, 0.0f);
+                physics_world.setBodyTransform(
+                    box_bodies[moved_box], moved_position,
+                    physics_world.bodyRotation(box_bodies[moved_box]));
+                auto* moved_entity = scene.getEntity(box_handles[moved_box]);
+                moved_entity->transform().position_ = moved_position;
+                moved_entity->transform().rotation_ =
+                    physics_world.bodyRotation(box_bodies[moved_box]);
+            }
+            (void)clipmap.update(camera.position(), scene, dynamic_instance_ids);
+            clipmap.wait();
+            const std::vector<float>& sdf_after = clipmap.volume().pixels_;
+            const bool sdf_changed =
+                sdf_before.size() == sdf_after.size() &&
+                std::memcmp(sdf_before.data(), sdf_after.data(),
+                            sdf_before.size() * sizeof(float)) != 0;
+            const gfx::SceneSdfClipmap::RebuildStats& dynamic_stats =
+                clipmap.lastRebuildStats();
+            std::printf("[INFO] 动态 SDF：变化=%d，dynamic=%d，修改实例=%zu，复用=%zu\n",
+                        static_cast<int>(sdf_changed),
+                        static_cast<int>(dynamic_stats.dynamic_update_),
+                        dynamic_stats.modified_instances_, dynamic_stats.reused_voxels_);
+            check(sdf_changed, "移动刚体刷新 SDF 体积");
+            check(dynamic_stats.dynamic_update_ &&
+                      dynamic_stats.modified_instances_ >= 1U,
+                  "动态实例触发同体积 delta");
+            device->updateTexture(sdf_texture->rhiTexture(),
+                                  std::as_bytes(std::span(sdf_after)));
+            sdf_bounds_min = clipmap.volume().bounds_min_;
+            sdf_bounds_size = clipmap.volume().bounds_max_ - clipmap.volume().bounds_min_;
+            renderer.setSceneSdf(sdf_texture, sdf_bounds_min,
+                                 sdf_bounds_min + sdf_bounds_size);
+            ++sdf_applies;
+
             // 固定相机、关闭 GI（时间累积会让两帧不同），只比较 cluster 绘制路径
             gi_enabled = false;
             renderer.setGiTexture(nullptr);
@@ -589,10 +720,18 @@ int main(int argc, char** argv) {
             check(clusterized_entities > 0, "流送网格构建了 cluster");
             check(gpu_stats.cluster_total_ >= static_cast<std::uint32_t>(kDynamicBoxes) * 2U,
                   "动态刚体 cluster 参与 GPU 剔除");
-            check(physics_world.bodyCount() >= kDynamicBoxes, "Jolt 动态刚体已创建");
+            check(physics_world.bodyCount() >=
+                      static_cast<std::size_t>(kDynamicBoxes) + 2U,
+                  "Jolt 动态刚体与 Hinge 锚点已创建");
+            check(hinge_joint != 0U, "Hinge 关节创建成功");
+            check(glm::length(plank_position - glm::vec3(1.5f, 5.5f, 0.0f)) > 0.5f,
+                  "Hinge 木板在重力下摆动");
+            check(character_position.x > 8.5f, "角色控制器水平移动");
+            check(character_grounded, "角色贴地");
             check(settled_boxes >= static_cast<std::size_t>(kDynamicBoxes) - 1U,
                   "动态刚体落地并稳定");
-            check(max_body_speed < 0.3f, "落地后刚体速度接近零");
+            check(max_box_speed < 0.3f, "落地 box 速度接近零");
+            check(dynamic_sdf_updates > 0, "刚体/角色移动触发 SDF 重建");
             check(material_emission_in_sdf, "材质自发光进入 SDF 实例");
             check(gpu_stats.cluster_total_ > 0, "GPU 路径包含 cluster 几何");
             check(gpu_stats.cluster_visible_ > 0 &&

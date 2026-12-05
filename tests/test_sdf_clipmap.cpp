@@ -393,6 +393,56 @@ int main() {
             check(stats.reused_voxels_ > total / 2U, "clipmap 跨格增量复用显著");
         }
 
+        // ===== 3f. 动态刚体：相机不动时按实例 ID 触发同体积 delta =====
+        {
+            const std::array<gfx::SdfMeshInstance, 1> dynamic_before = {{
+                {box.vertices_, box.indices_, glm::translate(glm::mat4(1.0f),
+                                                             {0.0f, 0.6f, 0.0f}),
+                 glm::vec3(0.7f), nullptr, 0, 42U}}};
+            std::array<gfx::SdfMeshInstance, 1> dynamic_after = dynamic_before;
+            dynamic_after[0].transform_ =
+                glm::translate(glm::mat4(1.0f), {2.0f, 0.6f, 0.0f});
+            gfx::SceneSdfClipmap dynamic_clipmap(scheduler, {
+                                                               .resolution_ = 32,
+                                                               .extent_ = 16.0f,
+                                                               .recenter_fraction_ = 0.25f,
+                                                               .sdf_max_distance_ = 2.0f,
+                                                           });
+            const glm::vec3 dynamic_camera{2.0f, 0.0f, 2.0f};
+            (void)dynamic_clipmap.update(dynamic_camera, dynamic_before);
+            dynamic_clipmap.wait();
+            const gfx::SdfVolume before = dynamic_clipmap.volume();
+
+            // 不带动态 ID：相机未动，不应重建
+            (void)dynamic_clipmap.update(dynamic_camera, dynamic_after);
+            dynamic_clipmap.wait();
+            check(samePixels(dynamic_clipmap.volume(), before),
+                  "相机不动且未跟踪实例时保持旧 SDF");
+
+            const std::array<std::uint64_t, 1> dynamic_ids{42U};
+            (void)dynamic_clipmap.update(dynamic_camera, dynamic_after, dynamic_ids);
+            dynamic_clipmap.wait();
+            const gfx::SdfVolume reference =
+                gfx::buildSceneSdf(dynamic_after, dynamic_clipmap.volume().bounds_min_,
+                                   dynamic_clipmap.volume().bounds_max_, 32,
+                                   dynamic_clipmap.config().sdf_max_distance_);
+            const gfx::SceneSdfClipmap::RebuildStats& dynamic_stats =
+                dynamic_clipmap.lastRebuildStats();
+            std::printf("[INFO] 动态 SDF：修改实例 %zu，复用 %zu，候选 %zu，dynamic=%d\n",
+                        dynamic_stats.modified_instances_, dynamic_stats.reused_voxels_,
+                        dynamic_stats.candidate_voxels_,
+                        static_cast<int>(dynamic_stats.dynamic_update_));
+            check(samePixels(dynamic_clipmap.volume(), reference),
+                  "动态实例 delta 与全量重建逐位一致");
+            check(dynamic_clipmap.volume().nearest_ == reference.nearest_,
+                  "动态实例 delta 最近索引一致");
+            check(dynamic_stats.modified_instances_ == 1U, "只标记移动的 1 个实例");
+            check(dynamic_stats.reused_voxels_ > 32U * 32U * 32U / 2U,
+                  "动态 delta 复用大部分体积");
+            check(dynamic_stats.dynamic_update_, "重建由动态实例触发");
+            check(!samePixels(before, dynamic_clipmap.volume()), "移动后 SDF 发生变化");
+        }
+
         // ===== 4. 连续流送 + 内存有界 =====
         const std::size_t expected_pixels =
             static_cast<std::size_t>(kResolution) * kResolution * kResolution * 4U;

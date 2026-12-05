@@ -4,7 +4,9 @@
 
 #include <algorithm>
 #include <bit>
+#include <cmath>
 #include <stdexcept>
+#include <unordered_set>
 #include <vector>
 
 #include "ow/scene/scene.hpp"
@@ -28,7 +30,8 @@ SceneSdfClipmap::~SceneSdfClipmap() {
 }
 
 bool SceneSdfClipmap::update(const glm::vec3& camera_position,
-                             std::span<const SdfMeshInstance> instances) {
+                             std::span<const SdfMeshInstance> instances,
+                             std::span<const std::uint64_t> dynamic_instance_ids) {
     const bool applied = applyCompleted();
     if (building_.load()) {
         return applied;
@@ -38,18 +41,57 @@ bool SceneSdfClipmap::update(const glm::vec3& camera_position,
     const glm::vec2 center_xz = volume_ != nullptr
                                     ? glm::vec2(center().x, center().z)
                                     : glm::vec2(camera_position.x, camera_position.z);
-    if (volume_ == nullptr || glm::length(camera_xz - center_xz) > threshold) {
+    const bool recenter =
+        volume_ == nullptr || glm::length(camera_xz - center_xz) > threshold;
+    // 相机未移动时，只有被跟踪的动态实例变化才触发同体积 delta 重建
+    const bool dynamic_changed =
+        !recenter && dynamicInstancesChanged(instances, dynamic_instance_ids);
+    if (recenter || dynamic_changed) {
         const std::size_t signature = instanceSignature(instances);
         // 有旧体积时走增量/重叠复用；实例集合/内容变化由 delta 路径处理
         const bool allow_reuse = volume_ != nullptr;
-        submitBuild(camera_position, instances, signature, allow_reuse);
+        const glm::vec3 build_center = recenter ? camera_position : center();
+        submitBuild(build_center, instances, signature, allow_reuse, dynamic_changed);
     }
     return applied;
 }
 
-bool SceneSdfClipmap::update(const glm::vec3& camera_position, const scene::Scene& scene) {
+bool SceneSdfClipmap::update(const glm::vec3& camera_position, const scene::Scene& scene,
+                             std::span<const std::uint64_t> dynamic_instance_ids) {
     const std::vector<SdfMeshInstance> instances = collectSceneSdfInstances(scene);
-    return update(camera_position, instances);
+    return update(camera_position, instances, dynamic_instance_ids);
+}
+
+bool SceneSdfClipmap::dynamicInstancesChanged(
+    std::span<const SdfMeshInstance> instances,
+    std::span<const std::uint64_t> dynamic_instance_ids) const {
+    if (dynamic_instance_ids.empty() || volume_ == nullptr) {
+        return false;
+    }
+    std::unordered_set<std::uint64_t> tracked(dynamic_instance_ids.begin(),
+                                              dynamic_instance_ids.end());
+    std::size_t found = 0;
+    for (const SdfMeshInstance& instance : instances) {
+        if (instance.id_ == 0 || tracked.find(instance.id_) == tracked.end()) {
+            continue;
+        }
+        ++found;
+        const auto previous = volume_instance_lookup_.find(instance.id_);
+        if (previous == volume_instance_lookup_.end()) {
+            return true;  // 新出现的动态实例
+        }
+        const glm::mat4& before = volume_instances_[previous->second].transform_;
+        const glm::mat4& after = instance.transform_;
+        for (int column = 0; column < 4; ++column) {
+            for (int row = 0; row < 4; ++row) {
+                if (std::abs(before[column][row] - after[column][row]) > 0.01f) {
+                    return true;
+                }
+            }
+        }
+    }
+    // 被跟踪实例在当前集合中缺失（销毁/换块）也要重建
+    return found != dynamic_instance_ids.size();
 }
 
 void SceneSdfClipmap::wait() {
@@ -70,7 +112,7 @@ glm::vec3 SceneSdfClipmap::center() const noexcept {
 
 void SceneSdfClipmap::submitBuild(const glm::vec3& center_position,
                                   std::span<const SdfMeshInstance> instances,
-                                  std::size_t signature, bool allow_reuse) {
+                                  std::size_t signature, bool allow_reuse, bool dynamic) {
     // 实例快照：变换/反照率按值拷贝，顶点/索引引用由调用方保证存活
     auto snapshot = std::make_shared<std::vector<SdfMeshInstance>>(instances.begin(),
                                                                   instances.end());
@@ -86,7 +128,7 @@ void SceneSdfClipmap::submitBuild(const glm::vec3& center_position,
     std::shared_ptr<SdfInstanceCache> instance_cache = instance_cache_;
     building_ = true;
     handle_ = scheduler_.submit([this, snapshot, previous, previous_instances, bounds_min,
-                                 bounds_max, resolution, signature, instance_cache] {
+                                 bounds_max, resolution, signature, instance_cache, dynamic] {
         try {
             std::size_t reused_voxels = 0;
             std::size_t skipped_voxels = 0;
@@ -109,6 +151,7 @@ void SceneSdfClipmap::submitBuild(const glm::vec3& center_position,
             completed->volume_ = std::make_shared<SdfVolume>(std::move(built));
             completed->instances_ = *snapshot;
             completed->signature_ = signature;
+            completed->dynamic_ = dynamic;
             const SdfInstanceCache::Stats& cache_stats = instance_cache->lastStats();
             completed->stats_ = {reused_voxels, total - reused_voxels - skipped_voxels,
                                  skipped_voxels, delta_stats.modified_instances_,
@@ -174,6 +217,13 @@ bool SceneSdfClipmap::applyCompleted() {
     volume_instances_ = std::move(completed_->instances_);
     volume_signature_ = completed_->signature_;
     stats_ = completed_->stats_;
+    stats_.dynamic_update_ = completed_->dynamic_;
+    volume_instance_lookup_.clear();
+    for (std::size_t i = 0; i < volume_instances_.size(); ++i) {
+        if (volume_instances_[i].id_ != 0) {
+            volume_instance_lookup_[volume_instances_[i].id_] = i;
+        }
+    }
     completed_.reset();
     ready_ = false;
     return true;
