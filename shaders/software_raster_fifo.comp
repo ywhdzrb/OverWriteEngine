@@ -14,8 +14,12 @@ void main() {
         return;
     }
     const vec2 p = (vec2(pixel) + 0.5) / 64.0 * 2.0 - 1.0;
-    float best_depth = 1.0;
-    uint best_id = 0xFFFFFFFFu;
+    // 多批累积：从现有 visibility 解析当前最优值
+    const uvec2 existing = imageLoad(visibility, pixel).rg;
+    float best_depth = existing.y == 0xFFFFFFFFu
+                           ? 1.0
+                           : float(existing.x) / 16777215.0;
+    uint best_id = existing.y;
     for (uint i = 0; i < queue_count; ++i) {
         const uvec2 item = queue[i];
         const uint first = item.x;

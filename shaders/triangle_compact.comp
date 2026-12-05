@@ -11,6 +11,11 @@ layout(set = 0, binding = 4) writeonly buffer Queue { uvec2 queue[]; };
 layout(set = 0, binding = 5) buffer QueueCount { uint queue_count; };
 layout(set = 0, binding = 6) buffer OverflowCount { uint overflow_count; };
 
+layout(push_constant) uniform Push {
+    uint batch_start;
+    uint batch_count;
+} push;
+
 void main() {
     const uint thread = gl_GlobalInvocationID.x;
     const uint cluster_count = visible_count;
@@ -18,8 +23,9 @@ void main() {
         const uint base = cluster * 5u;
         const uint index_count = commands[base + 0u];
         const uint first_index = commands[base + 2u];
-        const uint triangle_count = index_count / 3u;
-        for (uint triangle = thread; triangle < triangle_count; triangle += 64u) {
+        const uint triangle_count = min(index_count / 3u, push.batch_start + push.batch_count);
+        for (uint triangle = push.batch_start + thread; triangle < triangle_count;
+             triangle += 64u) {
             const uint first = first_index + triangle * 3u;
             const vec2 a = positions[indices[first]].xy;
             const vec2 b = positions[indices[first + 1u]].xy;

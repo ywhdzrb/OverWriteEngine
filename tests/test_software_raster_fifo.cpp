@@ -147,7 +147,11 @@ int main() {
         const auto overflow_buffer = device->createBuffer(overflow_desc);
 
         const auto make_visibility = [&]() {
-            std::vector<std::uint32_t> zero_data(64 * 64 * 2, 0);
+            std::vector<std::uint32_t> zero_data(64 * 64 * 2, 0xFFFFFFFFu);
+            for (std::size_t i = 0; i < zero_data.size(); i += 2) {
+                zero_data[i] = 0x00FFFFFFu;  // depth = 1.0
+                zero_data[i + 1] = 0xFFFFFFFFu;
+            }
             rhi::TextureDesc desc{};
             desc.size_ = {64, 64};
             desc.format_ = rhi::TextureFormat::Rg32Uint;
@@ -163,6 +167,7 @@ int main() {
         rhi::ComputePipelineDesc compact_desc{};
         compact_desc.computeShader_ = compact_spirv;
         compact_desc.storage_buffer_count_ = 7;  // + overflow_count
+        compact_desc.pushConstantSize_ = 8;      // batch_start + batch_count
         const std::unique_ptr<rhi::Pipeline> compact_pipeline =
             device->createComputePipeline(compact_desc);
 
@@ -200,6 +205,8 @@ int main() {
             cmd.bindComputeStorageBuffer(*queue_buffer, 4);
             cmd.bindComputeStorageBuffer(*queue_count_buffer, 5);
             cmd.bindComputeStorageBuffer(*overflow_buffer, 6);
+            const std::uint32_t batch_push[2] = {0u, 4096u};
+            cmd.pushConstants(batch_push, sizeof(batch_push));
             cmd.dispatch(1, 1, 1);
             cmd.computeBarrier();
             cmd.bindComputePipeline(*fifo_pipeline);
