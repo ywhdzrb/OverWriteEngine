@@ -1048,6 +1048,71 @@ int main() {
                         emissive_red, dark_red);
         }
 
+        // 环境光遮蔽：occlusion 贴图上半 1、下半 0.2，PBR 物体下半应更暗
+        {
+            std::vector<std::byte> occlusion_texels(8 * 8 * 4);
+            for (int y = 0; y < 8; ++y) {
+                for (int x = 0; x < 8; ++x) {
+                    const std::size_t offset = (static_cast<std::size_t>(y) * 8 + x) * 4;
+                    const std::uint8_t value = y < 4 ? 255 : 51;  // 下半 AO=0.2
+                    occlusion_texels[offset + 0] = static_cast<std::byte>(value);
+                    occlusion_texels[offset + 1] = static_cast<std::byte>(value);
+                    occlusion_texels[offset + 2] = static_cast<std::byte>(value);
+                    occlusion_texels[offset + 3] = std::byte{255};
+                }
+            }
+            const auto occlusion_texture = ow::gfx::Texture::create(
+                *device,
+                std::span<const std::byte>(occlusion_texels.data(), occlusion_texels.size()), 8,
+                8, /*srgb=*/false);
+            const glm::vec3 saved_sun_color2 = renderer.sunColor();
+            const float saved_sun_intensity2 = renderer.sunIntensity();
+            const glm::vec3 saved_ambient2 = renderer.ambient();
+            renderer.setSunColor(saved_sun_color2, 0.0f);
+            renderer.setAmbient(glm::vec3(0.6f));  // AO 只影响 ambient，需要环境光
+
+            ow::scene::Scene occlusion_scene;
+            {
+                const auto mat = std::make_shared<ow::gfx::Material>();
+                mat->shading_ = ow::gfx::ShadingModel::Pbr;
+                mat->base_color_ = glm::vec3(0.8f);
+                mat->metallic_ = 0.0f;
+                mat->roughness_ = 1.0f;
+                mat->occlusion_ = occlusion_texture;
+                const auto handle = occlusion_scene.createEntity();
+                ow::scene::Entity* entity = occlusion_scene.getEntity(handle);
+                entity->transform().position_ = glm::vec3(0.0f);
+                entity->add<ow::gfx::MeshComponent>(cube, mat, "cube", "red");
+            }
+            ow::gfx::Camera occlusion_camera;
+            occlusion_camera.setPerspective(45.0f, 0.1f, 100.0f);
+            occlusion_camera.setAspectRatio(1.0f);
+            occlusion_camera.setPosition({0.0f, 0.0f, 4.0f});
+            occlusion_camera.setTarget({0.0f, 0.0f, 0.0f});
+            device->beginFrame();
+            ow::rhi::RenderTarget* targets[] = {color_target.get()};
+            ow::rhi::RenderPassDesc pass{};
+            pass.color_targets_ = targets;
+            pass.depth_target_ = depth_target.get();
+            pass.clear_depth_ = true;
+            pass.clear_color_ = {.red_ = 0.0f, .green_ = 0.0f, .blue_ = 0.0f, .alpha_ = 1.0f};
+            device->commandList().beginPass(pass);
+            (void)renderer.render(device->commandList(), {256, 256}, occlusion_scene,
+                                  occlusion_camera);
+            device->commandList().endPass();
+            device->endFrame();
+            device->waitIdle();
+            device->readTexture(*color_target, pixels);
+            renderer.setSunColor(saved_sun_color2, saved_sun_intensity2);
+            renderer.setAmbient(saved_ambient2);
+            const int upper_red = static_cast<int>(pixels[(90 * 256 + 128) * 4]);
+            const int lower_red = static_cast<int>(pixels[(166 * 256 + 128) * 4]);
+            check(upper_red > 60, "AO 上半（无遮蔽）可见");
+            check(upper_red > lower_red + 30, "AO 下半被遮蔽后明显更暗");
+            std::printf("[OK] render_smoke 环境光遮蔽：上半 R=%d，下半 R=%d\n", upper_red,
+                        lower_red);
+        }
+
         // 透明实例：2 个重叠的半透明红色立方体，像素应为背景与物体色的混合
         {
             ow::scene::Scene transparent_scene;

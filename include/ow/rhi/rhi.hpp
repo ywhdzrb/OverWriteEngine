@@ -87,6 +87,7 @@ enum class TextureSlot : std::uint32_t {
     Layer2 = 8,    // set9：地形 splat 层 2
     SplatMap = 9,  // set10：地形 splat 权重图
     Emissive = 10, // set11：自发光贴图
+    Occlusion = 11, // set12：环境光遮蔽贴图（R 通道）
 };
 
 // 清屏色（线性空间；sRGB 交换链显示时由后端编码）

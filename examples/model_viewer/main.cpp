@@ -221,6 +221,47 @@ int main(int argc, char** argv) {
                         ++texture_count;
                     }
                 }
+                // 环境光遮蔽贴图（R 通道，线性格式）
+                if (part.material_.occlusion_image_ != nullptr) {
+                    const ow::gfx::ModelImage* image = part.material_.occlusion_image_.get();
+                    const auto cached = texture_cache.find(image);
+                    if (cached != texture_cache.end()) {
+                        material->occlusion_ = cached->second;
+                    } else {
+                        ow::rhi::TextureDesc desc{};
+                        desc.size_ = {image->width_, image->height_};
+                        desc.format_ = ow::rhi::TextureFormat::Rgba8Unorm;
+                        desc.pixels_ = image->pixels_;
+                        desc.generateMipmaps_ = true;
+                        auto texture = std::make_shared<ow::gfx::Texture>(
+                            device->createTexture(desc));
+                        texture_cache.emplace(image, texture);
+                        material->occlusion_ = texture;
+                        ++texture_count;
+                    }
+                }
+                // 自发光：贴图优先，否则用颜色因子
+                if (part.material_.emissive_image_ != nullptr) {
+                    const ow::gfx::ModelImage* image = part.material_.emissive_image_.get();
+                    const auto cached = texture_cache.find(image);
+                    if (cached != texture_cache.end()) {
+                        material->emissive_ = cached->second;
+                    } else {
+                        ow::rhi::TextureDesc desc{};
+                        desc.size_ = {image->width_, image->height_};
+                        desc.format_ = ow::rhi::TextureFormat::Rgba8Srgb;
+                        desc.pixels_ = image->pixels_;
+                        desc.generateMipmaps_ = true;
+                        auto texture = std::make_shared<ow::gfx::Texture>(
+                            device->createTexture(desc));
+                        texture_cache.emplace(image, texture);
+                        material->emissive_ = texture;
+                        ++texture_count;
+                    }
+                } else if (part.material_.emissive_color_ != glm::vec3(0.0f)) {
+                    material->emissive_ = ow::gfx::Texture::createSolid(
+                        *device, glm::vec4(part.material_.emissive_color_, 1.0f));
+                }
             }
 
             auto mesh = std::make_shared<ow::gfx::Mesh>(*device, part.geometry_.vertices_,

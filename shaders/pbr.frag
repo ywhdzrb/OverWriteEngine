@@ -24,6 +24,7 @@ layout(set = 0, binding = 0) uniform FrameUniforms {
 layout(set = 1, binding = 0) uniform sampler2D albedo_texture;
 layout(set = 6, binding = 0) uniform sampler2D shadow_texture;
 layout(set = 11, binding = 0) uniform sampler2D emissive_texture;
+layout(set = 12, binding = 0) uniform sampler2D occlusion_texture;
 layout(set = 2, binding = 0) uniform sampler2D normal_texture;
 layout(set = 3, binding = 0) uniform sampler2D metallic_roughness_texture;
 layout(set = 4, binding = 0) uniform sampler2D environment_texture;
@@ -166,6 +167,8 @@ void main() {
     float metallic = clamp(pc.params1.x * orm.b, 0.0, 1.0);
     float roughness = clamp(pc.params1.y * orm.g, 0.04, 1.0);
     float ambient_occlusion = clamp(pc.params1.z * orm.r, 0.0, 1.0);
+    // 单独 AO 贴图（缺省白纹理 = 无影响）
+    ambient_occlusion *= texture(occlusion_texture, uv).r;
 
     vec3 light_dir = normalize(frame.sun_direction.xyz);
     vec3 view_dir = normalize(frame.camera_position.xyz - in_world_position);

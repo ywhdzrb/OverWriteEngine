@@ -49,6 +49,8 @@ struct ModelMaterial {
     // 自发光：颜色因子 + 可选贴图（线性颜色；FBX emission_color/emission_map）
     glm::vec3 emissive_color_{0.0f};
     std::shared_ptr<ModelImage> emissive_image_;
+    // 环境光遮蔽贴图（FBX pbr.ambient_occlusion；R 通道；可空）
+    std::shared_ptr<ModelImage> occlusion_image_;
 };
 
 // 子网格：一个 primitive（独立材质）；顶点已应用节点变换/蒙皮

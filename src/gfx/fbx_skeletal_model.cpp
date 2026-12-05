@@ -254,6 +254,11 @@ ModelMaterial readMaterial(const ufbx_scene* scene, const ufbx_material* materia
         result.emissive_image_ =
             extractTexture(scene, material->fbx.emission_color.texture, path);
     }
+    // 环境光遮蔽：ufbx 的 pbr.ambient_occlusion（R 通道）
+    if (material->pbr.ambient_occlusion.texture != nullptr) {
+        result.occlusion_image_ =
+            extractTexture(scene, material->pbr.ambient_occlusion.texture, path);
+    }
     const ufbx_texture* roughness_texture = material->pbr.roughness.texture;
     const ufbx_texture* metalness_texture = material->pbr.metalness.texture;
     // 同一纹理/同一文件同时驱动 roughness 与 metalness：视为已打包的 ORM 图（R=AO/G/B）

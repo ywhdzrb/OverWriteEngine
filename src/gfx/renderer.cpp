@@ -920,6 +920,8 @@ void Renderer::bindMaterialTextures(rhi::CommandList& commands, const Material& 
     bindTexture(material.splat_map_, white_texture_, rhi::TextureSlot::SplatMap);
     // 自发光：缺省黑纹理（黑色 = 无自发光）
     bindTexture(material.emissive_, black_texture_, rhi::TextureSlot::Emissive);
+    // 环境光遮蔽：缺省白纹理（白色 = 无遮蔽）
+    bindTexture(material.occlusion_, white_texture_, rhi::TextureSlot::Occlusion);
     commands.bindTexture(environment_texture_->rhiTexture(), rhi::TextureSlot::Environment);
     commands.bindTexture(irradiance_texture_->rhiTexture(), rhi::TextureSlot::Irradiance);
     if (shadow_ready_ && shadow_target_ != nullptr) {
