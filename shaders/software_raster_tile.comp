@@ -1,0 +1,86 @@
+#version 450
+// tile 批处理软件光栅（微三角形批处理原型）：
+// 每 workgroup 处理 8×8 像素 tile，线程 0 先把与 tile AABB 相交的可见三角形
+// 收集到 shared 数组，tile 内每像素只遍历这些三角形（避免每像素全量遍历）。
+layout(local_size_x = 8, local_size_y = 8) in;
+
+layout(set = 0, binding = 0) readonly buffer Vertices { vec4 positions[]; };
+layout(set = 0, binding = 1) readonly buffer Indices { uint indices[]; };
+layout(set = 0, binding = 2) readonly buffer Commands { uint commands[]; };
+layout(set = 0, binding = 3) readonly buffer Counts { uint visible_count; };
+layout(set = 0, binding = 4, rg32ui) uniform uimage2D visibility;
+
+shared uint tile_triangles[128];
+shared uint tile_triangle_count;
+
+void main() {
+    const uvec2 tile_origin = uvec2(gl_WorkGroupID.xy) * 8u;
+    if (gl_LocalInvocationIndex == 0u) {
+        tile_triangle_count = 0u;
+        const uint cluster_count = visible_count;
+        for (uint cluster = 0; cluster < cluster_count; ++cluster) {
+            const uint base = cluster * 5u;
+            const uint index_count = commands[base + 0u];
+            const uint first_index = commands[base + 2u];
+            for (uint offset = 0; offset + 2u < index_count; offset += 3u) {
+                if (tile_triangle_count >= 128u) {
+                    break;
+                }
+                const vec2 a = positions[indices[first_index + offset]].xy;
+                const vec2 b = positions[indices[first_index + offset + 1u]].xy;
+                const vec2 c = positions[indices[first_index + offset + 2u]].xy;
+                const vec2 pa = (a * 0.5 + 0.5) * 64.0;
+                const vec2 pb = (b * 0.5 + 0.5) * 64.0;
+                const vec2 pc = (c * 0.5 + 0.5) * 64.0;
+                const vec2 tri_min = min(pa, min(pb, pc));
+                const vec2 tri_max = max(pa, max(pb, pc));
+                const vec2 tile_min = vec2(tile_origin);
+                const vec2 tile_max = vec2(tile_origin + 8u);
+                if (tri_max.x < tile_min.x || tri_min.x > tile_max.x ||
+                    tri_max.y < tile_min.y || tri_min.y > tile_max.y) {
+                    continue;
+                }
+                tile_triangles[tile_triangle_count++] = first_index + offset;
+            }
+        }
+    }
+    barrier();
+
+    const ivec2 pixel = ivec2(tile_origin + gl_LocalInvocationID.xy);
+    const vec2 p = (vec2(pixel) + 0.5) / 64.0 * 2.0 - 1.0;
+    float best_depth = 1.0;
+    uint best_id = 0xFFFFFFFFu;
+    for (uint t = 0; t < tile_triangle_count; ++t) {
+        const uint first = tile_triangles[t];
+        const uint ia = indices[first];
+        const uint ib = indices[first + 1u];
+        const uint ic = indices[first + 2u];
+        const vec2 a = positions[ia].xy;
+        const vec2 b = positions[ib].xy;
+        const vec2 c = positions[ic].xy;
+        const float area = (b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x);
+        if (abs(area) < 1e-6) {
+            continue;
+        }
+        const float w0 = ((b.x - p.x) * (c.y - p.y) - (b.y - p.y) * (c.x - p.x)) / area;
+        const float w1 = ((c.x - p.x) * (a.y - p.y) - (c.y - p.y) * (a.x - p.x)) / area;
+        const float w2 = 1.0 - w0 - w1;
+        const bool inside = (w0 >= 0.0 && w1 >= 0.0 && w2 >= 0.0) ||
+                            (w0 <= 0.0 && w1 <= 0.0 && w2 <= 0.0);
+        if (!inside) {
+            continue;
+        }
+        const float depth = w0 * positions[ia].z + w1 * positions[ib].z +
+                            w2 * positions[ic].z;
+        if (depth < best_depth) {
+            best_depth = depth;
+            best_id = first / 3u;
+        }
+    }
+    if (best_id == 0xFFFFFFFFu) {
+        imageStore(visibility, pixel, uvec4(0xFFFFFFFFu, 0xFFFFFFFFu, 0u, 0u));
+    } else {
+        imageStore(visibility, pixel,
+                   uvec4(uint(best_depth * 16777215.0), best_id, 0u, 0u));
+    }
+}
