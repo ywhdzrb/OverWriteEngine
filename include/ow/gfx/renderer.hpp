@@ -132,6 +132,10 @@ private:
     struct SkinnedDrawItem {
         const SkinnedMeshComponent* component_ = nullptr;
         glm::mat4 model_{1.0f};
+        float distance_ = 0.0f;
+        std::uint32_t slot_ = 0;
+        bool transparent_ = false;
+        bool ready_ = false;  // 矩阵已上传且槽位有效
     };
 
     void createPipelines(rhi::Device& device, std::string_view shader_dir);
@@ -143,7 +147,13 @@ private:
     [[nodiscard]] PushConstants makePushConstants(const Material& material,
                                                   const glm::mat4& model) const;
     void bindMaterialTextures(rhi::CommandList& commands, const Material& material);
+    // 计算全部蒙皮实例的关节矩阵并上传到本帧槽位（render/renderShadow 前调用）
+    void prepareSkinnedJoints();
+    // 单实体准备：返回槽位偏移，失败返回 false
+    bool prepareSkinnedSlot(const SkinnedDrawItem& item, std::uint32_t slot,
+                            std::uint32_t& offset);
     void drawSkinnedItems(rhi::CommandList& commands, RendererStats& stats);
+    void drawTransparentSkinnedItems(rhi::CommandList& commands, RendererStats& stats);
 
     // GPU 蒙皮：每实体一个槽位（最多 256 骨骼 / 16KB），帧槽双缓冲
     static constexpr std::uint32_t kMaxJoints = 256;
@@ -164,6 +174,9 @@ private:
     std::array<std::unique_ptr<rhi::Buffer>, 2> skinned_joint_buffers_;
     std::unique_ptr<rhi::Pipeline> skinned_pipeline_;
     std::unique_ptr<rhi::Pipeline> skinned_pipeline_double_;
+    std::unique_ptr<rhi::Pipeline> skinned_transparent_;
+    std::unique_ptr<rhi::Pipeline> skinned_transparent_culled_;
+    std::unique_ptr<rhi::Pipeline> skinned_shadow_pipeline_;
     std::vector<glm::mat4> joint_scratch_;
     bool environment_set_ = false;
     glm::mat4 light_view_projection_{1.0f};
@@ -180,6 +193,7 @@ private:
     std::vector<DrawItem> opaque_items_;
     std::vector<DrawItem> transparent_items_;
     std::vector<SkinnedDrawItem> skinned_items_;
+    std::vector<const SkinnedDrawItem*> transparent_skinned_;
 };
 
 } // namespace ow::gfx

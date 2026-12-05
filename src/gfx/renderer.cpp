@@ -78,6 +78,7 @@ Renderer::Renderer(rhi::Device& device, std::string_view shader_dir,
     opaque_items_.reserve(256);
     transparent_items_.reserve(64);
     skinned_items_.reserve(64);
+    transparent_skinned_.reserve(64);
     joint_scratch_.reserve(kMaxJoints);
     OW_LOG_INFO("渲染器就绪：{} 后端（Lambert / PBR / Toon + 透明 pass + GPU 蒙皮）",
                 device.backendName());
@@ -110,6 +111,10 @@ RendererStats Renderer::render(rhi::CommandList& commands, rhi::Extent2D extent,
                 SkinnedDrawItem item{};
                 item.component_ = skinned;
                 item.model_ = entity.transform().matrix();
+                item.distance_ = glm::length(glm::vec3(item.model_[3]) - camera_position);
+                const Material* material =
+                    skinned->material_ != nullptr ? skinned->material_.get() : &default_material_;
+                item.transparent_ = material->transparent();
                 skinned_items_.push_back(item);
             }
             return;
@@ -133,6 +138,9 @@ RendererStats Renderer::render(rhi::CommandList& commands, rhi::Extent2D extent,
             opaque_items_.push_back(item);
         }
     });
+
+    // 蒙皮实例：统一分配关节槽位并上传矩阵（renderShadow 独立准备，写入相同槽位）
+    prepareSkinnedJoints();
 
     // 不透明 pass：深度写开，按着色模型 + 单/双面切换管线
     ShadingModel opaque_model = ShadingModel::Lambert;
@@ -177,6 +185,9 @@ RendererStats Renderer::render(rhi::CommandList& commands, rhi::Extent2D extent,
             ++stats.transparent_;
         }
     }
+
+    // 透明蒙皮：在普通透明之后绘制，从远到近
+    drawTransparentSkinnedItems(commands, stats);
 
     return stats;
 }
@@ -284,34 +295,13 @@ void Renderer::bindMaterialTextures(rhi::CommandList& commands, const Material& 
     }
 }
 
-void Renderer::drawSkinnedItems(rhi::CommandList& commands, RendererStats& stats) {
+void Renderer::prepareSkinnedJoints() {
     if (skinned_items_.empty()) {
         return;
     }
-    rhi::Buffer& joint_buffer = *skinned_joint_buffers_[device_.frameSlot()];
     std::uint32_t slot = 0;
-    bool pipeline_bound = false;
-    bool bound_double_sided = false;
-    for (const SkinnedDrawItem& item : skinned_items_) {
-        const SkinnedMeshComponent& component = *item.component_;
-        const Material& material =
-            component.material_ != nullptr ? *component.material_ : default_material_;
-        if (material.transparent()) {
-            static bool warned = false;
-            if (!warned) {
-                OW_LOG_WARN("透明蒙皮材质暂不支持，已按不透明跳过");
-                warned = true;
-            }
-            continue;
-        }
-        if (component.model_->skeleton_.boneCount() > kMaxJoints) {
-            static bool warned = false;
-            if (!warned) {
-                OW_LOG_WARN("骨骼数超过 {}，蒙皮实例被跳过", kMaxJoints);
-                warned = true;
-            }
-            continue;
-        }
+    for (SkinnedDrawItem& item : skinned_items_) {
+        item.ready_ = false;
         if (slot >= kSkinnedSlots) {
             static bool warned = false;
             if (!warned) {
@@ -320,31 +310,64 @@ void Renderer::drawSkinnedItems(rhi::CommandList& commands, RendererStats& stats
             }
             break;
         }
-
-        const anim::Pose* pose = nullptr;
-        if (component.animator_ != nullptr) {
-            pose = &component.animator_->pose();
-        } else {
-            // 无动画：按骨骼 rest TRS 构造一次静止姿态并缓存
-            const anim::Skeleton& skeleton = component.model_->skeleton_;
-            if (component.rest_pose_.boneCount() != skeleton.boneCount()) {
-                component.rest_pose_.resize(skeleton.boneCount());
-                for (std::size_t i = 0; i < skeleton.boneCount(); ++i) {
-                    const anim::Bone& bone = skeleton.bone(i);
-                    component.rest_pose_.translation(i) = bone.rest_translation_;
-                    component.rest_pose_.rotation(i) = bone.rest_rotation_;
-                    component.rest_pose_.scale(i) = bone.rest_scale_;
-                }
-            }
-            pose = &component.rest_pose_;
-        }
-        if (!anim::computeSkinningMatrices(component.model_->skeleton_, *pose, joint_scratch_)) {
+        std::uint32_t offset = 0;
+        if (!prepareSkinnedSlot(item, slot, offset)) {
             continue;
         }
+        item.slot_ = slot;
+        item.ready_ = true;
+        ++slot;
+    }
+}
 
-        const std::uint32_t offset = slot * kJointSlotBytes;
-        joint_buffer.updateRange(std::as_bytes(std::span(joint_scratch_)), offset);
+bool Renderer::prepareSkinnedSlot(const SkinnedDrawItem& item, std::uint32_t slot,
+                                  std::uint32_t& offset) {
+    const SkinnedMeshComponent& component = *item.component_;
+    if (component.model_->skeleton_.boneCount() > kMaxJoints) {
+        static bool warned = false;
+        if (!warned) {
+            OW_LOG_WARN("骨骼数超过 {}，蒙皮实例被跳过", kMaxJoints);
+            warned = true;
+        }
+        return false;
+    }
 
+    const anim::Pose* pose = nullptr;
+    if (component.animator_ != nullptr) {
+        pose = &component.animator_->pose();
+    } else {
+        // 无动画：按骨骼 rest TRS 构造一次静止姿态并缓存
+        const anim::Skeleton& skeleton = component.model_->skeleton_;
+        if (component.rest_pose_.boneCount() != skeleton.boneCount()) {
+            component.rest_pose_.resize(skeleton.boneCount());
+            for (std::size_t i = 0; i < skeleton.boneCount(); ++i) {
+                const anim::Bone& bone = skeleton.bone(i);
+                component.rest_pose_.translation(i) = bone.rest_translation_;
+                component.rest_pose_.rotation(i) = bone.rest_rotation_;
+                component.rest_pose_.scale(i) = bone.rest_scale_;
+            }
+        }
+        pose = &component.rest_pose_;
+    }
+    if (!anim::computeSkinningMatrices(component.model_->skeleton_, *pose, joint_scratch_)) {
+        return false;
+    }
+    offset = slot * kJointSlotBytes;
+    skinned_joint_buffers_[device_.frameSlot()]->updateRange(
+        std::as_bytes(std::span(joint_scratch_)), offset);
+    return true;
+}
+
+void Renderer::drawSkinnedItems(rhi::CommandList& commands, RendererStats& stats) {
+    bool pipeline_bound = false;
+    bool bound_double_sided = false;
+    for (const SkinnedDrawItem& item : skinned_items_) {
+        if (!item.ready_ || item.transparent_) {
+            continue;
+        }
+        const Material& material = item.component_->material_ != nullptr
+                                       ? *item.component_->material_
+                                       : default_material_;
         const bool double_sided = material.double_sided_;
         if (!pipeline_bound || double_sided != bound_double_sided) {
             commands.bindPipeline(double_sided ? *skinned_pipeline_double_ : *skinned_pipeline_);
@@ -352,16 +375,57 @@ void Renderer::drawSkinnedItems(rhi::CommandList& commands, RendererStats& stats
             bound_double_sided = double_sided;
         }
         commands.bindUniformBuffer(*frame_uniforms_[device_.frameSlot()]);
-        commands.bindVertexBuffer(component.mesh_->vertexBuffer());
-        commands.bindIndexBuffer(component.mesh_->indexBuffer());
-        commands.bindJointBuffer(joint_buffer, offset);
+        commands.bindVertexBuffer(item.component_->mesh_->vertexBuffer());
+        commands.bindIndexBuffer(item.component_->mesh_->indexBuffer());
+        commands.bindJointBuffer(*skinned_joint_buffers_[device_.frameSlot()],
+                                 item.slot_ * kJointSlotBytes);
         const PushConstants push = makePushConstants(material, item.model_);
         commands.pushConstants(&push, static_cast<std::uint32_t>(sizeof(push)));
         bindMaterialTextures(commands, material);
-        commands.drawIndexed(component.mesh_->indexCount());
+        commands.drawIndexed(item.component_->mesh_->indexCount());
         ++stats.draw_calls_;
         ++stats.opaque_;
-        ++slot;
+    }
+}
+
+void Renderer::drawTransparentSkinnedItems(rhi::CommandList& commands, RendererStats& stats) {
+    transparent_skinned_.clear();
+    for (const SkinnedDrawItem& item : skinned_items_) {
+        if (item.ready_ && item.transparent_) {
+            transparent_skinned_.push_back(&item);
+        }
+    }
+    if (transparent_skinned_.empty()) {
+        return;
+    }
+    std::sort(transparent_skinned_.begin(), transparent_skinned_.end(),
+              [](const SkinnedDrawItem* a, const SkinnedDrawItem* b) {
+                  return a->distance_ > b->distance_;
+              });
+    bool pipeline_bound = false;
+    bool bound_double_sided = true;
+    for (const SkinnedDrawItem* item : transparent_skinned_) {
+        const Material& material = item->component_->material_ != nullptr
+                                       ? *item->component_->material_
+                                       : default_material_;
+        const bool double_sided = material.double_sided_;
+        if (!pipeline_bound || double_sided != bound_double_sided) {
+            commands.bindPipeline(double_sided ? *skinned_transparent_
+                                               : *skinned_transparent_culled_);
+            pipeline_bound = true;
+            bound_double_sided = double_sided;
+        }
+        commands.bindUniformBuffer(*frame_uniforms_[device_.frameSlot()]);
+        commands.bindVertexBuffer(item->component_->mesh_->vertexBuffer());
+        commands.bindIndexBuffer(item->component_->mesh_->indexBuffer());
+        commands.bindJointBuffer(*skinned_joint_buffers_[device_.frameSlot()],
+                                 item->slot_ * kJointSlotBytes);
+        const PushConstants push = makePushConstants(material, item->model_);
+        commands.pushConstants(&push, static_cast<std::uint32_t>(sizeof(push)));
+        bindMaterialTextures(commands, material);
+        commands.drawIndexed(item->component_->mesh_->indexCount());
+        ++stats.draw_calls_;
+        ++stats.transparent_;
     }
 }
 
@@ -415,7 +479,39 @@ void Renderer::createShadowResources(rhi::Device& device, std::string_view shade
         desc.color_attachment_ = false;  // 只有深度附件
         desc.sample_count_ = 1;          // 阴影贴图为单采样
         shadow_pipeline_ = device.createPipeline(desc);
-        OW_LOG_INFO("阴影贴图就绪：2048x2048（定向光 PCF 3x3）");
+
+        // GPU 蒙皮阴影：同一深度 pass，顶点经关节矩阵变换（只取位置/关节/权重属性）
+        const std::vector<std::byte> skinned_shadow_shader =
+            readBinaryFile(std::format("{}/skinned_shadow.vert.spv", shader_dir));
+        const rhi::VertexAttribute skinned_shadow_attributes[] = {
+            {.location_ = 0,
+             .offset_ = static_cast<std::uint32_t>(offsetof(SkinnedVertex, position_)),
+             .componentCount_ = 3},
+            {.location_ = 4,
+             .offset_ = static_cast<std::uint32_t>(offsetof(SkinnedVertex, joints_)),
+             .componentCount_ = 4,
+             .format_ = rhi::VertexFormat::Uint},
+            {.location_ = 5,
+             .offset_ = static_cast<std::uint32_t>(offsetof(SkinnedVertex, weights_)),
+             .componentCount_ = 4},
+        };
+        rhi::PipelineDesc skinned_desc{};
+        skinned_desc.vertexShader_ = skinned_shadow_shader;
+        skinned_desc.fragmentShader_ = fragment_shader;
+        skinned_desc.vertexLayout_ = {
+            .stride_ = static_cast<std::uint32_t>(sizeof(SkinnedVertex)),
+            .attributes_ = skinned_shadow_attributes};
+        skinned_desc.depthTest_ = true;
+        skinned_desc.depthWrite_ = true;
+        skinned_desc.cullBack_ = true;
+        skinned_desc.pushConstantSize_ = static_cast<std::uint32_t>(sizeof(ShadowPushConstants));
+        skinned_desc.uniformBuffer_ = true;
+        skinned_desc.texture_ = false;
+        skinned_desc.blend_ = false;
+        skinned_desc.color_attachment_ = false;
+        skinned_desc.sample_count_ = 1;
+        skinned_shadow_pipeline_ = device.createPipeline(skinned_desc);
+        OW_LOG_INFO("阴影贴图就绪：2048x2048（定向光 PCF 3x3 + 蒙皮投影）");
     } catch (const std::exception& error) {
         OW_LOG_WARN("阴影初始化失败（将禁用）：{}", error.what());
         shadow_target_.reset();
@@ -429,6 +525,8 @@ void Renderer::renderShadow(rhi::CommandList& commands, const scene::Scene& scen
         shadow_ready_ = false;
         return;
     }
+    // 蒙皮阴影需要 set0 binding1；本帧首次绑定必须发生在任何 set0 绑定之前
+    device_.setJointBuffer(*skinned_joint_buffers_[device_.frameSlot()]);
     const glm::vec3 light_dir = glm::normalize(sun_direction_);
     const glm::vec3 up = std::abs(glm::dot(light_dir, glm::vec3{0.0f, 1.0f, 0.0f})) > 0.99f
                              ? glm::vec3{0.0f, 0.0f, 1.0f}
@@ -443,8 +541,44 @@ void Renderer::renderShadow(rhi::CommandList& commands, const scene::Scene& scen
     pass.clear_depth_ = true;
     commands.beginPass(pass);
     commands.bindPipeline(*shadow_pipeline_);
+    std::uint32_t skinned_slot = 0;
+    bool bound_skinned_pipeline = false;
     scene.forEachEntity([&](life::Handle<scene::Entity>, const scene::Entity& entity) {
         if (!entity.visible()) {
+            return;
+        }
+        // 蒙皮实例：关节矩阵走 set0 binding1，透明蒙皮不投影
+        if (const auto* skinned = entity.get<SkinnedMeshComponent>()) {
+            if (skinned_shadow_pipeline_ == nullptr || skinned->mesh_ == nullptr ||
+                skinned->model_ == nullptr) {
+                return;
+            }
+            const auto& material = skinned->material_;
+            if (material != nullptr && material->alpha_ < 1.0f) {
+                return;
+            }
+            if (skinned_slot >= kSkinnedSlots) {
+                return;
+            }
+            SkinnedDrawItem item{};
+            item.component_ = skinned;
+            item.model_ = entity.transform().matrix();
+            std::uint32_t offset = 0;
+            if (!prepareSkinnedSlot(item, skinned_slot, offset)) {
+                return;
+            }
+            if (!bound_skinned_pipeline) {
+                commands.bindPipeline(*skinned_shadow_pipeline_);
+                bound_skinned_pipeline = true;
+            }
+            commands.bindUniformBuffer(*frame_uniforms_[device_.frameSlot()]);
+            commands.bindVertexBuffer(skinned->mesh_->vertexBuffer());
+            commands.bindIndexBuffer(skinned->mesh_->indexBuffer());
+            commands.bindJointBuffer(*skinned_joint_buffers_[device_.frameSlot()], offset);
+            const ShadowPushConstants push{light_view_projection_, item.model_};
+            commands.pushConstants(&push, static_cast<std::uint32_t>(sizeof(push)));
+            commands.drawIndexed(skinned->mesh_->indexCount());
+            ++skinned_slot;
             return;
         }
         const auto* mesh_component = entity.get<MeshComponent>();
@@ -455,6 +589,10 @@ void Renderer::renderShadow(rhi::CommandList& commands, const scene::Scene& scen
         const auto& material = mesh_component->material_;
         if (material != nullptr && material->alpha_ < 1.0f) {
             return;
+        }
+        if (bound_skinned_pipeline) {
+            commands.bindPipeline(*shadow_pipeline_);
+            bound_skinned_pipeline = false;
         }
         const ShadowPushConstants push{light_view_projection_, entity.transform().matrix()};
         commands.pushConstants(&push, static_cast<std::uint32_t>(sizeof(push)));
@@ -558,26 +696,29 @@ void Renderer::createPipelines(rhi::Device& device, std::string_view shader_dir)
             {.location_ = 5, .offset_ = static_cast<std::uint32_t>(offsetof(SkinnedVertex, weights_)),
              .componentCount_ = 4},
         };
-        const auto make_skinned_desc = [&](bool cull_back) {
+        const auto make_skinned_desc = [&](bool cull_back, bool transparent) {
             rhi::PipelineDesc desc{};
             desc.vertexShader_ = skinned_vertex;
             desc.fragmentShader_ = skinned_fragment;
             desc.vertexLayout_ = {.stride_ = static_cast<std::uint32_t>(sizeof(SkinnedVertex)),
                                   .attributes_ = skinned_attributes};
             desc.depthTest_ = true;
-            desc.depthWrite_ = true;
+            desc.depthWrite_ = !transparent;
             desc.cullBack_ = cull_back;
             desc.pushConstantSize_ = static_cast<std::uint32_t>(sizeof(PushConstants));
             desc.pushConstantsToFragment_ = true;
             desc.uniformBuffer_ = true;
             desc.texture_ = true;
+            desc.blend_ = transparent;
             if (scene_format_.has_value()) {
                 desc.color_format_ = *scene_format_;
             }
             return desc;
         };
-        skinned_pipeline_ = device.createPipeline(make_skinned_desc(true));
-        skinned_pipeline_double_ = device.createPipeline(make_skinned_desc(false));
+        skinned_pipeline_ = device.createPipeline(make_skinned_desc(true, false));
+        skinned_pipeline_double_ = device.createPipeline(make_skinned_desc(false, false));
+        skinned_transparent_ = device.createPipeline(make_skinned_desc(false, true));
+        skinned_transparent_culled_ = device.createPipeline(make_skinned_desc(true, true));
     }
 }
 

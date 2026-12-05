@@ -70,6 +70,19 @@ std::shared_ptr<Texture> Texture::createSolid(rhi::Device& device, const glm::ve
     return std::make_shared<Texture>(device.createTexture(desc));
 }
 
+std::shared_ptr<Texture> Texture::create(rhi::Device& device, std::span<const std::byte> pixels,
+                                         std::uint32_t width, std::uint32_t height, bool srgb) {
+    if (pixels.size() != static_cast<std::size_t>(width) * height * 4U) {
+        throw std::runtime_error("纹理像素数量与尺寸不匹配");
+    }
+    rhi::TextureDesc desc{};
+    desc.size_ = {width, height};
+    desc.format_ = srgb ? rhi::TextureFormat::Rgba8Srgb : rhi::TextureFormat::Rgba8Unorm;
+    desc.pixels_ = pixels;
+    desc.generateMipmaps_ = true;
+    return std::make_shared<Texture>(device.createTexture(desc));
+}
+
 rhi::Texture& Texture::rhiTexture() noexcept {
     return *texture_;
 }

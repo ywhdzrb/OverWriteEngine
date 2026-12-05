@@ -141,8 +141,10 @@ SkeletalModel loadSkeletalModel(std::string_view path) {
     const std::string file_path(path);
     cgltf_options options{};
     cgltf_data* raw = nullptr;
-    if (cgltf_parse_file(&options, file_path.c_str(), &raw) != cgltf_result_success) {
-        throw std::runtime_error("骨骼模型解析失败：文件格式错误 " + file_path);
+    const cgltf_result parse_result = cgltf_parse_file(&options, file_path.c_str(), &raw);
+    if (parse_result != cgltf_result_success) {
+        throw std::runtime_error(std::format("骨骼模型解析失败：错误码 {}（{}）",
+                                             static_cast<int>(parse_result), file_path));
     }
     const std::unique_ptr<cgltf_data, void (*)(cgltf_data*)> data(raw, cgltf_free);
     if (cgltf_load_buffers(&options, data.get(), file_path.c_str()) != cgltf_result_success) {

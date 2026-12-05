@@ -1276,6 +1276,7 @@ public:
     [[nodiscard]] bool beginFrame() override {
         const bool ok = swapchain_.beginFrame(clear_color_);
         in_frame_ = ok;
+        joint_buffer_bound_ = false;
         if (ok) {
             command_list_.setCommandBuffer(swapchain_.commandBuffer(), context_.device());
             command_list_.setUniformDescriptorSet(uniform_sets_[swapchain_.frameSlot()]);
@@ -1286,6 +1287,10 @@ public:
     void setJointBuffer(Buffer& buffer) override {
         if (!in_frame_) {
             throw std::runtime_error("setJointBuffer 必须在 beginFrame 之后调用");
+        }
+        // 每帧只允许设置一次：渲染器可能在阴影 pass 与主 pass 各调用一次，第二次幂等忽略
+        if (joint_buffer_bound_) {
+            return;
         }
         auto& vulkan_buffer = static_cast<VulkanBuffer&>(buffer);
         const VkDescriptorSet set = uniform_sets_[swapchain_.frameSlot()];
@@ -1304,6 +1309,7 @@ public:
         write.descriptorCount = 1;
         write.pBufferInfo = &buffer_info;
         vkUpdateDescriptorSets(context_.device(), 1, &write, 0, nullptr);
+        joint_buffer_bound_ = true;
     }
 
     void endFrame() override {
@@ -1508,6 +1514,7 @@ private:
     VkDescriptorPool descriptor_pool_ = VK_NULL_HANDLE;
     std::array<VkDescriptorSet, 2> uniform_sets_{};
     std::unique_ptr<VulkanBuffer> default_joint_buffer_;
+    bool joint_buffer_bound_ = false;
     bool in_frame_ = false;
 };
 

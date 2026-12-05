@@ -5,7 +5,9 @@
 
 #pragma once
 
+#include <cstdint>
 #include <memory>
+#include <span>
 #include <string_view>
 
 #include <glm/glm.hpp>
@@ -31,6 +33,12 @@ public:
     [[nodiscard]] static std::shared_ptr<Texture> createSolid(rhi::Device& device,
                                                               const glm::vec4& color,
                                                               bool srgb = true);
+    // 从已解码的 RGBA8 像素创建（异步加载的完成回调里用）
+    [[nodiscard]] static std::shared_ptr<Texture> create(rhi::Device& device,
+                                                         std::span<const std::byte> pixels,
+                                                         std::uint32_t width,
+                                                         std::uint32_t height,
+                                                         bool srgb = true);
 
     [[nodiscard]] rhi::Texture& rhiTexture() noexcept;
     [[nodiscard]] const rhi::Texture& rhiTexture() const noexcept;

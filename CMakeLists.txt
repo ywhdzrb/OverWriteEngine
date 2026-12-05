@@ -83,6 +83,7 @@ add_library(ow_engine STATIC
     src/log.cpp
     src/life.cpp
     src/task.cpp
+    src/asset/async_loader.cpp
     src/input.cpp
     src/anim/skeleton.cpp
     src/anim/clip.cpp
@@ -101,6 +102,7 @@ add_library(ow_engine STATIC
     src/gfx/window.cpp
     src/gfx/mesh.cpp
     src/gfx/skinned_mesh.cpp
+    src/gfx/async_assets.cpp
     src/gfx/mesh_loader.cpp
     src/gfx/skinned_model.cpp
     src/gfx/mesh_component.cpp
@@ -154,7 +156,7 @@ target_link_libraries(ow_engine PRIVATE imgui)
 find_program(GLSLC_EXECUTABLE glslc REQUIRED)
 set(OW_SHADER_DIR ${CMAKE_BINARY_DIR}/shaders)
 set(OW_SHADER_OUTPUTS)
-foreach(shader_file shaders/object.vert shaders/object.frag shaders/skinned.vert shaders/pbr.frag shaders/toon.frag
+foreach(shader_file shaders/object.vert shaders/object.frag shaders/skinned.vert shaders/skinned_shadow.vert shaders/pbr.frag shaders/toon.frag
         shaders/fullscreen.vert shaders/post.frag shaders/sky.frag
         shaders/shadow.vert shaders/shadow.frag
         shaders/bright.frag shaders/blur.frag shaders/composite.frag)
@@ -356,6 +358,18 @@ if(BUILD_TESTING)
     target_link_libraries(test_task PRIVATE ow_engine)
     target_compile_options(test_task PRIVATE ${OW_WARNINGS})
     add_test(NAME test_task COMMAND test_task)
+
+    add_executable(test_async_loader tests/test_async_loader.cpp)
+    target_link_libraries(test_async_loader PRIVATE ow_engine)
+    target_compile_options(test_async_loader PRIVATE ${OW_WARNINGS})
+    add_test(NAME test_async_loader COMMAND test_async_loader)
+
+    add_executable(test_async_assets tests/test_async_assets.cpp)
+    target_link_libraries(test_async_assets PRIVATE ow_engine)
+    target_compile_options(test_async_assets PRIVATE ${OW_WARNINGS})
+    target_compile_definitions(test_async_assets PRIVATE
+        OW_ASSET_DIR="${CMAKE_CURRENT_SOURCE_DIR}/examples/assets")
+    add_test(NAME test_async_assets COMMAND test_async_assets)
 
     add_executable(test_anim tests/test_anim.cpp)
     target_link_libraries(test_anim PRIVATE ow_engine)

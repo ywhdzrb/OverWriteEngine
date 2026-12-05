@@ -6,7 +6,10 @@
 #include <ow/anim/animator.hpp>
 #include <ow/anim/clip.hpp>
 #include <ow/anim/skeleton.hpp>
+#include <ow/asset/asset_manager.hpp>
+#include <ow/asset/async_loader.hpp>
 #include <ow/debug/overlay.hpp>
+#include <ow/gfx/async_assets.hpp>
 #include <ow/gfx/camera.hpp>
 #include <ow/gfx/material.hpp>
 #include <ow/gfx/mesh.hpp>
@@ -21,6 +24,7 @@
 #include <ow/rhi/rhi.hpp>
 #include <ow/rhi/vulkan.hpp>
 #include <ow/scene/scene.hpp>
+#include <ow/task.hpp>
 #include <ow_engine.hpp>
 
 #include <imgui.h>
@@ -98,40 +102,19 @@ int main(int argc, char** argv) {
     camera.setPerspective(50.0f, 0.1f, 100.0f);
     camera.bindToWindow(window);
 
-    // 骨架 + 动画剪辑 + 蒙皮网格
-    const auto model = std::make_shared<ow::gfx::SkeletalModel>(
-        ow::gfx::loadSkeletalModel(assetPath("models/AnimatedChain.gltf")));
+    // 异步资产管线：后台解析模型，主线程轮询时创建 GPU 资源并搭建场景
+    ow::TaskScheduler tasks(2);
+    ow::asset::AssetManager assets;
+    ow::asset::AsyncLoader loader(tasks);
+    ow::gfx::loadSkeletalModelAsync(loader, assets, "chain",
+                                    assetPath("models/AnimatedChain.gltf"));
+
+    std::shared_ptr<ow::gfx::SkeletalModel> model;
+    std::shared_ptr<ow::anim::Animator> animator;
     std::vector<std::shared_ptr<ow::gfx::SkinnedMesh>> meshes;
-    meshes.reserve(model->parts_.size());
-    for (const ow::gfx::SkinnedPart& part : model->parts_) {
-        meshes.push_back(ow::gfx::SkinnedMesh::create(*device, part));
-    }
-
-    const auto animator = std::make_shared<ow::anim::Animator>();
-    animator->setBoneCount(model->skeleton_.boneCount());
-    if (!model->clips_.empty()) {
-        animator->play(&model->clips_.front(), 0.0f);
-    }
-
-    // 材质：PBR，取自导入的基色
-    const auto makeMaterial = [](const ow::gfx::ModelMaterial& source) {
-        auto material = std::make_shared<ow::gfx::Material>();
-        material->shading_ = ow::gfx::ShadingModel::Pbr;
-        material->base_color_ = glm::vec3(source.base_color_);
-        material->metallic_ = source.metallic_;
-        material->roughness_ = source.roughness_;
-        material->alpha_cutoff_ = source.alpha_cutoff_;
-        material->double_sided_ = source.double_sided_;
-        if (source.alpha_blend_) {
-            material->alpha_ = std::min(source.base_color_.a, 0.999f);
-        }
-        return material;
-    };
     std::vector<std::shared_ptr<ow::gfx::Material>> materials;
-    materials.reserve(model->parts_.size());
-    for (const ow::gfx::SkinnedPart& part : model->parts_) {
-        materials.push_back(makeMaterial(part.material_));
-    }
+    std::vector<ow::life::Handle<ow::scene::Entity>> body_handles;
+    bool scene_ready = false;
 
     ow::scene::Scene scene;
     const auto ground_mesh = ow::gfx::Mesh::createCheckerboard(*device, 24.0f, 24);
@@ -144,24 +127,71 @@ int main(int argc, char** argv) {
     scene.getEntity(ground)->add<ow::gfx::MeshComponent>(ground_mesh, ground_material, "ground",
                                                          "ground");
 
-    // 每个网格块一个实体；共享同一骨架与动画器
-    std::vector<ow::life::Handle<ow::scene::Entity>> body_handles;
-    for (std::size_t i = 0; i < meshes.size(); ++i) {
-        const auto handle = scene.createEntity();
-        ow::scene::Entity* entity = scene.getEntity(handle);
-        auto& component = entity->add<ow::gfx::SkinnedMeshComponent>();
-        component.mesh_ = meshes[i];
-        component.model_ = model;
-        if (!options.rest) {
-            component.animator_ = animator;
+    // 模型就绪后（主线程 poll 完成回调）创建 GPU 蒙皮网格与场景实体
+    const auto buildScene = [&]() {
+        model = assets.find<ow::gfx::SkeletalModel>("chain");
+        if (model == nullptr) {
+            return false;
         }
-        component.material_ = materials[i];
-        body_handles.push_back(handle);
-    }
-    if (body_handles.empty()) {
-        OW_LOG_ERROR("蒙皮网格为空，退出");
-        return 1;
-    }
+        meshes.clear();
+        materials.clear();
+        meshes.reserve(model->parts_.size());
+        materials.reserve(model->parts_.size());
+        for (const ow::gfx::SkinnedPart& part : model->parts_) {
+            meshes.push_back(ow::gfx::SkinnedMesh::create(*device, part));
+            auto material = std::make_shared<ow::gfx::Material>();
+            material->shading_ = ow::gfx::ShadingModel::Pbr;
+            material->base_color_ = glm::vec3(part.material_.base_color_);
+            material->metallic_ = part.material_.metallic_;
+            material->roughness_ = part.material_.roughness_;
+            material->alpha_cutoff_ = part.material_.alpha_cutoff_;
+            material->double_sided_ = part.material_.double_sided_;
+            if (part.material_.alpha_blend_) {
+                material->alpha_ = std::min(part.material_.base_color_.a, 0.999f);
+            }
+            materials.push_back(std::move(material));
+        }
+        animator = std::make_shared<ow::anim::Animator>();
+        animator->setBoneCount(model->skeleton_.boneCount());
+        if (!model->clips_.empty()) {
+            animator->play(&model->clips_.front(), 0.0f);
+        }
+        for (std::size_t i = 0; i < meshes.size(); ++i) {
+            const auto handle = scene.createEntity();
+            ow::scene::Entity* entity = scene.getEntity(handle);
+            auto& component = entity->add<ow::gfx::SkinnedMeshComponent>();
+            component.mesh_ = meshes[i];
+            component.model_ = model;
+            if (!options.rest) {
+                component.animator_ = animator;
+            }
+            component.material_ = materials[i];
+            body_handles.push_back(handle);
+        }
+        // 半透明蒙皮实例：验证透明 pass 的 GPU 蒙皮
+        if (!meshes.empty()) {
+            const auto ghost_handle = scene.createEntity();
+            ow::scene::Entity* ghost = scene.getEntity(ghost_handle);
+            auto& component = ghost->add<ow::gfx::SkinnedMeshComponent>();
+            component.mesh_ = meshes.front();
+            component.model_ = model;
+            if (!options.rest) {
+                component.animator_ = animator;
+            }
+            auto ghost_material = std::make_shared<ow::gfx::Material>();
+            ghost_material->shading_ = ow::gfx::ShadingModel::Lambert;
+            ghost_material->base_color_ = glm::vec3(0.35f, 0.6f, 1.0f);
+            ghost_material->alpha_ = 0.45f;
+            ghost_material->specular_ = 0.6f;
+            ghost_material->shininess_ = 48.0f;
+            component.material_ = std::move(ghost_material);
+            ghost->transform().position_ = glm::vec3(1.6f, 0.0f, 0.0f);
+            ghost->transform().scale_ = glm::vec3(0.85f);
+            body_handles.push_back(ghost_handle);
+        }
+        OW_LOG_INFO("异步加载完成：{} 网格块，{} 秒内就绪", meshes.size(), 0.0);
+        return !meshes.empty();
+    };
 
     ow::gfx::Renderer renderer(*device, OW_SHADER_DIR);
     renderer.setSunDirection(glm::normalize(glm::vec3{-0.4f, 0.9f, 0.35f}));
@@ -179,12 +209,17 @@ int main(int argc, char** argv) {
         overlay->setVisible(false);
         overlay->setHud([&]() {
             auto* draw = ImGui::GetBackgroundDrawList();
-            const ow::anim::AnimationClip* clip = animator->clip();
-            const std::string line = std::format(
-                "骨骼 {} | 网格块 {} | 剪辑 {} / {}（{}，{:.2f}s）", model->skeleton_.boneCount(),
-                meshes.size(), current_clip + 1, model->clips_.size(),
-                clip != nullptr ? clip->name() : "无",
-                clip != nullptr ? clip->duration() : 0.0f);
+            std::string line;
+            if (!scene_ready) {
+                line = std::format("异步加载中… 在途任务 {}", loader.pendingCount());
+            } else {
+                const ow::anim::AnimationClip* clip = animator->clip();
+                line = std::format(
+                    "骨骼 {} | 网格块 {} | 剪辑 {} / {}（{}，{:.2f}s）",
+                    model->skeleton_.boneCount(), meshes.size(), current_clip + 1,
+                    model->clips_.size(), clip != nullptr ? clip->name() : "无",
+                    clip != nullptr ? clip->duration() : 0.0f);
+            }
             draw->AddText({20.0f, 18.0f}, IM_COL32(255, 255, 255, 235), line.c_str());
             draw->AddText({20.0f, 44.0f}, IM_COL32(190, 200, 215, 210),
                           paused ? "空格 继续 | 1-9 切换剪辑 | Esc 退出"
@@ -210,10 +245,15 @@ int main(int argc, char** argv) {
             window.requestClose();
             break;
         }
-        if (input.keyPressed(ow::input::Key::Space)) {
+        // 异步加载轮询：完成回调在主线程创建 GPU 资源
+        loader.poll();
+        if (!scene_ready) {
+            scene_ready = buildScene();
+        }
+        if (scene_ready && input.keyPressed(ow::input::Key::Space)) {
             paused = !paused;
         }
-        for (int key = 1; key <= 9; ++key) {
+        for (int key = 1; scene_ready && key <= 9; ++key) {
             const auto code = static_cast<ow::input::Key>(static_cast<int>(ow::input::Key::Num1) + key - 1);
             if (input.keyPressed(code) && static_cast<std::size_t>(key - 1) < model->clips_.size()) {
                 current_clip = static_cast<std::size_t>(key - 1);
@@ -225,7 +265,7 @@ int main(int argc, char** argv) {
         float delta_seconds = std::chrono::duration<float>(now - last_time).count();
         last_time = now;
         delta_seconds = std::clamp(delta_seconds, 0.0f, 0.1f);
-        if (!paused) {
+        if (scene_ready && !paused) {
             animator->update(delta_seconds);
         }
 
@@ -247,6 +287,8 @@ int main(int argc, char** argv) {
             std::this_thread::sleep_for(std::chrono::milliseconds(8));
             continue;
         }
+        // 方向光阴影（含蒙皮投影）：必须在交换链 pass 之前
+        renderer.renderShadow(device->commandList(), scene, {0.0f, 1.0f, 0.0f}, 5.0f);
         device->beginSwapchainPass();
         if (overlay) {
             overlay->beginFrame();
@@ -268,8 +310,9 @@ int main(int argc, char** argv) {
         ++frames_since_log;
         const float elapsed = std::chrono::duration<float>(now - fps_window).count();
         if (elapsed >= 2.0f) {
-            OW_LOG_INFO("FPS {:.1f}（draw {}，动画时间 {:.2f}s）", frames_since_log / elapsed,
-                        stats.draw_calls_, animator->time());
+            OW_LOG_INFO("FPS {:.1f}（draw {}，动画时间 {:.2f}s，在途加载 {}）",
+                        frames_since_log / elapsed, stats.draw_calls_,
+                        animator ? animator->time() : 0.0f, loader.pendingCount());
             fps_window = now;
             frames_since_log = 0;
         }
