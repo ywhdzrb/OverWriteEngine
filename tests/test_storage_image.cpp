@@ -71,7 +71,9 @@ int main() {
         visibility_desc.storage_ = true;
         visibility_desc.generateMipmaps_ = false;
         const auto visibility = device->createTexture(visibility_desc);
-        check(visibility != nullptr, "storage 纹理创建（Rg32Uint）");
+        // 回归：texturePixelBytes 必须包含 Rg32Uint（缺分支曾导致 staging buffer
+        // 只有一半大小 → vkCmdCopyBufferToImage 越界 → DEVICE_LOST）
+        check(visibility != nullptr, "storage 纹理创建（Rg32Uint，staging 大小回归）");
 
         // compute 写 pattern
         const std::vector<std::byte> compute_spirv = loadSpirv("storage_image_test.comp.spv");

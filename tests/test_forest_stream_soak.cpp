@@ -48,7 +48,7 @@ constexpr float kCellSpacing = 100.0f;
 // 默认 ctest 轻量档；10 万+实体规模用 OW_FOREST_CELLS=20 OW_FOREST_LOAD_RADIUS=2000 手动跑；
 // 百万同时加载用 OW_FOREST_CELLS=200 OW_FOREST_LOAD_RADIUS=25000 OW_FOREST_WARMUP=120
 int g_cells = 8;
-int g_frames = 1000;
+int g_frames = 300;  // ctest 轻量档；长跑用 OW_FOREST_FRAMES 覆盖
 float g_load_radius = 125.0f;
 // 每块 5000 实体（树 1000 + 岩石 200 + 草 3800）；load 半径覆盖相邻 2 块，
 // 同时加载 10000 实体（10k+ 规模）；总内容 8 块 = 40000 实体

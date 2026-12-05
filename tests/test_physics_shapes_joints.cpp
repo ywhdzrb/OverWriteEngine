@@ -277,6 +277,28 @@ int main() {
         world.destroyBody(body);
     }
 
+    // 9. 回归：destroyBody 必须自动清理关联约束（悬垂约束曾在求解线程 SEGFAULT）
+    {
+        physics::BodyDesc box{};
+        box.shape_.type_ = physics::ShapeType::Box;
+        box.shape_.half_extent_ = {0.2f, 0.2f, 0.2f};
+        box.position_ = {0.0f, 2.0f, 0.0f};
+        const physics::BodyId body = world.createBody(box);
+
+        physics::JointDesc joint{};
+        joint.type_ = physics::JointDesc::Type::Hinge;
+        joint.body_a_ = body;
+        joint.anchor_a_ = {0.0f, 2.0f, 0.0f};
+        joint.anchor_b_ = {0.0f, 4.0f, 0.0f};
+        joint.axis_ = {0.0f, 0.0f, 1.0f};
+        const std::uint32_t constraint = world.createJoint(joint);
+        check(constraint != 0, "回归：约束创建（销毁 body 前）");
+
+        world.destroyBody(body);  // 不先 destroyJoint：约束应被自动清理
+        step_frames(world, 30);   // 求解线程不得访问已销毁 body
+        check(true, "回归：destroyBody 自动清理约束（无崩溃）");
+    }
+
     if (g_failures == 0) {
         std::printf("[OK] physics_shapes_joints 全部用例通过\n");
         return 0;
