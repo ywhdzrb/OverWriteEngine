@@ -1,0 +1,427 @@
+// 骨骼模型导入实现：glTF skin → Skeleton（拓扑排序 + 关节重映射），
+// 顶点提取 JOINTS_0/WEIGHTS_0，animation → AnimationClip。
+// 依赖：cgltf（实现单元在 mesh_loader.cpp）、GLM、日志。
+
+#include "ow/gfx/skinned_model.hpp"
+
+#include <glm/gtc/type_ptr.hpp>
+#include <glm/gtc/quaternion.hpp>
+
+#include <algorithm>
+#include <cmath>
+#include <cstring>
+#include <format>
+#include <memory>
+#include <numeric>
+#include <stdexcept>
+#include <string>
+#include <unordered_map>
+#include <vector>
+
+#include <cgltf.h>
+
+#include "ow/log.hpp"
+
+namespace ow::gfx {
+namespace {
+
+constexpr const char* kLogTag = "骨骼模型";
+
+glm::mat4 nodeLocalTransform(const cgltf_node* node) {
+    glm::mat4 local(1.0f);
+    cgltf_node_transform_local(node, glm::value_ptr(local));
+    return local;
+}
+
+// 局部矩阵分解（仅 T*R*S）：平移取第 4 列，缩放取各轴长度，旋转由归一化基构造。
+// 骨骼负缩放极罕见，不处理行列式翻转。
+void decomposeTrs(const glm::mat4& matrix, glm::vec3& translation, glm::quat& rotation,
+                  glm::vec3& scale) {
+    translation = glm::vec3(matrix[3]);
+    const glm::vec3 axis_x(matrix[0]);
+    const glm::vec3 axis_y(matrix[1]);
+    const glm::vec3 axis_z(matrix[2]);
+    scale = glm::vec3(glm::length(axis_x), glm::length(axis_y), glm::length(axis_z));
+    glm::mat3 basis(1.0f);
+    if (scale.x > 1e-8f) {
+        basis[0] = axis_x / scale.x;
+    }
+    if (scale.y > 1e-8f) {
+        basis[1] = axis_y / scale.y;
+    }
+    if (scale.z > 1e-8f) {
+        basis[2] = axis_z / scale.z;
+    }
+    rotation = glm::normalize(glm::quat_cast(basis));
+}
+
+glm::mat4 nodeWorldTransform(const cgltf_node* node) {
+    glm::mat4 world = nodeLocalTransform(node);
+    for (const cgltf_node* parent = node->parent; parent != nullptr; parent = parent->parent) {
+        world = nodeLocalTransform(parent) * world;
+    }
+    return world;
+}
+
+glm::vec2 readVec2(const cgltf_accessor* accessor, std::size_t index) {
+    float values[2]{};
+    if (!cgltf_accessor_read_float(accessor, index, values, 2)) {
+        return glm::vec2(0.0f);
+    }
+    return glm::vec2(values[0], values[1]);
+}
+
+glm::vec3 readVec3(const cgltf_accessor* accessor, std::size_t index) {
+    float values[3]{};
+    if (!cgltf_accessor_read_float(accessor, index, values, 3)) {
+        return glm::vec3(0.0f);
+    }
+    return glm::vec3(values[0], values[1], values[2]);
+}
+
+glm::vec3 readVec3Or(const cgltf_accessor* accessor, std::size_t index, const glm::vec3& fallback) {
+    return accessor != nullptr ? readVec3(accessor, index) : fallback;
+}
+
+glm::quat readQuat(const cgltf_accessor* accessor, std::size_t index) {
+    float values[4]{0.0f, 0.0f, 0.0f, 1.0f};
+    if (!cgltf_accessor_read_float(accessor, index, values, 4)) {
+        return glm::quat(1.0f, 0.0f, 0.0f, 0.0f);
+    }
+    return glm::normalize(glm::quat(values[3], values[0], values[1], values[2]));
+}
+
+const cgltf_accessor* findAttribute(const cgltf_primitive& primitive, cgltf_attribute_type type) {
+    for (cgltf_size i = 0; i < primitive.attributes_count; ++i) {
+        if (primitive.attributes[i].type == type) {
+            return primitive.attributes[i].data;
+        }
+    }
+    return nullptr;
+}
+
+ModelMaterial readMaterial(const cgltf_material* material, std::string_view path) {
+    ModelMaterial result;
+    if (material == nullptr) {
+        return result;
+    }
+    result.name_ = material->name != nullptr ? material->name : "";
+    const cgltf_pbr_metallic_roughness& pbr = material->pbr_metallic_roughness;
+    result.base_color_ = {pbr.base_color_factor[0], pbr.base_color_factor[1],
+                          pbr.base_color_factor[2], pbr.base_color_factor[3]};
+    result.metallic_ = pbr.metallic_factor;
+    result.roughness_ = pbr.roughness_factor;
+    result.double_sided_ = material->double_sided != 0;
+    result.alpha_blend_ = material->alpha_mode == cgltf_alpha_mode_blend;
+    if (material->alpha_mode == cgltf_alpha_mode_mask) {
+        result.alpha_cutoff_ = material->alpha_cutoff;
+    }
+    if (pbr.base_color_texture.texture != nullptr) {
+        OW_LOG_WARN("{}：骨骼模型暂不支持 base color 贴图（{}），使用纯色材质", kLogTag, path);
+    }
+    return result;
+}
+
+// 读取一个动画采样器的关键帧时间轴
+std::vector<float> readKeyTimes(const cgltf_accessor* input) {
+    std::vector<float> times(input->count);
+    for (cgltf_size i = 0; i < input->count; ++i) {
+        float time = 0.0f;
+        if (!cgltf_accessor_read_float(input, i, &time, 1)) {
+            throw std::runtime_error("动画关键帧时间读取失败");
+        }
+        times[i] = time;
+    }
+    return times;
+}
+
+} // namespace
+
+SkeletalModel loadSkeletalModel(std::string_view path) {
+    const std::string file_path(path);
+    cgltf_options options{};
+    cgltf_data* raw = nullptr;
+    if (cgltf_parse_file(&options, file_path.c_str(), &raw) != cgltf_result_success) {
+        throw std::runtime_error("骨骼模型解析失败：文件格式错误 " + file_path);
+    }
+    const std::unique_ptr<cgltf_data, void (*)(cgltf_data*)> data(raw, cgltf_free);
+    if (cgltf_load_buffers(&options, data.get(), file_path.c_str()) != cgltf_result_success) {
+        throw std::runtime_error("骨骼模型缓冲区加载失败：" + file_path);
+    }
+    if (data->skins_count == 0) {
+        throw std::runtime_error("模型不含 skin：" + file_path);
+    }
+    if (data->skins_count > 1) {
+        OW_LOG_WARN("{}：含 {} 个 skin，只取第一个（{}）", kLogTag, data->skins_count, file_path);
+    }
+
+    const cgltf_skin* skin = &data->skins[0];
+    const std::size_t joint_count = skin->joints_count;
+    if (joint_count == 0) {
+        throw std::runtime_error("skin 不含关节：" + file_path);
+    }
+
+    // 原始关节索引 → 节点指针
+    std::unordered_map<const cgltf_node*, std::size_t> joint_lookup;
+    joint_lookup.reserve(joint_count);
+    for (std::size_t i = 0; i < joint_count; ++i) {
+        joint_lookup.emplace(skin->joints[i], i);
+    }
+
+    // 拓扑排序：按 joint 祖先数升序，保证父索引 < 子索引
+    std::vector<std::size_t> depth(joint_count, 0);
+    for (std::size_t i = 0; i < joint_count; ++i) {
+        for (const cgltf_node* parent = skin->joints[i]->parent; parent != nullptr;
+             parent = parent->parent) {
+            if (joint_lookup.contains(parent)) {
+                ++depth[i];
+            }
+        }
+    }
+    std::vector<std::size_t> order(joint_count);
+    std::iota(order.begin(), order.end(), 0);
+    std::stable_sort(order.begin(), order.end(),
+                     [&depth](std::size_t a, std::size_t b) { return depth[a] < depth[b]; });
+    std::vector<std::size_t> old_to_new(joint_count, 0);
+    for (std::size_t i = 0; i < joint_count; ++i) {
+        old_to_new[order[i]] = i;
+    }
+
+    // 构建骨架：名字、父索引、逆绑定矩阵、rest TRS
+    std::vector<ow::anim::Bone> bones(joint_count);
+    for (std::size_t new_index = 0; new_index < joint_count; ++new_index) {
+        const std::size_t old_index = order[new_index];
+        const cgltf_node* node = skin->joints[old_index];
+        ow::anim::Bone& bone = bones[new_index];
+        bone.name_ = node->name != nullptr ? node->name : "";
+        if (node->parent != nullptr) {
+            const auto parent_it = joint_lookup.find(node->parent);
+            if (parent_it != joint_lookup.end()) {
+                bone.parent_ = static_cast<int>(old_to_new[parent_it->second]);
+            } else {
+                OW_LOG_WARN("{}：关节 {} 的父节点不是关节，丢失父级变换", kLogTag, bone.name_);
+            }
+        }
+        if (skin->inverse_bind_matrices != nullptr) {
+            float values[16]{};
+            if (!cgltf_accessor_read_float(skin->inverse_bind_matrices, old_index, values, 16)) {
+                throw std::runtime_error("逆绑定矩阵读取失败：" + file_path);
+            }
+            bone.inverse_bind_ = glm::make_mat4(values);
+        }
+        const glm::mat4 local = nodeLocalTransform(node);
+        glm::vec3 scale(1.0f);
+        glm::quat rotation(1.0f, 0.0f, 0.0f, 0.0f);
+        glm::vec3 translation(0.0f);
+        decomposeTrs(local, translation, rotation, scale);
+        bone.rest_translation_ = translation;
+        bone.rest_rotation_ = rotation;
+        bone.rest_scale_ = scale;
+    }
+
+    SkeletalModel model;
+    model.skeleton_ = ow::anim::Skeleton(std::move(bones));
+    if (!model.skeleton_.valid()) {
+        throw std::runtime_error("骨骼拓扑非法：" + file_path);
+    }
+
+    // 网格：只处理绑定到该 skin 的节点
+    for (cgltf_size node_index = 0; node_index < data->nodes_count; ++node_index) {
+        const cgltf_node* node = &data->nodes[node_index];
+        if (node->mesh == nullptr) {
+            continue;
+        }
+        if (node->skin != skin) {
+            if (node->skin != nullptr) {
+                OW_LOG_WARN("{}：跳过使用其它 skin 的网格节点 {}", kLogTag, node->name);
+            }
+            continue;
+        }
+        const glm::mat4 mesh_world = nodeWorldTransform(node);
+        const glm::mat3 normal_matrix = glm::transpose(glm::inverse(glm::mat3(mesh_world)));
+
+        for (cgltf_size primitive_index = 0; primitive_index < node->mesh->primitives_count;
+             ++primitive_index) {
+            const cgltf_primitive& primitive = node->mesh->primitives[primitive_index];
+            if (primitive.type != cgltf_primitive_type_triangles) {
+                OW_LOG_WARN("{}：跳过非三角形图元", kLogTag);
+                continue;
+            }
+            const cgltf_accessor* positions = findAttribute(primitive, cgltf_attribute_type_position);
+            if (positions == nullptr) {
+                continue;
+            }
+            const cgltf_accessor* normals = findAttribute(primitive, cgltf_attribute_type_normal);
+            const cgltf_accessor* uvs = findAttribute(primitive, cgltf_attribute_type_texcoord);
+            const cgltf_accessor* colors = findAttribute(primitive, cgltf_attribute_type_color);
+            const cgltf_accessor* joints = findAttribute(primitive, cgltf_attribute_type_joints);
+            const cgltf_accessor* weights = findAttribute(primitive, cgltf_attribute_type_weights);
+
+            SkinnedPart part;
+            part.material_ = readMaterial(primitive.material, path);
+            part.vertices_.resize(positions->count);
+            for (cgltf_size i = 0; i < positions->count; ++i) {
+                SkinnedVertex& vertex = part.vertices_[i];
+                // 顶点入 skin 空间：位置按网格节点世界变换，法线按逆转置
+                vertex.position_ = glm::vec3(mesh_world * glm::vec4(readVec3(positions, i), 1.0f));
+                const glm::vec3 normal = readVec3Or(normals, i, glm::vec3(0.0f, 1.0f, 0.0f));
+                vertex.normal_ = glm::length(normal) > 1e-8f
+                                     ? glm::normalize(normal_matrix * normal)
+                                     : glm::vec3(0.0f, 1.0f, 0.0f);
+                vertex.uv_ = uvs != nullptr ? readVec2(uvs, i) : glm::vec2(0.0f);
+                if (colors != nullptr) {
+                    float values[4]{1.0f, 1.0f, 1.0f, 1.0f};
+                    if (cgltf_accessor_read_float(colors, i, values, 4)) {
+                        vertex.color_ = glm::vec3(values[0], values[1], values[2]);
+                    }
+                }
+                if (joints != nullptr && weights != nullptr) {
+                    cgltf_uint joint_values[4]{0, 0, 0, 0};
+                    float weight_values[4]{0.0f, 0.0f, 0.0f, 0.0f};
+                    cgltf_accessor_read_uint(joints, i, joint_values, 4);
+                    cgltf_accessor_read_float(weights, i, weight_values, 4);
+                    float weight_sum = 0.0f;
+                    for (int k = 0; k < 4; ++k) {
+                        const std::size_t old_joint =
+                            joint_values[k] < joint_count ? joint_values[k] : 0;
+                        vertex.joints_[k] = static_cast<std::uint32_t>(old_to_new[old_joint]);
+                        vertex.weights_[k] = std::max(weight_values[k], 0.0f);
+                        weight_sum += vertex.weights_[k];
+                    }
+                    if (weight_sum > 1e-6f) {
+                        vertex.weights_ /= weight_sum;
+                    } else {
+                        vertex.weights_ = glm::vec4(1.0f, 0.0f, 0.0f, 0.0f);
+                    }
+                } else {
+                    vertex.joints_ = glm::uvec4(0);
+                    vertex.weights_ = glm::vec4(1.0f, 0.0f, 0.0f, 0.0f);
+                }
+            }
+
+            if (primitive.indices != nullptr) {
+                part.indices_.resize(primitive.indices->count);
+                for (cgltf_size i = 0; i < primitive.indices->count; ++i) {
+                    cgltf_uint index = 0;
+                    if (!cgltf_accessor_read_uint(primitive.indices, i, &index, 1)) {
+                        throw std::runtime_error("索引读取失败：" + file_path);
+                    }
+                    if (index >= part.vertices_.size()) {
+                        throw std::runtime_error("索引越界：" + file_path);
+                    }
+                    part.indices_[i] = index;
+                }
+            } else {
+                part.indices_.resize(part.vertices_.size());
+                std::iota(part.indices_.begin(), part.indices_.end(), 0U);
+            }
+            if (!part.vertices_.empty() && !part.indices_.empty()) {
+                model.parts_.push_back(std::move(part));
+            }
+        }
+    }
+    if (model.parts_.empty()) {
+        throw std::runtime_error("骨骼模型不含可用网格：" + file_path);
+    }
+
+    // 动画：每个剪辑覆盖全部骨骼通道，缺失通道用 rest TRS 单帧填充
+    for (cgltf_size animation_index = 0; animation_index < data->animations_count;
+         ++animation_index) {
+        const cgltf_animation& animation = data->animations[animation_index];
+        std::vector<ow::anim::BoneChannels> channels(joint_count);
+        for (std::size_t i = 0; i < joint_count; ++i) {
+            const ow::anim::Bone& bone = model.skeleton_.bone(i);
+            ow::anim::VectorChannel translation;
+            translation.times_ = {0.0f};
+            translation.values_ = {bone.rest_translation_};
+            channels[i].translation_ = std::move(translation);
+            ow::anim::QuaternionChannel rotation;
+            rotation.times_ = {0.0f};
+            rotation.values_ = {bone.rest_rotation_};
+            channels[i].rotation_ = std::move(rotation);
+            ow::anim::VectorChannel scale;
+            scale.times_ = {0.0f};
+            scale.values_ = {bone.rest_scale_};
+            channels[i].scale_ = std::move(scale);
+        }
+
+        float duration = 0.0f;
+        bool warned_cubic = false;
+        bool warned_step = false;
+        for (cgltf_size channel_index = 0; channel_index < animation.channels_count;
+             ++channel_index) {
+            const cgltf_animation_channel& channel = animation.channels[channel_index];
+            const cgltf_animation_sampler* sampler = channel.sampler;
+            if (channel.target_node == nullptr || sampler == nullptr) {
+                continue;
+            }
+            const auto joint_it = joint_lookup.find(channel.target_node);
+            if (joint_it == joint_lookup.end()) {
+                OW_LOG_WARN("{}：动画通道目标不是骨骼节点，忽略", kLogTag);
+                continue;
+            }
+            const std::size_t bone_index = old_to_new[joint_it->second];
+
+            const bool cubic =
+                sampler->interpolation == cgltf_interpolation_type_cubic_spline;
+            if (cubic && !warned_cubic) {
+                OW_LOG_WARN("{}：CUBICSPLINE 插值按关键值导入（切线忽略）", kLogTag);
+                warned_cubic = true;
+            }
+            if (sampler->interpolation == cgltf_interpolation_type_step && !warned_step) {
+                OW_LOG_WARN("{}：STEP 插值按线性导入", kLogTag);
+                warned_step = true;
+            }
+            const std::size_t stride = cubic ? 3 : 1;
+            const std::size_t key_count = sampler->input->count;
+            if (key_count == 0) {
+                continue;
+            }
+            std::vector<float> times = readKeyTimes(sampler->input);
+            duration = std::max(duration, times.back());
+
+            if (channel.target_path == cgltf_animation_path_type_translation) {
+                ow::anim::VectorChannel track;
+                track.times_ = std::move(times);
+                track.values_.resize(key_count);
+                for (std::size_t i = 0; i < key_count; ++i) {
+                    track.values_[i] = readVec3(sampler->output, i * stride + (cubic ? 1 : 0));
+                }
+                channels[bone_index].translation_ = std::move(track);
+            } else if (channel.target_path == cgltf_animation_path_type_rotation) {
+                ow::anim::QuaternionChannel track;
+                track.times_ = std::move(times);
+                track.values_.resize(key_count);
+                for (std::size_t i = 0; i < key_count; ++i) {
+                    track.values_[i] = readQuat(sampler->output, i * stride + (cubic ? 1 : 0));
+                }
+                channels[bone_index].rotation_ = std::move(track);
+            } else if (channel.target_path == cgltf_animation_path_type_scale) {
+                ow::anim::VectorChannel track;
+                track.times_ = std::move(times);
+                track.values_.resize(key_count);
+                for (std::size_t i = 0; i < key_count; ++i) {
+                    track.values_[i] = readVec3(sampler->output, i * stride + (cubic ? 1 : 0));
+                }
+                channels[bone_index].scale_ = std::move(track);
+            } else {
+                OW_LOG_WARN("{}：暂不支持 morph 权重动画", kLogTag);
+            }
+        }
+
+        const std::string clip_name =
+            animation.name != nullptr ? animation.name : std::format("clip_{}", animation_index);
+        ow::anim::AnimationClip clip(clip_name, duration, std::move(channels), true);
+        if (!clip.valid()) {
+            OW_LOG_WARN("{}：动画 {} 数据非法，已跳过", kLogTag, clip_name);
+            continue;
+        }
+        model.clips_.push_back(std::move(clip));
+    }
+
+    OW_LOG_INFO("{}：{} 骨骼，{} 个网格块，{} 个动画剪辑（{}）", kLogTag,
+                model.skeleton_.boneCount(), model.parts_.size(), model.clips_.size(), path);
+    return model;
+}
+
+} // namespace ow::gfx

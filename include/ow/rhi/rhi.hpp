@@ -31,10 +31,17 @@ struct Extent2D {
 };
 
 // 顶点属性：32 位浮点分量；location 对应着色器输入
+// 顶点分量格式（默认浮点；整型用于骨骼索引等）
+enum class VertexFormat : std::uint8_t {
+    Float,
+    Uint,
+};
+
 struct VertexAttribute {
     std::uint32_t location_ = 0;
     std::uint32_t offset_ = 0;          // 字节偏移
     std::uint32_t componentCount_ = 3;  // 1..4
+    VertexFormat format_ = VertexFormat::Float;
 };
 
 // 顶点布局（单缓冲绑定）
@@ -141,6 +148,8 @@ public:
 
     // 更新内容：仅动态缓冲（BufferDesc::dynamic_ = true）支持；超出创建容量抛异常
     virtual void update(std::span<const std::byte> data) = 0;
+    // 更新部分内容：从 offset 写入，offset + data.size() 不得超出容量；仅动态缓冲
+    virtual void updateRange(std::span<const std::byte> data, std::uint32_t offset) = 0;
     // 创建时的字节容量
     [[nodiscard]] virtual std::uint32_t size() const noexcept = 0;
 };
@@ -206,6 +215,9 @@ public:
     virtual void bindIndexBuffer(Buffer& buffer) = 0;
     // set 0 binding 0：帧级 uniform 缓冲（须在 bindPipeline 之后调用）
     virtual void bindUniformBuffer(Buffer& buffer) = 0;
+    // set 0 binding 1：关节矩阵 uniform 缓冲（动态偏移，GPU 蒙皮用）。
+    // offset 必须按设备 uniform 偏移对齐；每角色一个槽位。须在 bindPipeline 之后调用。
+    virtual void bindJointBuffer(Buffer& buffer, std::uint32_t offset) = 0;
     // 纹理与采样器：slot 0=albedo(set1), 1=normal(set2), 2=metallicRoughness(set3),
     // 3=environment(set4), 4=irradiance(set5), 5=shadow(set6)
     virtual void bindTexture(Texture& texture, TextureSlot slot = TextureSlot::Albedo) = 0;
@@ -253,6 +265,10 @@ public:
     // 帧管理：beginFrame 获取交换链图像并开启录制；false = 本帧跳过（最小化/重建中）。
     // 注意：beginFrame 不开启渲染 pass；绘制前必须调用 beginSwapchainPass（或 beginPass 做离屏）。
     [[nodiscard]] virtual bool beginFrame() = 0;
+    // 设置本帧的关节矩阵缓冲（set0 binding1，GPU 蒙皮）。
+    // 必须在帧内第一条绑定 set0 的命令之前调用（通常在 beginFrame 之后立即调用）；
+    // 录制开始后再更新会违反 Vulkan 描述符更新规则。
+    virtual void setJointBuffer(Buffer& buffer) = 0;
     virtual void endFrame() = 0;
     // 交换链默认 pass（清屏 + 深度）；必须在 beginFrame 成功后调用
     virtual void beginSwapchainPass() = 0;

@@ -82,7 +82,11 @@ add_library(ow_engine STATIC
     src/ow_engine.cpp
     src/log.cpp
     src/life.cpp
+    src/task.cpp
     src/input.cpp
+    src/anim/skeleton.cpp
+    src/anim/clip.cpp
+    src/anim/animator.cpp
     src/plugin/registry.cpp
     src/scene/scene.cpp
     src/scene/serialize.cpp
@@ -96,7 +100,9 @@ add_library(ow_engine STATIC
     src/gfx/platform.cpp
     src/gfx/window.cpp
     src/gfx/mesh.cpp
+    src/gfx/skinned_mesh.cpp
     src/gfx/mesh_loader.cpp
+    src/gfx/skinned_model.cpp
     src/gfx/mesh_component.cpp
     src/gfx/texture.cpp
     src/gfx/environment.cpp
@@ -148,7 +154,7 @@ target_link_libraries(ow_engine PRIVATE imgui)
 find_program(GLSLC_EXECUTABLE glslc REQUIRED)
 set(OW_SHADER_DIR ${CMAKE_BINARY_DIR}/shaders)
 set(OW_SHADER_OUTPUTS)
-foreach(shader_file shaders/object.vert shaders/object.frag shaders/pbr.frag shaders/toon.frag
+foreach(shader_file shaders/object.vert shaders/object.frag shaders/skinned.vert shaders/pbr.frag shaders/toon.frag
         shaders/fullscreen.vert shaders/post.frag shaders/sky.frag
         shaders/shadow.vert shaders/shadow.frag
         shaders/bright.frag shaders/blur.frag shaders/composite.frag)
@@ -308,6 +314,16 @@ target_compile_definitions(ow_model_viewer PRIVATE
     OW_ASSET_DIR="${CMAKE_CURRENT_SOURCE_DIR}/examples/assets"
 )
 
+# 骨骼动画示例：glTF 蒙皮模型 + 关键帧动画 + GPU 蒙皮
+add_executable(ow_skinned_demo examples/skinned_demo/main.cpp)
+target_link_libraries(ow_skinned_demo PRIVATE ow_engine imgui)
+target_compile_options(ow_skinned_demo PRIVATE ${OW_WARNINGS})
+add_dependencies(ow_skinned_demo ow_shaders)
+target_compile_definitions(ow_skinned_demo PRIVATE
+    OW_SHADER_DIR="${OW_SHADER_DIR}"
+    OW_ASSET_DIR="${CMAKE_CURRENT_SOURCE_DIR}/examples/assets"
+)
+
 # 示例插件：OBJECT 库（STATIC 归档会丢弃未被引用 TU 的静态初始化器，注册会丢失）
 add_library(ow_plugin_hello OBJECT examples/plugins/hello_plugin/hello_plugin.cpp)
 target_link_libraries(ow_plugin_hello PUBLIC ow_engine)
@@ -335,6 +351,23 @@ if(BUILD_TESTING)
     target_link_libraries(test_input PRIVATE ow_engine)
     target_compile_options(test_input PRIVATE ${OW_WARNINGS})
     add_test(NAME test_input COMMAND test_input)
+
+    add_executable(test_task tests/test_task.cpp)
+    target_link_libraries(test_task PRIVATE ow_engine)
+    target_compile_options(test_task PRIVATE ${OW_WARNINGS})
+    add_test(NAME test_task COMMAND test_task)
+
+    add_executable(test_anim tests/test_anim.cpp)
+    target_link_libraries(test_anim PRIVATE ow_engine)
+    target_compile_options(test_anim PRIVATE ${OW_WARNINGS})
+    add_test(NAME test_anim COMMAND test_anim)
+
+    add_executable(test_skinned_model tests/test_skinned_model.cpp)
+    target_link_libraries(test_skinned_model PRIVATE ow_engine)
+    target_compile_options(test_skinned_model PRIVATE ${OW_WARNINGS})
+    target_compile_definitions(test_skinned_model PRIVATE
+        OW_ASSET_DIR="${CMAKE_CURRENT_SOURCE_DIR}/examples/assets")
+    add_test(NAME test_skinned_model COMMAND test_skinned_model)
 
     # 插件系统：注册表逻辑 + 生命周期 + 双 TU 重名 fixture + hello 插件链入（链接即安装）
     add_executable(test_plugin

@@ -27,6 +27,10 @@ void requireSuccess(VkResult result, const char* operation) {
     }
 }
 
+// GPU 蒙皮：每角色关节矩阵槽位（64 字节矩阵 × 256 骨骼），与 skinned.vert 的数组容量一致
+constexpr std::uint32_t kMaxJoints = 256;
+constexpr std::uint32_t kJointSlotBytes = kMaxJoints * 64;
+
 struct RawBuffer {
     VkBuffer buffer_ = VK_NULL_HANDLE;
     VkDeviceMemory memory_ = VK_NULL_HANDLE;
@@ -137,7 +141,19 @@ void copyBufferOnce(Context& context, VkBuffer source, VkBuffer destination, VkD
     });
 }
 
-VkFormat vertexFormat(std::uint32_t component_count) noexcept {
+VkFormat vertexFormat(std::uint32_t component_count, VertexFormat format) noexcept {
+    if (format == VertexFormat::Uint) {
+        switch (component_count) {
+            case 1:
+                return VK_FORMAT_R32_UINT;
+            case 2:
+                return VK_FORMAT_R32G32_UINT;
+            case 4:
+                return VK_FORMAT_R32G32B32A32_UINT;
+            default:
+                return VK_FORMAT_R32G32B32_UINT;
+        }
+    }
     switch (component_count) {
         case 1:
             return VK_FORMAT_R32_SFLOAT;
@@ -267,6 +283,16 @@ public:
             throw std::runtime_error("动态缓冲更新超出创建容量");
         }
         std::memcpy(mapped_, data.data(), data.size());
+    }
+
+    void updateRange(std::span<const std::byte> data, std::uint32_t offset) override {
+        if (mapped_ == nullptr) {
+            throw std::runtime_error("非动态缓冲不支持内容更新");
+        }
+        if (static_cast<std::uint64_t>(offset) + data.size() > size_) {
+            throw std::runtime_error("动态缓冲区间更新超出创建容量");
+        }
+        std::memcpy(static_cast<std::byte*>(mapped_) + offset, data.data(), data.size());
     }
 
     [[nodiscard]] std::uint32_t size() const noexcept override {
@@ -868,7 +894,7 @@ public:
                 VkVertexInputAttributeDescription description{};
                 description.location = attribute.location_;
                 description.binding = 0;
-                description.format = vertexFormat(attribute.componentCount_);
+                description.format = vertexFormat(attribute.componentCount_, attribute.format_);
                 description.offset = attribute.offset_;
                 attributes.push_back(description);
             }
@@ -1022,6 +1048,7 @@ public:
     void setUniformDescriptorSet(VkDescriptorSet set) noexcept {
         uniform_set_ = set;
         last_uniform_buffer_ = VK_NULL_HANDLE;
+        last_joint_offset_ = 0;
     }
 
     void bindPipeline(Pipeline& pipeline) override {
@@ -1067,7 +1094,18 @@ public:
             last_uniform_buffer_ = handle;
         }
         vkCmdBindDescriptorSets(command_buffer_, VK_PIPELINE_BIND_POINT_GRAPHICS, current_layout_, 0,
-                                1, &uniform_set_, 0, nullptr);
+                                1, &uniform_set_, 1, &last_joint_offset_);
+    }
+
+    void bindJointBuffer(Buffer& buffer, std::uint32_t offset) override {
+        if (uniform_set_ == VK_NULL_HANDLE || current_layout_ == VK_NULL_HANDLE) {
+            throw std::runtime_error("绑定关节缓冲前必须先绑定管线");
+        }
+        // 描述符由 Device::setJointBuffer 在帧开始时预绑定；这里只切换动态偏移
+        (void)buffer;
+        last_joint_offset_ = offset;
+        vkCmdBindDescriptorSets(command_buffer_, VK_PIPELINE_BIND_POINT_GRAPHICS, current_layout_, 0,
+                                1, &uniform_set_, 1, &last_joint_offset_);
     }
 
     void bindTexture(Texture& texture, TextureSlot slot) override {
@@ -1202,6 +1240,7 @@ private:
     VkShaderStageFlags current_push_stage_ = VK_SHADER_STAGE_VERTEX_BIT;
     VkDescriptorSet uniform_set_ = VK_NULL_HANDLE;
     VkBuffer last_uniform_buffer_ = VK_NULL_HANDLE;
+    std::uint32_t last_joint_offset_ = 0;
     std::vector<VulkanRenderTarget*> pass_targets_;
     bool in_pass_ = false;
 };
@@ -1213,6 +1252,7 @@ public:
     VulkanDevice(void* native_window, bool enable_validation, std::uint32_t sample_count)
         : context_(native_window, enable_validation, sample_count),
           swapchain_(context_, native_window) {
+        createDefaultJointBuffer();
         createDescriptors();
     }
 
@@ -1241,6 +1281,29 @@ public:
             command_list_.setUniformDescriptorSet(uniform_sets_[swapchain_.frameSlot()]);
         }
         return ok;
+    }
+
+    void setJointBuffer(Buffer& buffer) override {
+        if (!in_frame_) {
+            throw std::runtime_error("setJointBuffer 必须在 beginFrame 之后调用");
+        }
+        auto& vulkan_buffer = static_cast<VulkanBuffer&>(buffer);
+        const VkDescriptorSet set = uniform_sets_[swapchain_.frameSlot()];
+
+        // 帧开始、命令缓冲尚未绑定任何 set：此刻更新描述符合法
+        VkDescriptorBufferInfo buffer_info{};
+        buffer_info.buffer = vulkan_buffer.handle();
+        buffer_info.offset = 0;
+        buffer_info.range = kJointSlotBytes;
+
+        VkWriteDescriptorSet write{};
+        write.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+        write.dstSet = set;
+        write.dstBinding = 1;
+        write.descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC;
+        write.descriptorCount = 1;
+        write.pBufferInfo = &buffer_info;
+        vkUpdateDescriptorSets(context_.device(), 1, &write, 0, nullptr);
     }
 
     void endFrame() override {
@@ -1340,17 +1403,39 @@ public:
     }
 
 private:
+    void createDefaultJointBuffer() {
+        // 全单位矩阵占位：非蒙皮管线不读 set0 binding1，占位保证描述符始终有效
+        std::vector<std::byte> identity(kJointSlotBytes);
+        for (std::uint32_t joint = 0; joint < kMaxJoints; ++joint) {
+            auto* matrix = reinterpret_cast<float*>(identity.data() + joint * 64);
+            matrix[0] = 1.0f;
+            matrix[5] = 1.0f;
+            matrix[10] = 1.0f;
+            matrix[15] = 1.0f;
+        }
+        BufferDesc desc{};
+        desc.usage_ = BufferUsage::Uniform;
+        desc.data_ = identity;
+        desc.dynamic_ = false;
+        default_joint_buffer_ = std::make_unique<VulkanBuffer>(context_, desc);
+    }
+
     void createDescriptors() {
-        VkDescriptorSetLayoutBinding uniform_binding{};
-        uniform_binding.binding = 0;
-        uniform_binding.descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;
-        uniform_binding.descriptorCount = 1;
-        uniform_binding.stageFlags = VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT;
+        VkDescriptorSetLayoutBinding uniform_bindings[2]{};
+        uniform_bindings[0].binding = 0;
+        uniform_bindings[0].descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;
+        uniform_bindings[0].descriptorCount = 1;
+        uniform_bindings[0].stageFlags =
+            VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT;
+        uniform_bindings[1].binding = 1;
+        uniform_bindings[1].descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC;
+        uniform_bindings[1].descriptorCount = 1;
+        uniform_bindings[1].stageFlags = VK_SHADER_STAGE_VERTEX_BIT;
 
         VkDescriptorSetLayoutCreateInfo uniform_info{};
         uniform_info.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO;
-        uniform_info.bindingCount = 1;
-        uniform_info.pBindings = &uniform_binding;
+        uniform_info.bindingCount = 2;
+        uniform_info.pBindings = uniform_bindings;
         requireSuccess(vkCreateDescriptorSetLayout(context_.device(), &uniform_info, nullptr,
                                                    &uniform_layout_),
                        "uniform 描述符布局创建");
@@ -1371,13 +1456,14 @@ private:
 
         const VkDescriptorPoolSize pool_sizes[] = {
             {VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 64},
+            {VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC, 64},
             {VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 512},
         };
         VkDescriptorPoolCreateInfo pool_info{};
         pool_info.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO;
         pool_info.flags = VK_DESCRIPTOR_POOL_CREATE_FREE_DESCRIPTOR_SET_BIT;
         pool_info.maxSets = 1024;
-        pool_info.poolSizeCount = 2;
+        pool_info.poolSizeCount = 3;
         pool_info.pPoolSizes = pool_sizes;
         requireSuccess(vkCreateDescriptorPool(context_.device(), &pool_info, nullptr,
                                               &descriptor_pool_),
@@ -1393,6 +1479,23 @@ private:
         requireSuccess(
             vkAllocateDescriptorSets(context_.device(), &allocate_info, uniform_sets_.data()),
             "uniform 描述符分配");
+
+        // 预绑定默认关节缓冲（单位矩阵），保证 binding1 始终有效
+        for (const VkDescriptorSet set : uniform_sets_) {
+            VkDescriptorBufferInfo buffer_info{};
+            buffer_info.buffer = default_joint_buffer_->handle();
+            buffer_info.offset = 0;
+            buffer_info.range = kJointSlotBytes;
+
+            VkWriteDescriptorSet write{};
+            write.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+            write.dstSet = set;
+            write.dstBinding = 1;
+            write.descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC;
+            write.descriptorCount = 1;
+            write.pBufferInfo = &buffer_info;
+            vkUpdateDescriptorSets(context_.device(), 1, &write, 0, nullptr);
+        }
     }
 
     Context context_;
@@ -1404,6 +1507,7 @@ private:
     VkDescriptorSetLayout texture_layout_ = VK_NULL_HANDLE;
     VkDescriptorPool descriptor_pool_ = VK_NULL_HANDLE;
     std::array<VkDescriptorSet, 2> uniform_sets_{};
+    std::unique_ptr<VulkanBuffer> default_joint_buffer_;
     bool in_frame_ = false;
 };
 

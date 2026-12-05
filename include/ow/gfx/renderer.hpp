@@ -21,6 +21,7 @@
 #include <glm/glm.hpp>
 
 #include "ow/gfx/material.hpp"
+#include "ow/gfx/skinned_mesh.hpp"
 #include "ow/rhi/rhi.hpp"
 
 namespace ow::scene {
@@ -128,12 +129,26 @@ private:
         float distance_ = 0.0f;
     };
 
+    struct SkinnedDrawItem {
+        const SkinnedMeshComponent* component_ = nullptr;
+        glm::mat4 model_{1.0f};
+    };
+
     void createPipelines(rhi::Device& device, std::string_view shader_dir);
     void createShadowResources(rhi::Device& device, std::string_view shader_dir);
     void uploadFrameUniforms(const Camera& camera);
     void drawItem(rhi::CommandList& commands, const DrawItem& item);
     void bindPipeline(rhi::CommandList& commands, ShadingModel model, bool transparent,
                       bool double_sided);
+    [[nodiscard]] PushConstants makePushConstants(const Material& material,
+                                                  const glm::mat4& model) const;
+    void bindMaterialTextures(rhi::CommandList& commands, const Material& material);
+    void drawSkinnedItems(rhi::CommandList& commands, RendererStats& stats);
+
+    // GPU 蒙皮：每实体一个槽位（最多 256 骨骼 / 16KB），帧槽双缓冲
+    static constexpr std::uint32_t kMaxJoints = 256;
+    static constexpr std::uint32_t kJointSlotBytes = kMaxJoints * 64;
+    static constexpr std::uint32_t kSkinnedSlots = 64;
 
     rhi::Device& device_;
     std::array<PipelineSet, 3> pipelines_{};
@@ -146,6 +161,10 @@ private:
     std::unique_ptr<rhi::RenderTarget> shadow_target_;
     std::unique_ptr<rhi::Pipeline> shadow_pipeline_;
     std::unique_ptr<rhi::Pipeline> sky_pipeline_;
+    std::array<std::unique_ptr<rhi::Buffer>, 2> skinned_joint_buffers_;
+    std::unique_ptr<rhi::Pipeline> skinned_pipeline_;
+    std::unique_ptr<rhi::Pipeline> skinned_pipeline_double_;
+    std::vector<glm::mat4> joint_scratch_;
     bool environment_set_ = false;
     glm::mat4 light_view_projection_{1.0f};
     std::optional<rhi::RenderTargetFormat> scene_format_;
@@ -160,6 +179,7 @@ private:
     // 每帧复用，避免热路径分配
     std::vector<DrawItem> opaque_items_;
     std::vector<DrawItem> transparent_items_;
+    std::vector<SkinnedDrawItem> skinned_items_;
 };
 
 } // namespace ow::gfx

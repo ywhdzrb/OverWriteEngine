@@ -1,0 +1,67 @@
+// 蒙皮网格 GPU 资源与场景组件。
+// 职责：SkinnedMesh 上传带骨骼权重的顶点/索引；SkinnedMeshComponent 把网格、骨架、
+//       动画状态与材质绑到一个实体上，供 Renderer 做 GPU 蒙皮绘制。
+// 依赖：SkinnedVertex（skinned_model.hpp）、anim 核心、RHI。
+// 线程安全：资源创建限主线程；组件数据由逻辑层单线程更新，Renderer 只读。
+// 用法：
+//   auto model = loadSkeletalModel("Fox.glb");
+//   auto mesh = SkinnedMesh::create(device, model.parts_[0]);
+//   auto animator = std::make_shared<anim::Animator>();
+//   animator->play(&model.clips_[0], 0.0f);
+//   entity.add<SkinnedMeshComponent>(SkinnedMeshComponent{mesh, 共享 model, animator, 材质});
+
+#pragma once
+
+#include <cstdint>
+#include <memory>
+#include <span>
+#include <string>
+
+#include "ow/anim/animator.hpp"
+#include "ow/anim/skeleton.hpp"
+#include "ow/gfx/material.hpp"
+#include "ow/gfx/skinned_model.hpp"
+#include "ow/rhi/rhi.hpp"
+#include "ow/scene/scene.hpp"
+
+namespace ow::gfx {
+
+class SkinnedMesh {
+public:
+    SkinnedMesh(rhi::Device& device, std::span<const SkinnedVertex> vertices,
+                std::span<const std::uint32_t> indices);
+    ~SkinnedMesh();
+    SkinnedMesh(const SkinnedMesh&) = delete;
+    SkinnedMesh& operator=(const SkinnedMesh&) = delete;
+    SkinnedMesh(SkinnedMesh&&) = delete;
+    SkinnedMesh& operator=(SkinnedMesh&&) = delete;
+
+    [[nodiscard]] static std::shared_ptr<SkinnedMesh> create(rhi::Device& device,
+                                                             const SkinnedPart& part);
+
+    [[nodiscard]] rhi::Buffer& vertexBuffer() noexcept;
+    [[nodiscard]] rhi::Buffer& indexBuffer() noexcept;
+    [[nodiscard]] std::uint32_t indexCount() const noexcept;
+    [[nodiscard]] const glm::vec3& boundsCenter() const noexcept;
+    [[nodiscard]] float boundsRadius() const noexcept;
+
+private:
+    std::unique_ptr<rhi::Buffer> vertex_buffer_;
+    std::unique_ptr<rhi::Buffer> index_buffer_;
+    std::uint32_t index_count_ = 0;
+    glm::vec3 bounds_center_{0.0f};
+    float bounds_radius_ = 0.0f;
+};
+
+// 场景组件：蒙皮实例。animator 为空时渲染骨骼 rest 姿态。
+// model_ 必须比 mesh/animator 活得久（共享指针保证）。
+struct SkinnedMeshComponent final : scene::Component {
+    std::shared_ptr<SkinnedMesh> mesh_;
+    std::shared_ptr<const SkeletalModel> model_;
+    std::shared_ptr<anim::Animator> animator_;
+    std::shared_ptr<Material> material_;
+    // 渲染缓存：无动画时的静止姿态（Renderer 首次绘制时按骨骼 rest TRS 填充）
+    mutable anim::Pose rest_pose_;
+};
+
+} // namespace ow::gfx

@@ -1,0 +1,176 @@
+// 骨骼模型导入自检：骨架拓扑、关节重映射、逆绑定、动画采样与蒙皮结果。
+// 运行方式：ctest --test-dir build -R test_skinned_model --output-on-failure
+
+#include <ow/anim/animator.hpp>
+#include <ow/anim/skeleton.hpp>
+#include <ow/gfx/skinned_model.hpp>
+
+#include <cmath>
+#include <cstdio>
+#include <stdexcept>
+#include <string>
+#include <vector>
+
+#ifndef OW_ASSET_DIR
+#error "OW_ASSET_DIR 未定义：请通过 CMake 构建"
+#endif
+
+namespace {
+
+int g_failures = 0;
+
+void check(bool condition, const char* what) {
+    if (!condition) {
+        ++g_failures;
+        std::fprintf(stderr, "[FAIL] %s\n", what);
+    }
+}
+
+bool near(float a, float b, float eps = 1e-4f) {
+    return std::fabs(a - b) <= eps;
+}
+
+bool near(const glm::vec3& a, const glm::vec3& b, float eps = 1e-4f) {
+    return near(a.x, b.x, eps) && near(a.y, b.y, eps) && near(a.z, b.z, eps);
+}
+
+} // namespace
+
+int main() {
+    const std::string path = std::string(OW_ASSET_DIR) + "/models/AnimatedQuad.gltf";
+
+    ow::gfx::SkeletalModel model;
+    try {
+        model = ow::gfx::loadSkeletalModel(path);
+    } catch (const std::exception& error) {
+        std::fprintf(stderr, "[FAIL] 加载失败：%s\n", error.what());
+        return 1;
+    }
+
+    // 1. 骨架拓扑与绑定数据
+    {
+        const ow::anim::Skeleton& skeleton = model.skeleton_;
+        check(skeleton.boneCount() == 2, "骨骼数量为 2");
+        check(skeleton.valid(), "骨骼拓扑合法");
+        check(skeleton.findBone("root") == 0, "根骨骼名字映射");
+        check(skeleton.findBone("child") == 1, "子骨骼名字映射");
+        check(skeleton.bone(0).parent_ == -1, "根骨骼无父级");
+        check(skeleton.bone(1).parent_ == 0, "子骨骼父索引正确");
+        check(near(skeleton.bone(1).rest_translation_, glm::vec3(0.0f, 1.0f, 0.0f)),
+              "子骨骼 rest 平移");
+        check(near(glm::vec3(skeleton.bone(1).inverse_bind_[3]),
+                   glm::vec3(0.0f, -1.0f, 0.0f)), "子骨骼逆绑定矩阵");
+    }
+
+    // 2. 网格与关节重映射
+    {
+        check(model.parts_.size() == 1, "一个网格块");
+        const ow::gfx::SkinnedPart& part = model.parts_.front();
+        check(part.vertices_.size() == 4, "四个顶点");
+        check(part.indices_.size() == 6, "六个索引");
+        check(part.vertices_[0].joints_.x == 0, "底部顶点绑根骨骼");
+        check(part.vertices_[2].joints_.x == 1, "顶部顶点绑子骨骼");
+        check(near(part.vertices_[0].weights_.x, 1.0f), "顶点权重归一");
+        check(near(part.material_.base_color_.x, 0.8f), "材质基色导入");
+        check(near(part.material_.roughness_, 0.7f), "材质粗糙度导入");
+    }
+
+    // 3. 动画剪辑导入与采样
+    {
+        check(model.clips_.size() == 1, "一个动画剪辑");
+        if (!model.clips_.empty()) {
+            const ow::anim::AnimationClip& clip = model.clips_.front();
+            check(clip.name() == "wave", "剪辑名字");
+            check(near(clip.duration(), 1.0f), "剪辑时长");
+            check(clip.loop(), "默认循环");
+            check(clip.valid(), "剪辑数据合法");
+            check(clip.channelCount() == 2, "剪辑覆盖全部骨骼");
+
+            ow::anim::Pose pose;
+            clip.sample(0.0f, pose);
+            check(near(pose.translation(1), glm::vec3(0.0f, 1.0f, 0.0f)), "起始姿态为 rest");
+
+            clip.sample(0.5f, pose);
+            const glm::vec3 mid_axis = pose.rotation(0) * glm::vec3(1.0f, 0.0f, 0.0f);
+            check(near(mid_axis.x, std::cos(glm::radians(45.0f)), 1e-3f), "中点旋转插值");
+
+            clip.sample(1.0f, pose);
+            const glm::vec3 wrap_axis = pose.rotation(0) * glm::vec3(1.0f, 0.0f, 0.0f);
+            check(near(wrap_axis.x, 1.0f, 1e-3f), "循环剪辑时长整点回绕到起点");
+
+            clip.sample(0.999f, pose);
+            std::vector<glm::mat4> matrices;
+            check(ow::anim::computeSkinningMatrices(model.skeleton_, pose, matrices),
+                  "蒙皮矩阵计算");
+            // 蒙皮矩阵作用于绑定姿势顶点：顶部顶点 (0.5,1,0) 绕根旋转 90 度后到 (-1,0.5,0)
+            const glm::vec4 skinned = matrices[1] * glm::vec4(0.5f, 1.0f, 0.0f, 1.0f);
+            check(near(glm::vec3(skinned), glm::vec3(-1.0f, 0.5f, 0.0f), 2e-3f),
+                  "蒙皮矩阵把绑定顶点变换到旋转后位置");
+        }
+    }
+
+    // 4. 无 skin 模型应拒绝
+    {
+        bool thrown = false;
+        try {
+            (void)ow::gfx::loadSkeletalModel(std::string(OW_ASSET_DIR) + "/models/Monkey.glb");
+        } catch (const std::runtime_error&) {
+            thrown = true;
+        }
+        check(thrown, "无 skin 模型抛异常");
+    }
+
+    // 5. 三骨骼手臂资产：关节重映射、动画通道与蒙皮位置
+    {
+        const ow::gfx::SkeletalModel chain =
+            ow::gfx::loadSkeletalModel(std::string(OW_ASSET_DIR) + "/models/AnimatedChain.gltf");
+        check(chain.skeleton_.boneCount() == 3, "手臂骨骼数量");
+        check(chain.skeleton_.valid(), "手臂骨骼拓扑");
+        check(chain.parts_.size() == 1, "手臂网格块数量");
+        check(chain.parts_[0].vertices_.size() == 72, "手臂顶点数");
+        check(chain.parts_[0].indices_.size() == 108, "手臂索引数");
+        check(chain.clips_.size() == 1, "手臂剪辑数");
+
+        // 每段 24 顶点（6 面 × 4），关节索引应为 0/1/2
+        check(chain.parts_[0].vertices_[0].joints_.x == 0, "第一段绑根骨骼");
+        check(chain.parts_[0].vertices_[24].joints_.x == 1, "第二段绑中段骨骼");
+        check(chain.parts_[0].vertices_[48].joints_.x == 2, "第三段绑末端骨骼");
+
+        const ow::anim::AnimationClip& clip = chain.clips_.front();
+        check(near(clip.duration(), 2.0f), "手臂动画时长");
+        ow::anim::Pose pose;
+        clip.sample(1.0f, pose);
+        // t=1：root 30°、mid 60°、tip 90°，链向 -X 弯曲
+        std::vector<glm::mat4> matrices;
+        check(ow::anim::computeSkinningMatrices(chain.skeleton_, pose, matrices),
+              "手臂蒙皮矩阵计算");
+        // 末段绑定顶点 (0,0.5,0)（绑定世界位置 (0,2.5,0)）应弯曲到左上方
+        const glm::vec3 tip_point = glm::vec3(matrices[2] * glm::vec4(0.0f, 0.5f, 0.0f, 1.0f));
+        check(tip_point.x < -1.0f, "弯曲后末端向 -X 偏移");
+        check(tip_point.y > 2.0f && tip_point.y < 2.8f, "弯曲后末端高度接近绑定位置");
+
+        // 动画器运行时输出必须与直接采样一致（渲染读的是 animator.pose()）
+        ow::anim::Animator animator;
+        animator.setBoneCount(chain.skeleton_.boneCount());
+        animator.play(&clip, 0.0f);
+        animator.update(1.0f);
+        std::vector<glm::mat4> animated_matrices;
+        check(ow::anim::computeSkinningMatrices(chain.skeleton_, animator.pose(),
+                                                animated_matrices),
+              "动画器姿态可计算蒙皮");
+        const glm::vec3 animated_tip =
+            glm::vec3(animated_matrices[2] * glm::vec4(0.0f, 0.5f, 0.0f, 1.0f));
+        check(near(animated_tip.x, tip_point.x, 1e-3f) &&
+                  near(animated_tip.y, tip_point.y, 1e-3f),
+              "动画器输出与直接采样一致");
+        check(near(animator.pose().translation(1), glm::vec3(0.0f, 1.0f, 0.0f)),
+              "动画器保留骨骼 rest 平移");
+    }
+
+    if (g_failures == 0) {
+        std::printf("[OK] skinned_model 全部用例通过\n");
+        return 0;
+    }
+    std::fprintf(stderr, "[FAIL] %d 项失败\n", g_failures);
+    return 1;
+}
