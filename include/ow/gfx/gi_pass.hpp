@@ -38,6 +38,10 @@ public:
     void setIntensity(float intensity) noexcept { intensity_ = intensity; }
     // 关闭后历史按当前 UV 采样（仅用于对比测试/调试）
     void setReprojectionEnabled(bool enabled) noexcept { reprojection_enabled_ = enabled; }
+    // 路径追踪最大反弹次数（含首次命中；1 = 单次反弹，1..4）
+    void setBounceCount(std::uint32_t count) noexcept {
+        bounce_count_ = count < 1U ? 1U : (count > 4U ? 4U : count);
+    }
     // 清空时间累积（相机瞬移、场景切换后调用）
     void resetHistory() noexcept;
 
@@ -62,6 +66,7 @@ private:
         glm::vec4 sdf_bounds_size_{1.0f};
         glm::vec4 camera_position_{0.0f};
         glm::vec4 params_{0.0f};
+        glm::vec4 trace_params_{4.0f, 0.0f, 0.0f, 0.0f};
         glm::vec4 screen_{0.0f};
     };
 
@@ -83,6 +88,7 @@ private:
     std::uint32_t frame_index_ = 0;
     float intensity_ = 1.0f;
     bool reprojection_enabled_ = true;
+    std::uint32_t bounce_count_ = 3;
 };
 
 } // namespace ow::gfx

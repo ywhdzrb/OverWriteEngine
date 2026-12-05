@@ -116,6 +116,8 @@ void GiPass::render(rhi::CommandList& commands, rhi::Texture& depth, rhi::Textur
         has_previous_ ? std::max(1.0f / static_cast<float>(frame_index_ + 1U), 0.08f) : 1.0f;
     uniforms.params_ = glm::vec4(static_cast<float>(frame_index_) * 0.6180339f, intensity_,
                                  reprojection_enabled_ ? 1.0f : 0.0f, current_weight);
+    uniforms.trace_params_ =
+        glm::vec4(static_cast<float>(bounce_count_), 0.0f, 0.0f, 0.0f);
     uniforms.screen_ = glm::vec4(static_cast<float>(extent_.width_),
                                  static_cast<float>(extent_.height_),
                                  1.0f / static_cast<float>(extent_.width_),

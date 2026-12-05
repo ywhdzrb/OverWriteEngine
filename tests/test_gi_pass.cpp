@@ -326,7 +326,50 @@ int main() {
         check(accumulated_variance < single_frame_variance * 0.35,
               "时间累积显著降低逐像素方差");
 
-        // 3. 材质接入：关闭直射光，仅靠累积 GI 照明（验证纹理真正进入着色器）
+        // 3. 多反弹路径追踪：同一帧、同一随机种子，bounce=3 应比 bounce=1 多出二次反弹能量
+        {
+            gfx::GiPass gi_bounce1(*device, OW_SHADER_DIR, {kSize, kSize});
+            gfx::GiPass gi_bounce3(*device, OW_SHADER_DIR, {kSize, kSize});
+            gi_bounce1.setBounceCount(1);
+            gi_bounce3.setBounceCount(3);
+            const glm::mat4 vp = camera.projectionMatrix() * camera.viewMatrix();
+            device->beginFrame();
+            {
+                rhi::CommandList& commands = device->commandList();
+                rhi::RenderTarget* targets[] = {color_target.get()};
+                rhi::RenderPassDesc pass_desc{};
+                pass_desc.color_targets_ = targets;
+                pass_desc.depth_target_ = depth_target.get();
+                pass_desc.clear_color_ = {.red_ = 0.0f, .green_ = 0.0f, .blue_ = 0.0f,
+                                          .alpha_ = 1.0f};
+                commands.beginPass(pass_desc);
+                (void)renderer.render(commands, {kSize, kSize}, scene, camera);
+                commands.endPass();
+                gi_bounce1.render(commands, *depth_target, *sdf_texture, bounds_min, bounds_size,
+                                  vp, camera.position());
+                gi_bounce3.render(commands, *depth_target, *sdf_texture, bounds_min, bounds_size,
+                                  vp, camera.position());
+            }
+            device->endFrame();
+            device->waitIdle();
+            const std::vector<std::byte> gi1 = readTextureData(*device, gi_bounce1.current());
+            const std::vector<std::byte> gi3 = readTextureData(*device, gi_bounce3.current());
+            double mean1 = 0.0;
+            double mean3 = 0.0;
+            for (std::uint32_t index : ground_pixels) {
+                mean1 += (channel(gi1, index, 0) + channel(gi1, index, 1) + channel(gi1, index, 2)) /
+                         3.0;
+                mean3 += (channel(gi3, index, 0) + channel(gi3, index, 1) + channel(gi3, index, 2)) /
+                         3.0;
+            }
+            mean1 /= static_cast<double>(ground_pixels.size());
+            mean3 /= static_cast<double>(ground_pixels.size());
+            std::printf("[INFO] 多反弹：bounce1=%.3f bounce3=%.3f（提升 %.1f%%）\n", mean1, mean3,
+                        (mean1 > 0.0 ? (mean3 / mean1 - 1.0) * 100.0 : 0.0));
+            check(mean3 > mean1 * 1.02, "多反弹路径追踪产生额外间接光能量");
+        }
+
+        // 4. 材质接入：关闭直射光，仅靠累积 GI 照明（验证纹理真正进入着色器）
         renderer.setSunColor({1.0f, 1.0f, 1.0f}, 0.0f);
         renderer.setAmbient({0.0f, 0.0f, 0.0f});
         renderer.setGiTexture(&gi_pass.result());
@@ -366,7 +409,7 @@ int main() {
         check(diff_red > 0.5, "累积 GI 经材质进入最终画面");
         check(diff_red > diff_green + 0.2, "进入画面的 GI 保留红盒反照率色调");
 
-        // 4. 相机横移 + 重投影：对比历史对齐与不对齐
+        // 5. 相机横移 + 重投影：对比历史对齐与不对齐
         gfx::GiPass gi_reprojected(*device, OW_SHADER_DIR, {kSize, kSize});
         gfx::GiPass gi_naive(*device, OW_SHADER_DIR, {kSize, kSize});
         gi_naive.setReprojectionEnabled(false);

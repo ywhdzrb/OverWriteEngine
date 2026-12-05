@@ -16,6 +16,7 @@ layout(set = 14, binding = 0) uniform GiUniforms {
     vec4 sdf_bounds_size;  // xyz = 世界包围盒尺寸
     vec4 camera_position;  // xyz = 相机世界坐标
     vec4 params;           // x = 帧种子，y = 强度
+    vec4 trace_params;     // x = 最大反弹次数（含首次命中）
     vec4 screen;           // x = 宽，y = 高，z = 1/宽，w = 1/高
 } gi;
 
@@ -44,45 +45,68 @@ float hash12(vec2 value) {
     return fract((p.x + p.y) * p.z);
 }
 
-// 单次软光追：沿方向步进至表面，取反照率作为一次反弹；
-// 命中后再做 3 个方向的短程二次追踪，近似一次间接反弹。
-vec3 traceOnce(vec3 origin, vec3 direction, vec2 pixel, float frame_seed) {
-    float t = 0.35;
-    for (int step = 0; step < 8; ++step) {
-        const vec3 position = origin + direction * t;
-        const float distance = sampleSceneSdf(position);
-        if (distance < 0.12) {
-            const vec3 albedo = sampleSceneSdfAlbedo(position);
-            vec3 second_bounce = vec3(0.0);
-            for (int k = 0; k < 3; ++k) {
-                const float r1 = hash12(pixel + vec2(float(k) * 13.7, frame_seed * 5.1));
-                const float r2 = hash12(pixel * 1.7 + vec2(frame_seed * 3.3, float(k) * 7.9));
-                const float cos_theta = sqrt(1.0 - r1);
-                const float sin_theta = sqrt(r1);
-                const float phi = 6.2831853 * r2;
-                // 以命中点法线近似朝上的半球（SDF 无表面法线，用水平面近似）
-                const vec3 second_direction =
-                    normalize(vec3(cos(phi) * sin_theta, cos_theta, sin(phi) * sin_theta));
-                float second_t = 0.25;
-                for (int m = 0; m < 3; ++m) {
-                    const vec3 second_position = position + 0.3 * second_direction +
-                                                 second_direction * second_t;
-                    const float second_distance = sampleSceneSdf(second_position);
-                    if (second_distance < 0.12) {
-                        second_bounce += sampleSceneSdfAlbedo(second_position);
-                        break;
-                    }
-                    second_t += max(second_distance, 0.12);
-                }
-            }
-            return albedo * (0.75 + 0.25 * second_bounce / 3.0);
-        }
-        t += max(distance, 0.12);
-        if (t > 3.5) {
+// SDF 梯度法线（中心差分）：路径追踪每次反弹需要真实表面法线，
+// 不能用固定的朝上方向近似。
+vec3 sampleSceneSdfNormal(vec3 world_position) {
+    const float epsilon = 0.08;
+    const vec3 dx = vec3(epsilon, 0.0, 0.0);
+    const vec3 dy = vec3(0.0, epsilon, 0.0);
+    const vec3 dz = vec3(0.0, 0.0, epsilon);
+    return normalize(vec3(
+        sampleSceneSdf(world_position + dx) - sampleSceneSdf(world_position - dx),
+        sampleSceneSdf(world_position + dy) - sampleSceneSdf(world_position - dy),
+        sampleSceneSdf(world_position + dz) - sampleSceneSdf(world_position - dz)));
+}
+
+// 路径追踪：均匀天空辐射归一化为 1 时，间接光 = Σ（前 k 次反弹反照率乘积）。
+// 每一步余弦加权采样新方向，最多 trace_params.x 次反弹（含首次命中）。
+vec3 tracePath(vec3 origin, vec3 direction, vec2 pixel, float frame_seed) {
+    const int max_bounces = int(gi.trace_params.x);
+    vec3 throughput = vec3(1.0);
+    vec3 indirect = vec3(0.0);
+    for (int bounce = 0; bounce < 4; ++bounce) {
+        if (bounce >= max_bounces) {
             break;
         }
+        float t = 0.3;
+        vec3 position = origin;
+        bool hit = false;
+        for (int step = 0; step < 8; ++step) {
+            position = origin + direction * t;
+            const float distance = sampleSceneSdf(position);
+            if (distance < 0.12) {
+                hit = true;
+                break;
+            }
+            t += max(distance, 0.12);
+            if (t > 3.5) {
+                break;
+            }
+        }
+        if (!hit) {
+            break;
+        }
+        throughput *= sampleSceneSdfAlbedo(position);
+        indirect += throughput;
+        // 下一次反弹：以 SDF 梯度法线为基准的余弦半球采样
+        vec3 normal = sampleSceneSdfNormal(position);
+        if (dot(normal, direction) > 0.0) {
+            normal = -normal;
+        }
+        const float r1 = hash12(pixel + vec2(float(bounce) * 17.3, frame_seed * 7.7));
+        const float r2 = hash12(pixel * 1.9 + vec2(frame_seed * 5.3, float(bounce) * 11.1));
+        const float cos_theta = sqrt(1.0 - r1);
+        const float sin_theta = sqrt(r1);
+        const float phi = 6.2831853 * r2;
+        const vec3 helper =
+            abs(normal.y) < 0.95 ? vec3(0.0, 1.0, 0.0) : vec3(1.0, 0.0, 0.0);
+        const vec3 tangent = normalize(cross(normal, helper));
+        const vec3 bitangent = cross(normal, tangent);
+        direction = normalize(tangent * cos(phi) * sin_theta +
+                              bitangent * sin(phi) * sin_theta + normal * cos_theta);
+        origin = position + normal * 0.25;
     }
-    return vec3(0.0);
+    return indirect;
 }
 
 void main() {
@@ -123,7 +147,7 @@ void main() {
         const vec3 direction = normalize(tangent * cos(phi) * sin_theta +
                                          bitangent * sin(phi) * sin_theta +
                                          surface_normal * cos_theta);
-        sum += traceOnce(origin, direction, pixel, frame_seed + float(k) * 1.618);
+        sum += tracePath(origin, direction, pixel, frame_seed + float(k) * 1.618);
     }
     out_gi = vec4(sum / float(kSamples) * gi.params.y, 1.0);
 }

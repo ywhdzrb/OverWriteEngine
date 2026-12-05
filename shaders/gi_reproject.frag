@@ -16,6 +16,7 @@ layout(set = 14, binding = 0) uniform GiUniforms {
     vec4 sdf_bounds_size;
     vec4 camera_position;
     vec4 params;           // x = 帧种子，y = 强度，z = 重投影开关（>0.5 开启），w = 当前帧权重
+    vec4 trace_params;     // x = 最大反弹次数（本 pass 未使用，保持布局一致）
     vec4 screen;
 } gi;
 
