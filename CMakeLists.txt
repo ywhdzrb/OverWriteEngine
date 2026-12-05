@@ -88,6 +88,7 @@ add_library(ow_engine STATIC
     src/anim/skeleton.cpp
     src/anim/clip.cpp
     src/anim/animator.cpp
+    src/anim/state_machine.cpp
     src/plugin/registry.cpp
     src/scene/scene.cpp
     src/scene/serialize.cpp
@@ -398,6 +399,20 @@ if(BUILD_TESTING)
     target_link_libraries(test_anim PRIVATE ow_engine)
     target_compile_options(test_anim PRIVATE ${OW_WARNINGS})
     add_test(NAME test_anim COMMAND test_anim)
+
+    add_executable(test_state_machine tests/test_state_machine.cpp)
+    target_link_libraries(test_state_machine PRIVATE ow_engine)
+    target_compile_options(test_state_machine PRIVATE ${OW_WARNINGS})
+    add_test(NAME test_state_machine COMMAND test_state_machine)
+
+    # 自动化渲染冒烟：离屏渲染 + 读回像素断言（无显示环境时自动跳过）
+    add_executable(test_render_smoke tests/test_render_smoke.cpp)
+    target_link_libraries(test_render_smoke PRIVATE ow_engine)
+    target_compile_options(test_render_smoke PRIVATE ${OW_WARNINGS})
+    target_compile_definitions(test_render_smoke PRIVATE
+        OW_SHADER_DIR="${OW_SHADER_DIR}"
+    )
+    add_test(NAME test_render_smoke COMMAND test_render_smoke)
 
     add_executable(test_skinned_model tests/test_skinned_model.cpp)
     target_link_libraries(test_skinned_model PRIVATE ow_engine)

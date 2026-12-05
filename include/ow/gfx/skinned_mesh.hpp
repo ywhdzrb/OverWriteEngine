@@ -60,6 +60,8 @@ struct SkinnedMeshComponent final : scene::Component {
     std::shared_ptr<const SkeletalModel> model_;
     std::shared_ptr<anim::Animator> animator_;
     std::shared_ptr<Material> material_;
+    // 外部合成姿态（状态机/遮罩叠加等），优先级高于 animator_；生命周期由调用方保证
+    const anim::Pose* pose_override_ = nullptr;
     // 渲染缓存：无动画时的静止姿态（Renderer 首次绘制时按骨骼 rest TRS 填充）
     mutable anim::Pose rest_pose_;
 };

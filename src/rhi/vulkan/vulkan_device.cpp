@@ -385,6 +385,14 @@ public:
         return descriptor_set_;
     }
 
+    [[nodiscard]] VkImage image() const noexcept {
+        return image_;
+    }
+
+    [[nodiscard]] VkFormat format() const noexcept {
+        return format_;
+    }
+
 private:
     void createImage(Extent2D size, std::uint32_t mip_levels) {
         VkImageCreateInfo image_info{};
@@ -649,6 +657,10 @@ public:
 
     [[nodiscard]] VkImageView view() const noexcept {
         return view_;
+    }
+
+    [[nodiscard]] VkImage image() const noexcept {
+        return image_;
     }
 
     [[nodiscard]] VkFormat format() const noexcept {
@@ -1345,6 +1357,73 @@ public:
 
     void setClearColor(const ClearColor& color) override {
         clear_color_ = color;
+    }
+
+    void readTexture(Texture& texture, std::vector<std::byte>& out_pixels) override {
+        VkImage image = VK_NULL_HANDLE;
+        VkFormat format = VK_FORMAT_UNDEFINED;
+        Extent2D extent{};
+        if (auto* render_target = dynamic_cast<VulkanRenderTarget*>(&texture)) {
+            if (render_target->isDepth()) {
+                throw std::runtime_error("readTexture 不支持深度目标");
+            }
+            image = render_target->image();
+            format = render_target->format();
+            extent = render_target->size();
+        } else if (auto* plain = dynamic_cast<VulkanTexture*>(&texture)) {
+            image = plain->image();
+            format = plain->format();
+            extent = plain->size();
+        } else {
+            throw std::runtime_error("未知纹理类型（非 Vulkan 后端资源）");
+        }
+        const bool bgra =
+            format == VK_FORMAT_B8G8R8A8_SRGB || format == VK_FORMAT_B8G8R8A8_UNORM;
+        if (!bgra && format != VK_FORMAT_R8G8B8A8_SRGB && format != VK_FORMAT_R8G8B8A8_UNORM) {
+            throw std::runtime_error("readTexture 仅支持 8 位颜色格式");
+        }
+
+        const VkDeviceSize bytes =
+            static_cast<VkDeviceSize>(extent.width_) * extent.height_ * 4U;
+        RawBuffer staging = createRawBuffer(context_, bytes, VK_BUFFER_USAGE_TRANSFER_DST_BIT,
+                                            VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT |
+                                                VK_MEMORY_PROPERTY_HOST_COHERENT_BIT);
+        try {
+            submitOnce(context_, [&](VkCommandBuffer commands) {
+                transitionImageLayout(commands, image, VK_IMAGE_ASPECT_COLOR_BIT, 0,
+                                      VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+                                      VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+                                      VK_ACCESS_SHADER_READ_BIT, VK_ACCESS_TRANSFER_READ_BIT,
+                                      VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
+                                      VK_PIPELINE_STAGE_TRANSFER_BIT);
+                VkBufferImageCopy region{};
+                region.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+                region.imageExtent = {extent.width_, extent.height_, 1};
+                vkCmdCopyImageToBuffer(commands, image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+                                       staging.buffer_, 1, &region);
+                transitionImageLayout(commands, image, VK_IMAGE_ASPECT_COLOR_BIT, 0,
+                                      VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+                                      VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+                                      VK_ACCESS_TRANSFER_READ_BIT, VK_ACCESS_SHADER_READ_BIT,
+                                      VK_PIPELINE_STAGE_TRANSFER_BIT,
+                                      VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT);
+            });
+            void* mapped = nullptr;
+            requireSuccess(vkMapMemory(context_.device(), staging.memory_, 0, bytes, 0, &mapped),
+                           "读回缓冲映射");
+            out_pixels.resize(static_cast<std::size_t>(bytes));
+            std::memcpy(out_pixels.data(), mapped, static_cast<std::size_t>(bytes));
+            vkUnmapMemory(context_.device(), staging.memory_);
+            if (bgra) {
+                for (std::size_t i = 0; i + 3 < out_pixels.size(); i += 4) {
+                    std::swap(out_pixels[i], out_pixels[i + 2]);
+                }
+            }
+        } catch (...) {
+            destroyRawBuffer(context_, staging);
+            throw;
+        }
+        destroyRawBuffer(context_, staging);
     }
 
     [[nodiscard]] Extent2D extent() const noexcept override {

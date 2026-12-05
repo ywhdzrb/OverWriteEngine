@@ -6,6 +6,7 @@
 #include <ow/anim/animator.hpp>
 #include <ow/anim/clip.hpp>
 #include <ow/anim/skeleton.hpp>
+#include <ow/anim/state_machine.hpp>
 #include <ow/asset/asset_manager.hpp>
 #include <ow/asset/async_loader.hpp>
 #include <ow/debug/overlay.hpp>
@@ -110,7 +111,10 @@ int main(int argc, char** argv) {
                                     assetPath("models/AnimatedChain.gltf"));
 
     std::shared_ptr<ow::gfx::SkeletalModel> model;
-    std::shared_ptr<ow::anim::Animator> animator;
+    std::shared_ptr<ow::anim::StateMachine> state_machine;
+    std::shared_ptr<ow::anim::Animator> overlay_animator;
+    ow::anim::PoseMask overlay_mask;
+    ow::anim::Pose composite_pose;
     std::vector<std::shared_ptr<ow::gfx::SkinnedMesh>> meshes;
     std::vector<std::shared_ptr<ow::gfx::Material>> materials;
     std::vector<ow::life::Handle<ow::scene::Entity>> body_handles;
@@ -151,11 +155,28 @@ int main(int argc, char** argv) {
             }
             materials.push_back(std::move(material));
         }
-        animator = std::make_shared<ow::anim::Animator>();
-        animator->setBoneCount(model->skeleton_.boneCount());
-        if (!model->clips_.empty()) {
-            animator->play(&model->clips_.front(), 0.0f);
+        const std::size_t bone_count = model->skeleton_.boneCount();
+        state_machine = std::make_shared<ow::anim::StateMachine>();
+        const ow::anim::AnimationClip* wave =
+            model->clips_.empty() ? nullptr : &model->clips_.front();
+        const std::size_t normal = state_machine->addState({"wave", wave, 1.0f});
+        const std::size_t slow = state_machine->addState({"slow", wave, 0.25f});
+        state_machine->addTransition({normal, slow, "slow", 0.4f});
+        state_machine->addTransition({slow, normal, "normal", 0.4f});
+        state_machine->addEvent(normal, {1.0f, "beat"});
+        state_machine->setInitialState(normal);
+
+        // 叠加层：第二个动画器只驱动末段骨骼（遮罩），按 0.6 权重合成
+        overlay_animator = std::make_shared<ow::anim::Animator>();
+        overlay_animator->setBoneCount(bone_count);
+        if (wave != nullptr) {
+            overlay_animator->play(wave, 0.0f);
         }
+        overlay_mask.resize(bone_count, 0.0f);
+        if (bone_count > 0) {
+            overlay_mask.set(bone_count - 1, 1.0f);
+        }
+        composite_pose.resize(bone_count);
         for (std::size_t i = 0; i < meshes.size(); ++i) {
             const auto handle = scene.createEntity();
             ow::scene::Entity* entity = scene.getEntity(handle);
@@ -163,7 +184,7 @@ int main(int argc, char** argv) {
             component.mesh_ = meshes[i];
             component.model_ = model;
             if (!options.rest) {
-                component.animator_ = animator;
+                component.pose_override_ = &composite_pose;
             }
             component.material_ = materials[i];
             body_handles.push_back(handle);
@@ -176,7 +197,7 @@ int main(int argc, char** argv) {
             component.mesh_ = meshes.front();
             component.model_ = model;
             if (!options.rest) {
-                component.animator_ = animator;
+                component.pose_override_ = &composite_pose;
             }
             auto ghost_material = std::make_shared<ow::gfx::Material>();
             ghost_material->shading_ = ow::gfx::ShadingModel::Lambert;
@@ -201,7 +222,6 @@ int main(int argc, char** argv) {
     ow::input::Input input;
 
     bool paused = false;
-    std::size_t current_clip = 0;
 
     std::unique_ptr<ow::debug::DebugOverlay> overlay;
     try {
@@ -213,12 +233,13 @@ int main(int argc, char** argv) {
             if (!scene_ready) {
                 line = std::format("异步加载中… 在途任务 {}", loader.pendingCount());
             } else {
-                const ow::anim::AnimationClip* clip = animator->clip();
+                const char* state_name =
+                    state_machine->currentState() == 0 ? "wave" : "slow";
                 line = std::format(
-                    "骨骼 {} | 网格块 {} | 剪辑 {} / {}（{}，{:.2f}s）",
-                    model->skeleton_.boneCount(), meshes.size(), current_clip + 1,
-                    model->clips_.size(), clip != nullptr ? clip->name() : "无",
-                    clip != nullptr ? clip->duration() : 0.0f);
+                    "骨骼 {} | 网格块 {} | 状态机 {} 状态 | 当前 {} | 事件 {}",
+                    model->skeleton_.boneCount(), meshes.size(),
+                    state_machine->stateCount(), state_name,
+                    state_machine->events().size());
             }
             draw->AddText({20.0f, 18.0f}, IM_COL32(255, 255, 255, 235), line.c_str());
             draw->AddText({20.0f, 44.0f}, IM_COL32(190, 200, 215, 210),
@@ -253,11 +274,12 @@ int main(int argc, char** argv) {
         if (scene_ready && input.keyPressed(ow::input::Key::Space)) {
             paused = !paused;
         }
-        for (int key = 1; scene_ready && key <= 9; ++key) {
-            const auto code = static_cast<ow::input::Key>(static_cast<int>(ow::input::Key::Num1) + key - 1);
-            if (input.keyPressed(code) && static_cast<std::size_t>(key - 1) < model->clips_.size()) {
-                current_clip = static_cast<std::size_t>(key - 1);
-                animator->play(&model->clips_[current_clip], 0.4f);
+        if (scene_ready) {
+            if (input.keyPressed(ow::input::Key::Num1)) {
+                state_machine->setTrigger("normal");
+            }
+            if (input.keyPressed(ow::input::Key::Num2)) {
+                state_machine->setTrigger("slow");
             }
         }
 
@@ -266,7 +288,10 @@ int main(int argc, char** argv) {
         last_time = now;
         delta_seconds = std::clamp(delta_seconds, 0.0f, 0.1f);
         if (scene_ready && !paused) {
-            animator->update(delta_seconds);
+            state_machine->update(delta_seconds);
+            overlay_animator->update(delta_seconds * 0.5f);  // 叠加层慢速，与基础层相位错开
+            ow::anim::applyMaskedOverlay(state_machine->pose(), overlay_animator->pose(),
+                                         overlay_mask, 0.6f, composite_pose);
         }
 
         const float seconds = std::chrono::duration<float>(now - start_time).count();
@@ -310,9 +335,12 @@ int main(int argc, char** argv) {
         ++frames_since_log;
         const float elapsed = std::chrono::duration<float>(now - fps_window).count();
         if (elapsed >= 2.0f) {
-            OW_LOG_INFO("FPS {:.1f}（draw {}，动画时间 {:.2f}s，在途加载 {}）",
+            OW_LOG_INFO("FPS {:.1f}（draw {}，状态 {}，事件 {}，在途加载 {}）",
                         frames_since_log / elapsed, stats.draw_calls_,
-                        animator ? animator->time() : 0.0f, loader.pendingCount());
+                        state_machine ? (state_machine->currentState() == 0 ? "wave" : "slow")
+                                      : "无",
+                        state_machine ? state_machine->events().size() : 0,
+                        loader.pendingCount());
             fps_window = now;
             frames_since_log = 0;
         }

@@ -19,6 +19,7 @@
 #include <cstdint>
 #include <memory>
 #include <optional>
+#include <vector>
 #include <span>
 #include <string_view>
 
@@ -273,6 +274,10 @@ public:
     // 帧管理：beginFrame 获取交换链图像并开启录制；false = 本帧跳过（最小化/重建中）。
     // 注意：beginFrame 不开启渲染 pass；绘制前必须调用 beginSwapchainPass（或 beginPass 做离屏）。
     [[nodiscard]] virtual bool beginFrame() = 0;
+    // 读回颜色纹理像素（RGBA8 行优先，左上原点）。仅调试与自动化测试用：
+    // 内部提交一次性命令并等待 GPU 空闲；深度/HDR 浮点格式抛异常。
+    virtual void readTexture(Texture& texture, std::vector<std::byte>& out_pixels) = 0;
+
     // 设置本帧的关节矩阵缓冲（set0 binding1，GPU 蒙皮）。
     // 必须在帧内第一条绑定 set0 的命令之前调用（通常在 beginFrame 之后立即调用）；
     // 录制开始后再更新会违反 Vulkan 描述符更新规则。

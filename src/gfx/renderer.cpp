@@ -504,7 +504,9 @@ bool Renderer::prepareSkinnedSlot(const SkinnedDrawItem& item, std::uint32_t slo
     }
 
     const anim::Pose* pose = nullptr;
-    if (component.animator_ != nullptr) {
+    if (component.pose_override_ != nullptr) {
+        pose = component.pose_override_;
+    } else if (component.animator_ != nullptr) {
         pose = &component.animator_->pose();
     } else {
         // 无动画：按骨骼 rest TRS 构造一次静止姿态并缓存
