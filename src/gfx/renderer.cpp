@@ -2254,6 +2254,16 @@ void Renderer::drawClusterItemsGpu(rhi::CommandList& commands, const Frustum& vi
         ++stats.draw_calls_;
         ++stats.opaque_;
     }
+    // GPU 可见计数回读（主机可见 count 缓冲，读取上一帧 dispatch 结果）
+    for (const DrawItem* item : items) {
+        const auto it = cluster_resources_.find(clusterKey(*item));
+        if (it == cluster_resources_.end() || it->second.count_ == nullptr) {
+            continue;
+        }
+        std::uint32_t count = 0;
+        it->second.count_->readRange(std::as_writable_bytes(std::span(&count, 1)), 0);
+        stats.cluster_visible_ += count;
+    }
 }
 
 void Renderer::createShadowPipelines(rhi::Device& device, std::string_view shader_dir) {
