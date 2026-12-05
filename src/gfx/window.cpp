@@ -2,6 +2,7 @@
 
 #include "ow/gfx/window.hpp"
 
+#include <cstdlib>
 #include <format>
 #include <stdexcept>
 #include <string>
@@ -13,11 +14,22 @@
 
 namespace ow::gfx {
 
+namespace {
+
+// 测试/无干扰模式：环境变量 OW_HIDDEN 非空时创建隐藏窗口（ctest 统一设置）
+bool hiddenWindowRequested() noexcept {
+    const char* value = std::getenv("OW_HIDDEN");
+    return value != nullptr && value[0] != '\0';
+}
+
+} // namespace
+
 Window::Window(std::string_view title, int width, int height) {
     const std::string owned_title(title);
+    const SDL_WindowFlags hidden_flag = hiddenWindowRequested() ? SDL_WINDOW_HIDDEN : 0;
     handle_ = SDL_CreateWindow(owned_title.c_str(), width, height,
                                SDL_WINDOW_VULKAN | SDL_WINDOW_RESIZABLE |
-                                   SDL_WINDOW_HIGH_PIXEL_DENSITY);
+                                   SDL_WINDOW_HIGH_PIXEL_DENSITY | hidden_flag);
     if (handle_ == nullptr) {
         throw std::runtime_error(std::format("窗口创建失败：{}", SDL_GetError()));
     }

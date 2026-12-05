@@ -395,32 +395,32 @@ if(BUILD_TESTING)
     add_executable(test_log tests/test_log.cpp)
     target_link_libraries(test_log PRIVATE ow_engine)
     target_compile_options(test_log PRIVATE ${OW_WARNINGS})
-    add_test(NAME test_log COMMAND test_log)
+    ow_test(test_log test_log)
 
     add_executable(test_life tests/test_life.cpp)
     target_link_libraries(test_life PRIVATE ow_engine)
     target_compile_options(test_life PRIVATE ${OW_WARNINGS})
-    add_test(NAME test_life COMMAND test_life)
+    ow_test(test_life test_life)
 
     add_executable(test_input tests/test_input.cpp)
     target_link_libraries(test_input PRIVATE ow_engine)
     target_compile_options(test_input PRIVATE ${OW_WARNINGS})
-    add_test(NAME test_input COMMAND test_input)
+    ow_test(test_input test_input)
 
     add_executable(test_task tests/test_task.cpp)
     target_link_libraries(test_task PRIVATE ow_engine)
     target_compile_options(test_task PRIVATE ${OW_WARNINGS})
-    add_test(NAME test_task COMMAND test_task)
+    ow_test(test_task test_task)
 
     add_executable(test_async_loader tests/test_async_loader.cpp)
     target_link_libraries(test_async_loader PRIVATE ow_engine)
     target_compile_options(test_async_loader PRIVATE ${OW_WARNINGS})
-    add_test(NAME test_async_loader COMMAND test_async_loader)
+    ow_test(test_async_loader test_async_loader)
 
     add_executable(test_hot_reload tests/test_hot_reload.cpp)
     target_link_libraries(test_hot_reload PRIVATE ow_engine)
     target_compile_options(test_hot_reload PRIVATE ${OW_WARNINGS})
-    add_test(NAME test_hot_reload COMMAND test_hot_reload)
+    ow_test(test_hot_reload test_hot_reload)
 
     add_executable(test_collect_cache tests/test_collect_cache.cpp)
     target_link_libraries(test_collect_cache PRIVATE ow_engine)
@@ -428,7 +428,7 @@ if(BUILD_TESTING)
     target_compile_definitions(test_collect_cache PRIVATE
         OW_SHADER_DIR="${OW_SHADER_DIR}"
     )
-    add_test(NAME test_collect_cache COMMAND test_collect_cache)
+    ow_test(test_collect_cache test_collect_cache)
 
     add_executable(test_sdf_gi tests/test_sdf_gi.cpp)
     target_link_libraries(test_sdf_gi PRIVATE ow_engine)
@@ -436,12 +436,12 @@ if(BUILD_TESTING)
     target_compile_definitions(test_sdf_gi PRIVATE
         OW_SHADER_DIR="${OW_SHADER_DIR}"
     )
-    add_test(NAME test_sdf_gi COMMAND test_sdf_gi)
+    ow_test(test_sdf_gi test_sdf_gi)
 
     add_executable(test_physics_shapes_joints tests/test_physics_shapes_joints.cpp)
     target_link_libraries(test_physics_shapes_joints PRIVATE ow_engine)
     target_compile_options(test_physics_shapes_joints PRIVATE ${OW_WARNINGS})
-    add_test(NAME test_physics_shapes_joints COMMAND test_physics_shapes_joints)
+    ow_test(test_physics_shapes_joints test_physics_shapes_joints)
 
     add_executable(test_gi_scene_mrt tests/test_gi_scene_mrt.cpp)
     target_link_libraries(test_gi_scene_mrt PRIVATE ow_engine)
@@ -449,7 +449,7 @@ if(BUILD_TESTING)
     target_compile_definitions(test_gi_scene_mrt PRIVATE
         OW_SHADER_DIR="${OW_SHADER_DIR}"
     )
-    add_test(NAME test_gi_scene_mrt COMMAND test_gi_scene_mrt)
+    ow_test(test_gi_scene_mrt test_gi_scene_mrt)
 
     add_executable(test_mrt tests/test_mrt.cpp)
     target_link_libraries(test_mrt PRIVATE ow_engine)
@@ -457,7 +457,7 @@ if(BUILD_TESTING)
     target_compile_definitions(test_mrt PRIVATE
         OW_SHADER_DIR="${OW_SHADER_DIR}"
     )
-    add_test(NAME test_mrt COMMAND test_mrt)
+    ow_test(test_mrt test_mrt)
 
     add_executable(test_gi_accumulation tests/test_gi_accumulation.cpp)
     target_link_libraries(test_gi_accumulation PRIVATE ow_engine)
@@ -465,22 +465,22 @@ if(BUILD_TESTING)
     target_compile_definitions(test_gi_accumulation PRIVATE
         OW_SHADER_DIR="${OW_SHADER_DIR}"
     )
-    add_test(NAME test_gi_accumulation COMMAND test_gi_accumulation)
+    ow_test(test_gi_accumulation test_gi_accumulation)
 
     add_executable(test_gi_temporal tests/test_gi_temporal.cpp)
     target_link_libraries(test_gi_temporal PRIVATE ow_engine)
     target_compile_options(test_gi_temporal PRIVATE ${OW_WARNINGS})
-    add_test(NAME test_gi_temporal COMMAND test_gi_temporal)
+    ow_test(test_gi_temporal test_gi_temporal)
 
     add_executable(test_scene_sdf tests/test_scene_sdf.cpp)
     target_link_libraries(test_scene_sdf PRIVATE ow_engine)
     target_compile_options(test_scene_sdf PRIVATE ${OW_WARNINGS})
-    add_test(NAME test_scene_sdf COMMAND test_scene_sdf)
+    ow_test(test_scene_sdf test_scene_sdf)
 
     add_executable(test_mesh_sdf tests/test_mesh_sdf.cpp)
     target_link_libraries(test_mesh_sdf PRIVATE ow_engine)
     target_compile_options(test_mesh_sdf PRIVATE ${OW_WARNINGS})
-    add_test(NAME test_mesh_sdf COMMAND test_mesh_sdf)
+    ow_test(test_mesh_sdf test_mesh_sdf)
 
     add_executable(test_sdf_ao tests/test_sdf_ao.cpp)
     target_link_libraries(test_sdf_ao PRIVATE ow_engine)
@@ -488,7 +488,7 @@ if(BUILD_TESTING)
     target_compile_definitions(test_sdf_ao PRIVATE
         OW_SHADER_DIR="${OW_SHADER_DIR}"
     )
-    add_test(NAME test_sdf_ao COMMAND test_sdf_ao)
+    ow_test(test_sdf_ao test_sdf_ao)
 
     add_executable(test_hzb tests/test_hzb.cpp)
     target_link_libraries(test_hzb PRIVATE ow_engine)
@@ -496,7 +496,7 @@ if(BUILD_TESTING)
     target_compile_definitions(test_hzb PRIVATE
         OW_SHADER_DIR="${OW_SHADER_DIR}"
     )
-    add_test(NAME test_hzb COMMAND test_hzb)
+    ow_test(test_hzb test_hzb)
 
     add_executable(test_cluster_cull_gpu tests/test_cluster_cull_gpu.cpp)
     target_link_libraries(test_cluster_cull_gpu PRIVATE ow_engine)
@@ -504,7 +504,7 @@ if(BUILD_TESTING)
     target_compile_definitions(test_cluster_cull_gpu PRIVATE
         OW_SHADER_DIR="${OW_SHADER_DIR}"
     )
-    add_test(NAME test_cluster_cull_gpu COMMAND test_cluster_cull_gpu)
+    ow_test(test_cluster_cull_gpu test_cluster_cull_gpu)
 
     add_executable(test_software_raster_fifo tests/test_software_raster_fifo.cpp)
     target_link_libraries(test_software_raster_fifo PRIVATE ow_engine)
@@ -512,7 +512,7 @@ if(BUILD_TESTING)
     target_compile_definitions(test_software_raster_fifo PRIVATE
         OW_SHADER_DIR="${OW_SHADER_DIR}"
     )
-    add_test(NAME test_software_raster_fifo COMMAND test_software_raster_fifo)
+    ow_test(test_software_raster_fifo test_software_raster_fifo)
 
     add_executable(test_software_raster_tile tests/test_software_raster_tile.cpp)
     target_link_libraries(test_software_raster_tile PRIVATE ow_engine)
@@ -520,7 +520,7 @@ if(BUILD_TESTING)
     target_compile_definitions(test_software_raster_tile PRIVATE
         OW_SHADER_DIR="${OW_SHADER_DIR}"
     )
-    add_test(NAME test_software_raster_tile COMMAND test_software_raster_tile)
+    ow_test(test_software_raster_tile test_software_raster_tile)
 
     add_executable(test_software_raster_hw tests/test_software_raster_hw.cpp)
     target_link_libraries(test_software_raster_hw PRIVATE ow_engine)
@@ -528,7 +528,7 @@ if(BUILD_TESTING)
     target_compile_definitions(test_software_raster_hw PRIVATE
         OW_SHADER_DIR="${OW_SHADER_DIR}"
     )
-    add_test(NAME test_software_raster_hw COMMAND test_software_raster_hw)
+    ow_test(test_software_raster_hw test_software_raster_hw)
 
     add_executable(test_software_raster_depth tests/test_software_raster_depth.cpp)
     target_link_libraries(test_software_raster_depth PRIVATE ow_engine)
@@ -536,7 +536,7 @@ if(BUILD_TESTING)
     target_compile_definitions(test_software_raster_depth PRIVATE
         OW_SHADER_DIR="${OW_SHADER_DIR}"
     )
-    add_test(NAME test_software_raster_depth COMMAND test_software_raster_depth)
+    ow_test(test_software_raster_depth test_software_raster_depth)
 
     add_executable(test_cluster_raster tests/test_cluster_raster.cpp)
     target_link_libraries(test_cluster_raster PRIVATE ow_engine)
@@ -544,7 +544,7 @@ if(BUILD_TESTING)
     target_compile_definitions(test_cluster_raster PRIVATE
         OW_SHADER_DIR="${OW_SHADER_DIR}"
     )
-    add_test(NAME test_cluster_raster COMMAND test_cluster_raster)
+    ow_test(test_cluster_raster test_cluster_raster)
 
     add_executable(test_tree_lod tests/test_tree_lod.cpp)
     target_link_libraries(test_tree_lod PRIVATE ow_engine)
@@ -552,7 +552,7 @@ if(BUILD_TESTING)
     target_compile_definitions(test_tree_lod PRIVATE
         OW_SHADER_DIR="${OW_SHADER_DIR}"
     )
-    add_test(NAME test_tree_lod COMMAND test_tree_lod)
+    ow_test(test_tree_lod test_tree_lod)
 
     add_executable(test_software_raster tests/test_software_raster.cpp)
     target_link_libraries(test_software_raster PRIVATE ow_engine)
@@ -560,7 +560,7 @@ if(BUILD_TESTING)
     target_compile_definitions(test_software_raster PRIVATE
         OW_SHADER_DIR="${OW_SHADER_DIR}"
     )
-    add_test(NAME test_software_raster COMMAND test_software_raster)
+    ow_test(test_software_raster test_software_raster)
 
     add_executable(test_storage_image tests/test_storage_image.cpp)
     target_link_libraries(test_storage_image PRIVATE ow_engine)
@@ -568,7 +568,7 @@ if(BUILD_TESTING)
     target_compile_definitions(test_storage_image PRIVATE
         OW_SHADER_DIR="${OW_SHADER_DIR}"
     )
-    add_test(NAME test_storage_image COMMAND test_storage_image)
+    ow_test(test_storage_image test_storage_image)
 
     add_executable(test_compute tests/test_compute.cpp)
     target_link_libraries(test_compute PRIVATE ow_engine)
@@ -576,7 +576,7 @@ if(BUILD_TESTING)
     target_compile_definitions(test_compute PRIVATE
         OW_SHADER_DIR="${OW_SHADER_DIR}"
     )
-    add_test(NAME test_compute COMMAND test_compute)
+    ow_test(test_compute test_compute)
 
     add_executable(test_cluster_mesh tests/test_cluster_mesh.cpp)
     target_link_libraries(test_cluster_mesh PRIVATE ow_engine)
@@ -584,7 +584,7 @@ if(BUILD_TESTING)
     target_compile_definitions(test_cluster_mesh PRIVATE
         OW_SHADER_DIR="${OW_SHADER_DIR}"
     )
-    add_test(NAME test_cluster_mesh COMMAND test_cluster_mesh)
+    ow_test(test_cluster_mesh test_cluster_mesh)
 
     add_executable(test_fbx_occlusion tests/test_fbx_occlusion.cpp)
     target_link_libraries(test_fbx_occlusion PRIVATE ow_engine)
@@ -593,7 +593,7 @@ if(BUILD_TESTING)
         OW_SHADER_DIR="${OW_SHADER_DIR}"
         OW_ASSET_DIR="${CMAKE_CURRENT_SOURCE_DIR}/examples/assets"
     )
-    add_test(NAME test_fbx_occlusion COMMAND test_fbx_occlusion)
+    ow_test(test_fbx_occlusion test_fbx_occlusion)
 
     add_executable(test_gltf_occlusion tests/test_gltf_occlusion.cpp)
     target_link_libraries(test_gltf_occlusion PRIVATE ow_engine)
@@ -602,11 +602,11 @@ if(BUILD_TESTING)
         OW_SHADER_DIR="${OW_SHADER_DIR}"
         OW_ASSET_DIR="${CMAKE_CURRENT_SOURCE_DIR}/examples/assets"
     )
-    add_test(NAME test_gltf_occlusion COMMAND test_gltf_occlusion)
+    ow_test(test_gltf_occlusion test_gltf_occlusion)
 
     # 示例自动化冒烟：启动 60 帧后自动退出，断言无崩溃（需要显示环境）
-    add_test(NAME test_example_first_person COMMAND ow_first_person --frames 60 --no-validation)
-    add_test(NAME test_example_forest_demo COMMAND ow_forest_demo --frames 60 --no-validation)
+    ow_test(test_example_first_person ow_first_person --frames 60 --no-validation)
+    ow_test(test_example_forest_demo ow_forest_demo --frames 60 --no-validation)
     set_tests_properties(test_example_first_person test_example_forest_demo PROPERTIES
         TIMEOUT 180
         PASS_REGULAR_EXPRESSION "关闭|closed|退出"
@@ -618,7 +618,7 @@ if(BUILD_TESTING)
     target_compile_definitions(test_forest_stream_soak PRIVATE
         OW_SHADER_DIR="${OW_SHADER_DIR}"
     )
-    add_test(NAME test_forest_stream_soak COMMAND test_forest_stream_soak)
+    ow_test(test_forest_stream_soak test_forest_stream_soak)
 
     add_executable(test_fbx_emissive tests/test_fbx_emissive.cpp)
     target_link_libraries(test_fbx_emissive PRIVATE ow_engine)
@@ -627,7 +627,7 @@ if(BUILD_TESTING)
         OW_SHADER_DIR="${OW_SHADER_DIR}"
         OW_ASSET_DIR="${CMAKE_CURRENT_SOURCE_DIR}/examples/assets"
     )
-    add_test(NAME test_fbx_emissive COMMAND test_fbx_emissive)
+    ow_test(test_fbx_emissive test_fbx_emissive)
 
     add_executable(test_forest_soak tests/test_forest_soak.cpp)
     target_link_libraries(test_forest_soak PRIVATE ow_engine)
@@ -635,17 +635,17 @@ if(BUILD_TESTING)
     target_compile_definitions(test_forest_soak PRIVATE
         OW_SHADER_DIR="${OW_SHADER_DIR}"
     )
-    add_test(NAME test_forest_soak COMMAND test_forest_soak)
+    ow_test(test_forest_soak test_forest_soak)
 
     add_executable(test_cube tests/test_cube.cpp)
     target_link_libraries(test_cube PRIVATE ow_engine)
     target_compile_options(test_cube PRIVATE ${OW_WARNINGS})
-    add_test(NAME test_cube COMMAND test_cube)
+    ow_test(test_cube test_cube)
 
     add_executable(test_mt_stress tests/test_mt_stress.cpp)
     target_link_libraries(test_mt_stress PRIVATE ow_engine)
     target_compile_options(test_mt_stress PRIVATE ${OW_WARNINGS})
-    add_test(NAME test_mt_stress COMMAND test_mt_stress)
+    ow_test(test_mt_stress test_mt_stress)
 
     add_executable(test_gpu_soak tests/test_gpu_soak.cpp)
     target_link_libraries(test_gpu_soak PRIVATE ow_engine)
@@ -653,49 +653,49 @@ if(BUILD_TESTING)
     target_compile_definitions(test_gpu_soak PRIVATE
         OW_SHADER_DIR="${OW_SHADER_DIR}"
     )
-    add_test(NAME test_gpu_soak COMMAND test_gpu_soak)
+    ow_test(test_gpu_soak test_gpu_soak)
 
     add_executable(test_scene_stress tests/test_scene_stress.cpp)
     target_link_libraries(test_scene_stress PRIVATE ow_engine)
     target_compile_options(test_scene_stress PRIVATE ${OW_WARNINGS})
-    add_test(NAME test_scene_stress COMMAND test_scene_stress)
+    ow_test(test_scene_stress test_scene_stress)
 
     add_executable(test_streaming tests/test_streaming.cpp)
     target_link_libraries(test_streaming PRIVATE ow_engine)
     target_compile_options(test_streaming PRIVATE ${OW_WARNINGS})
-    add_test(NAME test_streaming COMMAND test_streaming)
+    ow_test(test_streaming test_streaming)
 
     add_executable(test_editor tests/test_editor.cpp)
     target_link_libraries(test_editor PRIVATE ow_engine)
     target_compile_options(test_editor PRIVATE ${OW_WARNINGS})
-    add_test(NAME test_editor COMMAND test_editor)
+    ow_test(test_editor test_editor)
 
     add_executable(test_async_assets tests/test_async_assets.cpp)
     target_link_libraries(test_async_assets PRIVATE ow_engine)
     target_compile_options(test_async_assets PRIVATE ${OW_WARNINGS})
     target_compile_definitions(test_async_assets PRIVATE
         OW_ASSET_DIR="${CMAKE_CURRENT_SOURCE_DIR}/examples/assets")
-    add_test(NAME test_async_assets COMMAND test_async_assets)
+    ow_test(test_async_assets test_async_assets)
 
     add_executable(test_render_batch tests/test_render_batch.cpp)
     target_link_libraries(test_render_batch PRIVATE ow_engine)
     target_compile_options(test_render_batch PRIVATE ${OW_WARNINGS})
-    add_test(NAME test_render_batch COMMAND test_render_batch)
+    ow_test(test_render_batch test_render_batch)
 
     add_executable(test_culling tests/test_culling.cpp)
     target_link_libraries(test_culling PRIVATE ow_engine)
     target_compile_options(test_culling PRIVATE ${OW_WARNINGS})
-    add_test(NAME test_culling COMMAND test_culling)
+    ow_test(test_culling test_culling)
 
     add_executable(test_anim tests/test_anim.cpp)
     target_link_libraries(test_anim PRIVATE ow_engine)
     target_compile_options(test_anim PRIVATE ${OW_WARNINGS})
-    add_test(NAME test_anim COMMAND test_anim)
+    ow_test(test_anim test_anim)
 
     add_executable(test_state_machine tests/test_state_machine.cpp)
     target_link_libraries(test_state_machine PRIVATE ow_engine)
     target_compile_options(test_state_machine PRIVATE ${OW_WARNINGS})
-    add_test(NAME test_state_machine COMMAND test_state_machine)
+    ow_test(test_state_machine test_state_machine)
 
     # 自动化渲染冒烟：离屏渲染 + 读回像素断言（无显示环境时自动跳过）
     add_executable(test_shadow_min tests/test_shadow_min.cpp)
@@ -704,7 +704,7 @@ if(BUILD_TESTING)
     target_compile_definitions(test_shadow_min PRIVATE
         OW_SHADER_DIR="${OW_SHADER_DIR}"
     )
-    add_test(NAME test_shadow_min COMMAND test_shadow_min)
+    ow_test(test_shadow_min test_shadow_min)
 
     add_executable(test_render_smoke tests/test_render_smoke.cpp)
     target_link_libraries(test_render_smoke PRIVATE ow_engine)
@@ -713,14 +713,14 @@ if(BUILD_TESTING)
         OW_SHADER_DIR="${OW_SHADER_DIR}"
         OW_ASSET_DIR="${CMAKE_CURRENT_SOURCE_DIR}/examples/assets"
     )
-    add_test(NAME test_render_smoke COMMAND test_render_smoke)
+    ow_test(test_render_smoke test_render_smoke)
 
     add_executable(test_skinned_model tests/test_skinned_model.cpp)
     target_link_libraries(test_skinned_model PRIVATE ow_engine)
     target_compile_options(test_skinned_model PRIVATE ${OW_WARNINGS})
     target_compile_definitions(test_skinned_model PRIVATE
         OW_ASSET_DIR="${CMAKE_CURRENT_SOURCE_DIR}/examples/assets")
-    add_test(NAME test_skinned_model COMMAND test_skinned_model)
+    ow_test(test_skinned_model test_skinned_model)
 
     # 插件系统：注册表逻辑 + 生命周期 + 双 TU 重名 fixture + hello 插件链入（链接即安装）
     add_executable(test_plugin
@@ -730,59 +730,59 @@ if(BUILD_TESTING)
     )
     target_link_libraries(test_plugin PRIVATE ow_engine ow_plugin_hello)
     target_compile_options(test_plugin PRIVATE ${OW_WARNINGS})
-    add_test(NAME test_plugin COMMAND test_plugin)
+    ow_test(test_plugin test_plugin)
 
     add_executable(test_scene tests/test_scene.cpp)
     target_link_libraries(test_scene PRIVATE ow_engine)
     target_compile_options(test_scene PRIVATE ${OW_WARNINGS})
-    add_test(NAME test_scene COMMAND test_scene)
+    ow_test(test_scene test_scene)
 
     add_executable(test_physics_plugin tests/test_physics_plugin.cpp)
     target_link_libraries(test_physics_plugin PRIVATE ow_engine ow_plugin_physics)
     target_compile_options(test_physics_plugin PRIVATE ${OW_WARNINGS})
-    add_test(NAME test_physics_plugin COMMAND test_physics_plugin)
+    ow_test(test_physics_plugin test_physics_plugin)
 
     add_executable(test_water_plugin tests/test_water_plugin.cpp)
     target_link_libraries(test_water_plugin PRIVATE ow_engine ow_plugin_water)
     target_compile_options(test_water_plugin PRIVATE ${OW_WARNINGS})
-    add_test(NAME test_water_plugin COMMAND test_water_plugin)
+    ow_test(test_water_plugin test_water_plugin)
 
     add_executable(test_serialize tests/test_serialize.cpp)
     target_link_libraries(test_serialize PRIVATE ow_engine)
     target_compile_options(test_serialize PRIVATE ${OW_WARNINGS})
-    add_test(NAME test_serialize COMMAND test_serialize)
+    ow_test(test_serialize test_serialize)
 
     add_executable(test_script tests/test_script.cpp)
     target_link_libraries(test_script PRIVATE ow_engine)
     target_compile_options(test_script PRIVATE ${OW_WARNINGS})
-    add_test(NAME test_script COMMAND test_script)
+    ow_test(test_script test_script)
 
     add_executable(test_audio tests/test_audio.cpp)
     target_link_libraries(test_audio PRIVATE ow_engine)
     target_compile_options(test_audio PRIVATE ${OW_WARNINGS})
-    add_test(NAME test_audio COMMAND test_audio)
+    ow_test(test_audio test_audio)
 
     add_executable(test_physics_world tests/test_physics_world.cpp)
     target_link_libraries(test_physics_world PRIVATE ow_engine)
     target_compile_options(test_physics_world PRIVATE ${OW_WARNINGS})
-    add_test(NAME test_physics_world COMMAND test_physics_world)
+    ow_test(test_physics_world test_physics_world)
 
     add_executable(test_physics_extensions tests/test_physics_extensions.cpp)
     target_link_libraries(test_physics_extensions PRIVATE
         ow_engine ow_plugin_physics ow_plugin_joints ow_plugin_sensor ow_plugin_character)
     target_compile_options(test_physics_extensions PRIVATE ${OW_WARNINGS})
-    add_test(NAME test_physics_extensions COMMAND test_physics_extensions)
+    ow_test(test_physics_extensions test_physics_extensions)
 
     add_executable(test_water_interaction tests/test_water_interaction.cpp)
     target_link_libraries(test_water_interaction PRIVATE ow_engine ow_plugin_water)
     target_compile_options(test_water_interaction PRIVATE ${OW_WARNINGS})
-    add_test(NAME test_water_interaction COMMAND test_water_interaction)
+    ow_test(test_water_interaction test_water_interaction)
 
     add_executable(test_render_styles tests/test_render_styles.cpp)
     target_link_libraries(test_render_styles PRIVATE
         ow_engine ow_plugin_render_pbr ow_plugin_render_npr)
     target_compile_options(test_render_styles PRIVATE ${OW_WARNINGS})
-    add_test(NAME test_render_styles COMMAND test_render_styles)
+    ow_test(test_render_styles test_render_styles)
 
     add_executable(test_forest_world
         tests/test_forest_world.cpp
@@ -792,17 +792,17 @@ if(BUILD_TESTING)
     target_link_libraries(test_forest_world PRIVATE ow_engine)
     target_include_directories(test_forest_world PRIVATE examples/forest_demo)
     target_compile_options(test_forest_world PRIVATE ${OW_WARNINGS})
-    add_test(NAME test_forest_world COMMAND test_forest_world)
+    ow_test(test_forest_world test_forest_world)
 
     add_executable(test_mesh_batcher tests/test_mesh_batcher.cpp)
     target_link_libraries(test_mesh_batcher PRIVATE ow_engine)
     target_compile_options(test_mesh_batcher PRIVATE ${OW_WARNINGS})
-    add_test(NAME test_mesh_batcher COMMAND test_mesh_batcher)
+    ow_test(test_mesh_batcher test_mesh_batcher)
 
     add_executable(test_mesh_loading tests/test_mesh_loading.cpp)
     target_link_libraries(test_mesh_loading PRIVATE ow_engine)
     target_compile_options(test_mesh_loading PRIVATE ${OW_WARNINGS})
     target_compile_definitions(test_mesh_loading PRIVATE
         OW_ASSET_DIR="${CMAKE_CURRENT_SOURCE_DIR}/examples/assets")
-    add_test(NAME test_mesh_loading COMMAND test_mesh_loading)
+    ow_test(test_mesh_loading test_mesh_loading)
 endif()
