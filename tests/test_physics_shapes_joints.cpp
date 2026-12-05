@@ -168,22 +168,27 @@ int main() {
         box.shape_.type_ = physics::ShapeType::Box;
         box.shape_.half_extent_ = {0.2f, 0.2f, 0.2f};
         box.position_ = {0.0f, 2.0f, 0.0f};
+        box.gravity_ = false;  // 隔离马达：无重力时只有马达能移动刚体
         const physics::BodyId body = world.createBody(box);
 
         physics::JointDesc joint{};
         joint.type_ = physics::JointDesc::Type::Slider;
         joint.body_a_ = body;
         joint.anchor_a_ = {0.0f, 2.0f, 0.0f};
-        joint.anchor_b_ = {0.0f, 3.0f, 0.0f};
+        joint.anchor_b_ = {0.0f, 2.0f, 0.0f};
         joint.axis_ = {0.0f, 1.0f, 0.0f};
         joint.limits_min_ = -2.0f;
         joint.limits_max_ = 2.0f;
+        joint.motor_enabled_ = true;
+        joint.motor_target_velocity_ = 1.5f;
+        joint.motor_max_force_ = 300.0f;
         const std::uint32_t constraint = world.createJoint(joint);
-        check(constraint != 0, "Slider（世界锚点）关节创建");
+        check(constraint != 0, "Slider（世界锚点+马达）关节创建");
         step_frames(world, 60);
         const glm::vec3 position = world.bodyPosition(body);
-        std::printf("[INFO] Slider 锚点 y=%.3f\n", position.y);
-        check(position.y < 1.5f && position.y > 0.5f, "Slider 沿轴滑到 limits 下限（y≈1）");
+        std::printf("[INFO] Slider 马达 y=%.3f\n", position.y);
+        check(finite(position) && std::abs(position.y - 2.0f) > 0.5f,
+              "Slider 速度马达驱动刚体沿轴移动（无重力隔离）");
         world.destroyBody(body);  // 约束应被自动清理
 
         // 6b. 双动态体：一起下落且沿轴间距保持
