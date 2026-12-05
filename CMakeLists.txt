@@ -419,6 +419,14 @@ if(BUILD_TESTING)
     )
     add_test(NAME test_gltf_occlusion COMMAND test_gltf_occlusion)
 
+    # 示例自动化冒烟：启动 60 帧后自动退出，断言无崩溃（需要显示环境）
+    add_test(NAME test_example_first_person COMMAND ow_first_person --frames 60 --no-validation)
+    add_test(NAME test_example_forest_demo COMMAND ow_forest_demo --frames 60 --no-validation)
+    set_tests_properties(test_example_first_person test_example_forest_demo PROPERTIES
+        TIMEOUT 180
+        PASS_REGULAR_EXPRESSION "关闭|closed|退出"
+    )
+
     add_executable(test_forest_stream_soak tests/test_forest_stream_soak.cpp)
     target_link_libraries(test_forest_stream_soak PRIVATE ow_engine)
     target_compile_options(test_forest_stream_soak PRIVATE ${OW_WARNINGS})
