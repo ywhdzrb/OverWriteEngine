@@ -44,15 +44,16 @@ void check(bool condition, const char* what) {
 }
 
 const std::string kDir = "/tmp/opencode/forest_stream_cells";
-constexpr int kCells = 8;
 constexpr float kCellSpacing = 100.0f;
+// 默认 ctest 轻量档；10 万+实体规模用 OW_FOREST_CELLS=20 OW_FOREST_FRAMES=500 手动跑
+int g_cells = 8;
+int g_frames = 1000;
 // 每块 5000 实体（树 1000 + 岩石 200 + 草 3800）；load 半径覆盖相邻 2 块，
 // 同时加载 10000 实体（10k+ 规模）；总内容 8 块 = 40000 实体
 constexpr int kTreesPerCell = 1000;
 constexpr int kRocksPerCell = 200;
 constexpr int kGrassPerCell = 3800;
 constexpr int kEntitiesPerCell = kTreesPerCell + kRocksPerCell + kGrassPerCell;
-constexpr int kFrames = 1000;
 constexpr int kSwitchInterval = 60;
 
 std::size_t currentRssBytes() {
@@ -122,10 +123,16 @@ int main() {
         std::error_code error;
         std::filesystem::create_directories(kDir, error);
         const auto generate_start = std::chrono::steady_clock::now();
-        for (int i = 0; i < kCells; ++i) {
+        if (const char* env = std::getenv("OW_FOREST_CELLS")) {
+            g_cells = std::max(std::atoi(env), 2);
+        }
+        if (const char* env = std::getenv("OW_FOREST_FRAMES")) {
+            g_frames = std::max(std::atoi(env), 60);
+        }
+        for (int i = 0; i < g_cells; ++i) {
             makeCell(i);
         }
-        std::printf("[INFO] forest_stream_soak 生成 %d 块 × %d 实体耗时 %.0f ms\n", kCells,
+        std::printf("[INFO] forest_stream_soak 生成 %d 块 × %d 实体耗时 %.0f ms\n", g_cells,
                     kEntitiesPerCell,
                     std::chrono::duration<double, std::milli>(
                         std::chrono::steady_clock::now() - generate_start)
@@ -170,7 +177,7 @@ int main() {
         ow::scene::Scene scene;
         ow::gfx::resolveSceneAssets(scene, assets);
         ow::gfx::SceneStreamer streamer(tasks, scene, assets);
-        for (int i = 0; i < kCells; ++i) {
+        for (int i = 0; i < g_cells; ++i) {
             streamer.addCell(glm::vec3(static_cast<float>(i) * kCellSpacing, 0.0f, 0.0f), 0.0f,
                              kDir + "/cell_" + std::to_string(i) + ".json");
         }
@@ -201,7 +208,7 @@ int main() {
         const auto depth_target = device->createRenderTarget(depth_desc);
 
         const auto render_frame = [&](int frame_index) {
-            const int active_cell = (frame_index / kSwitchInterval) % kCells;
+            const int active_cell = (frame_index / kSwitchInterval) % g_cells;
             const glm::vec3 cell_center(static_cast<float>(active_cell) * kCellSpacing, 0.0f,
                                         0.0f);
             camera.setPosition(cell_center + glm::vec3(0.0f, 30.0f, 60.0f));
@@ -233,9 +240,9 @@ int main() {
         const std::size_t rss_after_warmup = currentRssBytes();
         const std::uint64_t gpu_after_warmup = device->allocatedMemoryBytes();
         std::vector<double> frame_ms;
-        frame_ms.reserve(kFrames);
+        frame_ms.reserve(g_frames);
         ow::gfx::RendererStats last_stats{};
-        for (int frame = 0; frame < kFrames; ++frame) {
+        for (int frame = 0; frame < g_frames; ++frame) {
             const auto start = std::chrono::steady_clock::now();
             last_stats = render_frame(frame + 30);
             frame_ms.push_back(std::chrono::duration<double, std::milli>(
@@ -245,7 +252,7 @@ int main() {
         streamer.waitAll();
         // 最后一帧可能恰在分块切换间隙（旧块已卸载、新块未挂载，只剩地形）——
         // 补渲染一帧稳定状态再统计 draw/opaque
-        last_stats = render_frame(kFrames + 30);
+        last_stats = render_frame(g_frames + 30);
         streamer.waitAll();
         const std::size_t rss_at_end = currentRssBytes();
         const std::uint64_t gpu_at_end = device->allocatedMemoryBytes();
@@ -268,7 +275,7 @@ int main() {
         std::printf("[INFO] forest_stream_soak：%d 帧，有网格=%d 不可见=%d（流送块 %zu），"
                     "draw=%u（opaque=%u culled=%u），帧时中位 %.1f / p95 %.1f ms，"
                     "RSS %.1f->%.1f MB，GPU %.1f->%.1f MB\n",
-                    kFrames, with_mesh, invisible, stats.loaded_cells_, last_stats.draw_calls_,
+                    g_frames, with_mesh, invisible, stats.loaded_cells_, last_stats.draw_calls_,
                     last_stats.opaque_, last_stats.culled_, median_ms, p95_ms,
                     static_cast<double>(rss_after_warmup) / (1024.0 * 1024.0),
                     static_cast<double>(rss_at_end) / (1024.0 * 1024.0),
@@ -287,7 +294,7 @@ int main() {
         check(gpu_at_end <= gpu_after_warmup + 1024u * 1024u, "GPU 显式分配无增长");
 
         if (g_failures == 0) {
-            std::printf("[OK] forest_stream_soak：森林流送组合 %d 帧（10k+ 实体）通过\n", kFrames);
+            std::printf("[OK] forest_stream_soak：森林流送组合 %d 帧（10k+ 实体）通过\n", g_frames);
             return 0;
         }
         std::fprintf(stderr, "[FAIL] %d 项失败\n", g_failures);
