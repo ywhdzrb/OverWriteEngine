@@ -61,6 +61,12 @@ public:
         std::size_t reused_voxels_ = 0;   // 重叠区域直接拷贝的体素
         std::size_t rebuilt_voxels_ = 0;  // 实际做了三角形测试的体素
         std::size_t skipped_voxels_ = 0;  // 重算但被距离钳制（无三角形测试）
+        // 增量更新范围（UE GlobalDistanceField UpdateBounds 思路）：
+        // 只扫描新增/删除/移动实例的旧/新包围盒
+        std::size_t modified_instances_ = 0;
+        std::size_t update_bounds_ = 0;
+        std::size_t candidate_voxels_ = 0;
+        bool full_rebuild_ = false;
     };
 
     [[nodiscard]] const SdfVolume& volume() const noexcept { return *volume_; }

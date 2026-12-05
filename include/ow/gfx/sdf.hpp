@@ -36,6 +36,9 @@ struct SdfVolume {
     std::vector<std::uint16_t> nearest_;
     // 构建时的实例数量（增量插入/删除用于校验列表长度）
     std::uint32_t instance_count_ = 0;
+    // 构建时实际使用的距离钳制上限（体积对角线 = 未钳制）。
+    // 增量更新据此确定旧/新影响域的扫描范围，并与新构建的钳制值比较。
+    float field_limit_ = 0.0f;
 };
 
 // 网格 → SDF（resolution >= 2；三角形索引必须有效）。
@@ -58,6 +61,9 @@ struct SdfMeshInstance {
     std::shared_ptr<const Mesh> mesh_holder_{};
     // 采集时的网格修订号快照（跨格/增量身份比较用；Mesh 共享时不能读实时值）
     std::uint64_t mesh_revision_ = 0;
+    // 调用方提供的稳定实例 ID（0 = 未提供，回退到指针/内容身份）。
+    // 实例移动/列表重建时 ID 不变，delta 可复用未受影响的重叠体素。
+    std::uint64_t id_ = 0;
 };
 
 // 多网格合并 SDF：逐体素取所有实例表面的最近距离；
@@ -115,15 +121,31 @@ struct SdfDirtyRegion {
                                                std::size_t* skipped_voxels = nullptr,
                                                float max_distance = 0.0f);
 
+// 跨格增量的统计输出。
+// 设计参照 UE5 GlobalDistanceField 的 UpdateBounds 与 Lumen 的全局 SDF 缓存：
+//   - 只收集新增/删除/移动实例的修改包围盒，而不是每帧扫全实例 × 全体积
+//   - 修改包围盒按旧/新距离场影响半径扩展后裁剪到体积内
+//   - 移动实例同时扫描旧 AABB（旧最近域）与新 AABB（新影响域）
+struct SdfDeltaStats {
+    std::size_t reused_voxels_ = 0;    // 重叠区直接拷贝的体素
+    std::size_t rebuilt_voxels_ = 0;   // 重算体素（含 skipped）
+    std::size_t skipped_voxels_ = 0;   // 重算但被距离钳制（无三角形测试）
+    std::size_t modified_instances_ = 0;  // 新增/删除/移动的实例数
+    std::size_t update_bounds_ = 0;       // 扫描的修改包围盒数（移动实例计 2）
+    std::size_t candidate_voxels_ = 0;    // 修改包围盒覆盖的候选体素访问数
+    bool full_rebuild_ = false;           // 修改范围/钳制不一致导致全量重建
+};
+
 // 跨格增量：允许实例集合变化（添加/删除/变换）。重叠区中"最近实例未变化"
 // 的体素直接复用（索引按身份重映射）；受新增/变化实例影响、或原最近实例
-// 消失的体素重算。结果与全量重建逐位一致。
+// 消失的体素重算。稳定 ID（SdfMeshInstance::id_）优先用于身份匹配。
+// 结果与全量重建逐位一致。
 [[nodiscard]] SdfVolume buildSceneSdfWithDeltaReuse(
     const SdfVolume& previous, std::span<const SdfMeshInstance> previous_instances,
     std::span<const SdfMeshInstance> current_instances, const glm::vec3& bounds_min,
     const glm::vec3& bounds_max, std::uint32_t resolution,
     std::size_t* reused_voxels = nullptr, std::size_t* skipped_voxels = nullptr,
-    float max_distance = 0.0f);
+    float max_distance = 0.0f, SdfDeltaStats* stats = nullptr);
 
 // 从场景收集 SDF 实例：所有可见实体中带 MeshComponent 的常驻网格。
 // 返回的 spans 指向 Mesh 的 CPU 副本，mesh_holder_ 持有网格保证生命周期。

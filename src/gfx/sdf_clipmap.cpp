@@ -89,12 +89,13 @@ void SceneSdfClipmap::submitBuild(const glm::vec3& center_position,
         try {
             std::size_t reused_voxels = 0;
             std::size_t skipped_voxels = 0;
+            SdfDeltaStats delta_stats{};
             SdfVolume built =
                 previous != nullptr
                     ? buildSceneSdfWithDeltaReuse(*previous, previous_instances, *snapshot,
                                                   bounds_min, bounds_max, resolution,
                                                   &reused_voxels, &skipped_voxels,
-                                                  config_.sdf_max_distance_)
+                                                  config_.sdf_max_distance_, &delta_stats)
                     : buildSceneSdf(*snapshot, bounds_min, bounds_max, resolution,
                                     config_.sdf_max_distance_);
             const std::size_t total = static_cast<std::size_t>(resolution) * resolution *
@@ -104,7 +105,9 @@ void SceneSdfClipmap::submitBuild(const glm::vec3& center_position,
             completed->instances_ = *snapshot;
             completed->signature_ = signature;
             completed->stats_ = {reused_voxels, total - reused_voxels - skipped_voxels,
-                                 skipped_voxels};
+                                 skipped_voxels, delta_stats.modified_instances_,
+                                 delta_stats.update_bounds_, delta_stats.candidate_voxels_,
+                                 delta_stats.full_rebuild_};
             {
                 std::lock_guard lock(mutex_);
                 completed_ = std::move(completed);

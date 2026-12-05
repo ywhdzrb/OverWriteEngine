@@ -11,6 +11,7 @@
 #include <limits>
 #include <stdexcept>
 #include <string>
+#include <unordered_map>
 
 namespace ow::gfx {
 namespace {
@@ -203,6 +204,7 @@ SdfVolume buildMeshSdf(std::span<const Vertex> vertices, std::span<const std::ui
 
     const glm::vec3 extent = bounds_max - bounds_min;
     const float max_distance = glm::length(extent);
+    volume.field_limit_ = max_distance;
     for (std::uint32_t z = 0; z < resolution; ++z) {
         for (std::uint32_t y = 0; y < resolution; ++y) {
             for (std::uint32_t x = 0; x < resolution; ++x) {
@@ -253,6 +255,7 @@ SdfVolume buildSceneSdf(std::span<const SdfMeshInstance> instances,
     const float diagonal = glm::length(extent);
     const float field_limit =
         max_distance > 0.0f ? std::min(max_distance, diagonal) : diagonal;
+    volume.field_limit_ = field_limit;
     for (std::uint32_t z = 0; z < resolution; ++z) {
         for (std::uint32_t y = 0; y < resolution; ++y) {
             for (std::uint32_t x = 0; x < resolution; ++x) {
@@ -496,6 +499,7 @@ SdfVolume buildSceneSdfWithReuse(const SdfVolume& previous,
     const float diagonal = glm::length(extent);
     const float field_limit =
         max_distance > 0.0f ? std::min(max_distance, diagonal) : diagonal;
+    volume.field_limit_ = field_limit;
     const int resolution_i = static_cast<int>(resolution);
     std::size_t reused = 0;
     std::size_t skipped = 0;
@@ -545,13 +549,14 @@ SdfVolume buildSceneSdfWithReuse(const SdfVolume& previous,
 
 namespace {
 
-bool sameInstanceIdentity(const SdfMeshInstance& a, const SdfMeshInstance& b) {
+// 实例内容是否相同（用于判断按 ID 匹配的实例是否移动/改色/换网格）
+bool sameInstanceContent(const SdfMeshInstance& a, const SdfMeshInstance& b) {
     if (a.vertices_.data() != b.vertices_.data() || a.vertices_.size() != b.vertices_.size() ||
         a.indices_.data() != b.indices_.data() || a.indices_.size() != b.indices_.size() ||
-        a.mesh_holder_.get() != b.mesh_holder_.get()) {
+        a.mesh_holder_.get() != b.mesh_holder_.get() || a.mesh_revision_ != b.mesh_revision_) {
         return false;
     }
-    if (a.mesh_revision_ != b.mesh_revision_) {
+    if (a.albedo_ != b.albedo_) {
         return false;
     }
     for (int column = 0; column < 4; ++column) {
@@ -561,7 +566,41 @@ bool sameInstanceIdentity(const SdfMeshInstance& a, const SdfMeshInstance& b) {
             }
         }
     }
-    return a.albedo_ == b.albedo_;
+    return true;
+}
+
+bool sameInstanceIdentity(const SdfMeshInstance& a, const SdfMeshInstance& b) {
+    // 稳定 ID 优先：ID 相同即同一实例（允许移动/内容变化，由调用方决定脏区）
+    if (a.id_ != 0 && b.id_ != 0) {
+        return a.id_ == b.id_;
+    }
+    return sameInstanceContent(a, b);
+}
+
+// 实例所有顶点的世界空间 AABB（修改包围盒用；比三角形 AABB 略保守）
+void instanceWorldBounds(const SdfMeshInstance& instance, glm::vec3& min, glm::vec3& max) {
+    min = glm::vec3(std::numeric_limits<float>::max());
+    max = glm::vec3(-std::numeric_limits<float>::max());
+    for (const Vertex& vertex : instance.vertices_) {
+        const glm::vec3 position = glm::vec3(instance.transform_ *
+                                             glm::vec4(vertex.position_, 1.0f));
+        min = glm::min(min, position);
+        max = glm::max(max, position);
+    }
+}
+
+// 按 ID 匹配且内容变化（移动/改色/网格修订）→ 需重算旧最近区与新影响域
+std::vector<std::uint8_t> changedInstances(const std::vector<std::int32_t>& match,
+                                           std::span<const SdfMeshInstance> previous,
+                                           std::span<const SdfMeshInstance> current) {
+    std::vector<std::uint8_t> changed(previous.size(), 0U);
+    for (std::size_t p = 0; p < previous.size(); ++p) {
+        if (match[p] >= 0 &&
+            !sameInstanceContent(previous[p], current[static_cast<std::size_t>(match[p])])) {
+            changed[p] = 1U;
+        }
+    }
+    return changed;
 }
 
 } // namespace
@@ -571,22 +610,25 @@ SdfVolume buildSceneSdfWithDeltaReuse(const SdfVolume& previous,
                                       std::span<const SdfMeshInstance> current_instances,
                                       const glm::vec3& bounds_min, const glm::vec3& bounds_max,
                                       std::uint32_t resolution, std::size_t* reused_voxels,
-                                      std::size_t* skipped_voxels, float max_distance) {
+                                      std::size_t* skipped_voxels, float max_distance,
+                                      SdfDeltaStats* stats) {
     if (reused_voxels != nullptr) {
         *reused_voxels = 0;
     }
     if (skipped_voxels != nullptr) {
         *skipped_voxels = 0;
     }
+    if (stats != nullptr) {
+        *stats = SdfDeltaStats{};
+    }
     validateVolumeExtent(bounds_min, bounds_max, resolution);
     const std::size_t voxel_count =
         static_cast<std::size_t>(resolution) * resolution * resolution;
     const glm::vec3 extent = bounds_max - bounds_min;
     const glm::vec3 voxel = extent / static_cast<float>(resolution);
-    const glm::vec3 diagonal = glm::vec3(glm::length(extent));
-    const float field_limit = max_distance > 0.0f
-                                  ? std::min(max_distance, glm::length(extent))
-                                  : glm::length(extent);
+    const float diagonal = glm::length(extent);
+    const float field_limit =
+        max_distance > 0.0f ? std::min(max_distance, diagonal) : diagonal;
 
     bool reusable = previous.resolution_ == resolution &&
                     previous.nearest_.size() == voxel_count &&
@@ -596,6 +638,14 @@ SdfVolume buildSceneSdfWithDeltaReuse(const SdfVolume& previous,
             (previous.bounds_max_ - previous.bounds_min_) / static_cast<float>(resolution);
         reusable = glm::length(previous_voxel - voxel) < 1e-5f;
     }
+    // 距离钳制值变化时旧体素值不可直接复用（新旧场量的有效范围不同）
+    if (reusable) {
+        const float previous_limit = previous.field_limit_ > 0.0f
+                                         ? previous.field_limit_
+                                         : diagonal;
+        reusable = std::abs(previous_limit - field_limit) <=
+                   1e-4f * std::max(1.0f, field_limit);
+    }
     glm::ivec3 shift{0};
     if (reusable) {
         const glm::vec3 offset_voxels = (bounds_min - previous.bounds_min_) / voxel;
@@ -604,16 +654,38 @@ SdfVolume buildSceneSdfWithDeltaReuse(const SdfVolume& previous,
         shift = glm::ivec3(rounded);
     }
     if (!reusable) {
+        if (stats != nullptr) {
+            stats->full_rebuild_ = true;
+            stats->rebuilt_voxels_ = voxel_count;
+            stats->candidate_voxels_ = voxel_count;
+        }
         return buildSceneSdf(current_instances, bounds_min, bounds_max, resolution,
                              max_distance);
     }
 
-    // 身份匹配：旧实例 → 新实例（同指针/尺寸/变换/反色/修订号）
+    // 身份匹配：稳定 ID 优先（哈希 O(n)）；无 ID 时回退到指针/内容身份。
+    // 参考 UE 的 PrimitiveId：流送重建/重排后同一实例仍能匹配到旧影响域。
+    std::unordered_map<std::uint64_t, std::size_t> current_by_id;
+    current_by_id.reserve(current_instances.size());
+    for (std::size_t c = 0; c < current_instances.size(); ++c) {
+        if (current_instances[c].id_ != 0) {
+            current_by_id.emplace(current_instances[c].id_, c);
+        }
+    }
     std::vector<std::int32_t> match(previous_instances.size(), -1);
     std::vector<std::uint8_t> used(current_instances.size(), 0U);
     for (std::size_t p = 0; p < previous_instances.size(); ++p) {
+        if (previous_instances[p].id_ != 0) {
+            const auto it = current_by_id.find(previous_instances[p].id_);
+            if (it != current_by_id.end() && used[it->second] == 0U) {
+                match[p] = static_cast<std::int32_t>(it->second);
+                used[it->second] = 1U;
+                continue;
+            }
+        }
         for (std::size_t c = 0; c < current_instances.size(); ++c) {
-            if (used[c] == 0U && sameInstanceIdentity(previous_instances[p], current_instances[c])) {
+            if (used[c] == 0U &&
+                sameInstanceIdentity(previous_instances[p], current_instances[c])) {
                 match[p] = static_cast<std::int32_t>(c);
                 used[c] = 1U;
                 break;
@@ -626,66 +698,39 @@ SdfVolume buildSceneSdfWithDeltaReuse(const SdfVolume& previous,
             remap[p] = static_cast<std::uint16_t>(match[p]);
         }
     }
-
-    const std::vector<PreparedInstance> prepared = prepareSceneInstances(current_instances);
-    const glm::vec3 grid_origin = bounds_min / voxel;
-    const int resolution_i = static_cast<int>(resolution);
-
-    // 脏标记：重叠体素的旧最近实例消失/变化；或受新增/变化实例影响
-    std::vector<std::uint8_t> dirty(voxel_count, 0U);
-    for (std::uint32_t z = 0; z < resolution; ++z) {
-        for (std::uint32_t y = 0; y < resolution; ++y) {
-            for (std::uint32_t x = 0; x < resolution; ++x) {
-                const glm::ivec3 source{x + shift.x, y + shift.y, z + shift.z};
-                if (source.x < 0 || source.x >= resolution_i || source.y < 0 ||
-                    source.y >= resolution_i || source.z < 0 || source.z >= resolution_i) {
-                    continue;
-                }
-                const std::size_t source_index =
-                    (static_cast<std::size_t>(source.z) * resolution + source.y) *
-                        resolution +
-                    source.x;
-                const std::uint16_t previous_nearest = previous.nearest_[source_index];
-                if (previous_nearest != 0xFFFFU &&
-                    (previous_nearest >= match.size() || match[previous_nearest] < 0)) {
-                    const std::size_t voxel_index =
-                        (static_cast<std::size_t>(z) * resolution + y) * resolution + x;
-                    dirty[voxel_index] = 1U;
-                }
-            }
+    const std::vector<std::uint8_t> previous_changed =
+        changedInstances(match, previous_instances, current_instances);
+    std::vector<std::uint8_t> current_changed(current_instances.size(), 0U);
+    for (std::size_t p = 0; p < match.size(); ++p) {
+        if (match[p] >= 0 && previous_changed[p] != 0U) {
+            current_changed[static_cast<std::size_t>(match[p])] = 1U;
+        }
+    }
+    std::size_t modified_count = 0;
+    for (std::size_t p = 0; p < previous_instances.size(); ++p) {
+        if (match[p] < 0 || previous_changed[p] != 0U) {
+            ++modified_count;
         }
     }
     for (std::size_t c = 0; c < current_instances.size(); ++c) {
-        if (used[c] != 0U) {
-            continue;
+        if (used[c] == 0U) {
+            ++modified_count;
         }
-        const PreparedInstance& instance = prepared[c];
-        for (std::uint32_t z = 0; z < resolution; ++z) {
-            for (std::uint32_t y = 0; y < resolution; ++y) {
-                for (std::uint32_t x = 0; x < resolution; ++x) {
-                    const std::size_t voxel_index =
-                        (static_cast<std::size_t>(z) * resolution + y) * resolution + x;
-                    if (dirty[voxel_index] != 0U) {
-                        continue;
-                    }
-                    const glm::ivec3 source{x + shift.x, y + shift.y, z + shift.z};
-                    if (source.x < 0 || source.x >= resolution_i || source.y < 0 ||
-                        source.y >= resolution_i || source.z < 0 || source.z >= resolution_i) {
-                        continue;
-                    }
-                    const std::size_t source_index =
-                        (static_cast<std::size_t>(source.z) * resolution + source.y) *
-                            resolution +
-                        source.x;
-                    const glm::vec3 p =
-                        (grid_origin + glm::vec3(x, y, z) + 0.5f) * voxel;
-                    if (pointAabbDistance(p, instance.min_, instance.max_) <=
-                        previous.pixels_[source_index * 4U] + voxel.x * 0.01f) {
-                        dirty[voxel_index] = 1U;
-                    }
-                }
-            }
+    }
+
+    const std::vector<PreparedInstance> prepared = prepareSceneInstances(current_instances);
+
+    // UE 的 UpdateBounds 上限：修改实例过多时全量重建比维护大量脏区更划算
+    constexpr std::size_t kMaxDeltaModifiedInstances = 1024;
+    if (modified_count > kMaxDeltaModifiedInstances) {
+        if (stats != nullptr) {
+            stats->full_rebuild_ = true;
+            stats->modified_instances_ = modified_count;
+            stats->rebuilt_voxels_ = voxel_count;
+            stats->candidate_voxels_ = voxel_count;
         }
+        return buildSceneSdf(current_instances, bounds_min, bounds_max, resolution,
+                             max_distance);
     }
 
     SdfVolume volume;
@@ -695,6 +740,99 @@ SdfVolume buildSceneSdfWithDeltaReuse(const SdfVolume& previous,
     volume.pixels_.assign(voxel_count * 4U, 0.0f);
     volume.nearest_.assign(voxel_count, 0xFFFFU);
     volume.instance_count_ = static_cast<std::uint32_t>(current_instances.size());
+    volume.field_limit_ = field_limit;
+
+    const glm::vec3 grid_origin = bounds_min / voxel;
+    const int resolution_i = static_cast<int>(resolution);
+    std::vector<std::uint8_t> dirty(voxel_count, 0U);
+
+    // 旧场的有效距离上限决定影响域半径：无需扫描 AABB 之外的体素
+    const float previous_limit =
+        previous.field_limit_ > 0.0f ? previous.field_limit_ : diagonal;
+    const float margin = previous_limit + glm::max(voxel.x, glm::max(voxel.y, voxel.z));
+    std::size_t candidate_voxels = 0;
+    std::size_t update_bounds = 0;
+
+    // 把世界 AABB 裁剪到体积体素范围后逐个访问（UE 的 clipped update bounds）
+    const auto visitBounds = [&](const glm::vec3& world_min, const glm::vec3& world_max,
+                                 const auto& visit) {
+        const glm::vec3 low = world_min / voxel - grid_origin - 0.5f;
+        const glm::vec3 high = world_max / voxel - grid_origin - 0.5f;
+        const glm::ivec3 lo =
+            glm::max(glm::ivec3(0), glm::ivec3(glm::ceil(low - 1e-4f)));
+        const glm::ivec3 hi = glm::min(glm::ivec3(resolution_i - 1),
+                                       glm::ivec3(glm::floor(high + 1e-4f)));
+        for (int z = lo.z; z <= hi.z; ++z) {
+            for (int y = lo.y; y <= hi.y; ++y) {
+                for (int x = lo.x; x <= hi.x; ++x) {
+                    const std::size_t index =
+                        (static_cast<std::size_t>(z) * resolution + y) * resolution + x;
+                    ++candidate_voxels;
+                    if (dirty[index] != 0U) {
+                        continue;
+                    }
+                    visit(glm::ivec3(x, y, z), index);
+                }
+            }
+        }
+    };
+
+    // 旧影响域：被删除或移动实例的旧 AABB；仅旧最近实例等于它的体素需重算
+    for (std::size_t p = 0; p < previous_instances.size(); ++p) {
+        if (match[p] >= 0 && previous_changed[p] == 0U) {
+            continue;
+        }
+        glm::vec3 world_min{0.0f};
+        glm::vec3 world_max{0.0f};
+        instanceWorldBounds(previous_instances[p], world_min, world_max);
+        world_min -= glm::vec3(margin);
+        world_max += glm::vec3(margin);
+        ++update_bounds;
+        visitBounds(world_min, world_max, [&](const glm::ivec3& position,
+                                              std::size_t index) {
+            const glm::ivec3 source = position + shift;
+            if (source.x < 0 || source.x >= resolution_i || source.y < 0 ||
+                source.y >= resolution_i || source.z < 0 || source.z >= resolution_i) {
+                return;
+            }
+            const std::size_t source_index =
+                (static_cast<std::size_t>(source.z) * resolution + source.y) * resolution +
+                source.x;
+            if (previous.nearest_[source_index] == p) {
+                dirty[index] = 1U;
+            }
+        });
+    }
+
+    // 新影响域：新增或移动实例的新 AABB；用旧体素距离做细剔除（Lumen 的
+    // "cull objects to modified bricks + sample SDF for fine culling" 对应做法）
+    for (std::size_t c = 0; c < current_instances.size(); ++c) {
+        if (used[c] != 0U && current_changed[c] == 0U) {
+            continue;
+        }
+        const PreparedInstance& instance = prepared[c];
+        const glm::vec3 world_min = instance.min_ - glm::vec3(margin);
+        const glm::vec3 world_max = instance.max_ + glm::vec3(margin);
+        ++update_bounds;
+        visitBounds(world_min, world_max, [&](const glm::ivec3& position,
+                                              std::size_t index) {
+            const glm::ivec3 source = position + shift;
+            if (source.x < 0 || source.x >= resolution_i || source.y < 0 ||
+                source.y >= resolution_i || source.z < 0 || source.z >= resolution_i) {
+                return;
+            }
+            const std::size_t source_index =
+                (static_cast<std::size_t>(source.z) * resolution + source.y) * resolution +
+                source.x;
+            const glm::vec3 p =
+                (grid_origin + glm::vec3(position) + 0.5f) * voxel;
+            if (pointAabbDistance(p, instance.min_, instance.max_) <=
+                previous.pixels_[source_index * 4U] + voxel.x * 0.01f) {
+                dirty[index] = 1U;
+            }
+        });
+    }
+
     std::size_t reused = 0;
     std::size_t skipped = 0;
     for (std::uint32_t z = 0; z < resolution; ++z) {
@@ -742,12 +880,21 @@ SdfVolume buildSceneSdfWithDeltaReuse(const SdfVolume& previous,
     if (skipped_voxels != nullptr) {
         *skipped_voxels = skipped;
     }
+    if (stats != nullptr) {
+        stats->reused_voxels_ = reused;
+        stats->rebuilt_voxels_ = voxel_count - reused;
+        stats->skipped_voxels_ = skipped;
+        stats->modified_instances_ = modified_count;
+        stats->update_bounds_ = update_bounds;
+        stats->candidate_voxels_ = candidate_voxels;
+        stats->full_rebuild_ = false;
+    }
     return volume;
 }
 
 std::vector<SdfMeshInstance> collectSceneSdfInstances(const scene::Scene& scene) {
     std::vector<SdfMeshInstance> instances;
-    scene.forEachEntity([&](life::Handle<scene::Entity>, const scene::Entity& entity) {
+    scene.forEachEntity([&](life::Handle<scene::Entity> handle, const scene::Entity& entity) {
         if (!entity.visible()) {
             return;
         }
@@ -755,8 +902,13 @@ std::vector<SdfMeshInstance> collectSceneSdfInstances(const scene::Scene& scene)
         if (component == nullptr || component->mesh_ == nullptr) {
             return;
         }
+        std::uint64_t entity_id = (static_cast<std::uint64_t>(handle.index) << 32) ^
+                                  static_cast<std::uint64_t>(handle.generation);
+        ++entity_id;  // 0 保留为"未提供 ID"
         if (!component->submeshes_.empty()) {
-            for (const MeshComponent::SubMesh& submesh : component->submeshes_) {
+            for (std::size_t submesh_index = 0;
+                 submesh_index < component->submeshes_.size(); ++submesh_index) {
+                const MeshComponent::SubMesh& submesh = component->submeshes_[submesh_index];
                 if (submesh.mesh_ == nullptr) {
                     continue;
                 }
@@ -768,8 +920,11 @@ std::vector<SdfMeshInstance> collectSceneSdfInstances(const scene::Scene& scene)
                 const glm::vec3 albedo = submesh.material_ != nullptr
                                              ? submesh.material_->base_color_
                                              : glm::vec3(0.8f);
+                const std::uint64_t submesh_id =
+                    entity_id ^ (0x9e3779b97f4a7c15ULL * (submesh_index + 1U));
                 instances.push_back({sub_vertices, sub_indices, entity.transform().matrix(),
-                                     albedo, submesh.mesh_, submesh.mesh_->revision()});
+                                     albedo, submesh.mesh_, submesh.mesh_->revision(),
+                                     submesh_id});
             }
             return;
         }
@@ -782,7 +937,7 @@ std::vector<SdfMeshInstance> collectSceneSdfInstances(const scene::Scene& scene)
                                      ? component->material_->base_color_
                                      : glm::vec3(0.8f);
         instances.push_back({vertices, indices, entity.transform().matrix(), albedo,
-                             component->mesh_, component->mesh_->revision()});
+                             component->mesh_, component->mesh_->revision(), entity_id});
     });
     return instances;
 }

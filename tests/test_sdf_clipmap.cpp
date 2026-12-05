@@ -299,21 +299,21 @@ int main() {
             const GeometryData cross_box2 = makeBox(0.6f);
             const std::array<gfx::SdfMeshInstance, 2> old_instances = {{
                 {cross_plane.vertices_, cross_plane.indices_, glm::mat4(1.0f),
-                 glm::vec3(0.4f)},
+                 glm::vec3(0.4f), nullptr, 0, 1U},
                 {cross_box.vertices_, cross_box.indices_,
                  glm::translate(glm::mat4(1.0f), {0.0f, 0.6f, 0.0f}),
-                 glm::vec3(0.9f, 0.1f, 0.1f)},
+                 glm::vec3(0.9f, 0.1f, 0.1f), nullptr, 0, 2U},
             }};
             // 新实例在索引 1 插入一个盒子，原 box1 后移一位（验证索引重映射）
             const std::array<gfx::SdfMeshInstance, 3> new_instances = {{
                 {cross_plane.vertices_, cross_plane.indices_, glm::mat4(1.0f),
-                 glm::vec3(0.4f)},
+                 glm::vec3(0.4f), nullptr, 0, 1U},
                 {cross_box2.vertices_, cross_box2.indices_,
                  glm::translate(glm::mat4(1.0f), {2.5f, 0.6f, 2.5f}),
-                 glm::vec3(0.1f, 0.8f, 0.1f)},
+                 glm::vec3(0.1f, 0.8f, 0.1f), nullptr, 0, 3U},
                 {cross_box.vertices_, cross_box.indices_,
                  glm::translate(glm::mat4(1.0f), {0.0f, 0.6f, 0.0f}),
-                 glm::vec3(0.9f, 0.1f, 0.1f)},
+                 glm::vec3(0.9f, 0.1f, 0.1f), nullptr, 0, 2U},
             }};
             constexpr std::uint32_t kCrossRes = 32;
             const glm::vec3 old_min{-8.0f};
@@ -326,19 +326,24 @@ int main() {
                 gfx::buildSceneSdf(new_instances, new_min, new_max, kCrossRes);
             std::size_t reused = 0;
             std::size_t skipped = 0;
+            gfx::SdfDeltaStats delta_stats{};
             const gfx::SdfVolume delta_volume = gfx::buildSceneSdfWithDeltaReuse(
                 old_volume, old_instances, new_instances, new_min, new_max, kCrossRes,
-                &reused, &skipped);
+                &reused, &skipped, 0.0f, &delta_stats);
             const std::size_t total =
                 static_cast<std::size_t>(kCrossRes) * kCrossRes * kCrossRes;
             const std::size_t rebuilt = total - reused - skipped;
-            std::printf("[INFO] 跨格增量：复用 %zu，重算 %zu，跳过 %zu（总 %zu）\n", reused,
-                        rebuilt, skipped, total);
+            std::printf("[INFO] 跨格增量：复用 %zu，重算 %zu，跳过 %zu（总 %zu），"
+                        "修改实例 %zu，包围盒 %zu，候选体素 %zu\n",
+                        reused, rebuilt, skipped, total, delta_stats.modified_instances_,
+                        delta_stats.update_bounds_, delta_stats.candidate_voxels_);
             check(samePixels(delta_volume, full_volume), "跨格增量结果与全量重建逐位一致");
             check(delta_volume.nearest_ == full_volume.nearest_,
                   "跨格增量最近实例索引（含重映射）一致");
             check(reused > total / 2U, "跨格重叠区显著复用");
             check(rebuilt < total / 3U, "受实例变化影响的重算体素有限");
+            check(delta_stats.modified_instances_ == 1U, "稳定 ID 只标记插入的 1 个实例");
+            check(delta_stats.update_bounds_ == 1U, "新增实例只产生 1 个更新包围盒");
         }
 
         // ===== 3e. Clipmap 跨格增量（实例集合变化，端到端） =====

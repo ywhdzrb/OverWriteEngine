@@ -514,6 +514,11 @@ if(BUILD_TESTING)
     )
     ow_test(test_sdf_clipmap test_sdf_clipmap)
 
+    add_executable(test_sdf_stable_id tests/test_sdf_stable_id.cpp)
+    target_link_libraries(test_sdf_stable_id PRIVATE ow_engine)
+    target_compile_options(test_sdf_stable_id PRIVATE ${OW_WARNINGS})
+    ow_test(test_sdf_stable_id test_sdf_stable_id)
+
     add_executable(test_sdf_incremental tests/test_sdf_incremental.cpp)
     target_link_libraries(test_sdf_incremental PRIVATE ow_engine)
     target_compile_options(test_sdf_incremental PRIVATE ${OW_WARNINGS})
