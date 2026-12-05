@@ -298,6 +298,29 @@ RendererStats Renderer::render(rhi::CommandList& commands, rhi::Extent2D extent,
     // 蒙皮不透明：GPU 蒙皮顶点着色，关节矩阵按帧槽上传
     drawSkinnedItems(commands, stats);
 
+    // 透明 Toon 描边：在透明混合之前画不透明黑色外壳（不写深度），
+    // 透明本体随后混合覆盖内部，轮廓处保留外壳。外壳先于透明实例化批次与逐物体。
+    if (toon_outline_pipeline_ != nullptr) {
+        bool transparent_outline_bound = false;
+        for (const DrawItem& item : transparent_items_) {
+            if (item.material_->shading_ != ShadingModel::Toon) {
+                continue;
+            }
+            if (!transparent_outline_bound) {
+                commands.bindPipeline(*toon_outline_pipeline_);
+                commands.bindUniformBuffer(*frame_uniforms_[device_.frameSlot()]);
+                transparent_outline_bound = true;
+            }
+            PushConstants push = makePushConstants(*item.material_, item.model_);
+            push.params2_.z = 0.04f;
+            commands.pushConstants(&push, static_cast<std::uint32_t>(sizeof(push)));
+            commands.bindVertexBuffer(item.mesh_->vertexBuffer());
+            commands.bindIndexBuffer(item.mesh_->indexBuffer());
+            commands.drawIndexed(item.mesh_->indexCount());
+            ++stats.draw_calls_;
+        }
+    }
+
     // 透明 pass：从远到近，避免 alpha 叠加顺序错误；按模型与双面/单面切换管线
     if (!transparent_items_.empty()) {
         // 实例化批次先画（组内已按距离降序；组序按首次出现 = 远处优先）

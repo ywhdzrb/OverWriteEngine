@@ -666,6 +666,63 @@ int main() {
                         body_left, dark_outline);
         }
 
+        // 透明 Toon 描边：外壳先画（不透明黑），透明本体后混合，轮廓暗于内部
+        {
+            const auto transparent_toon_material = std::make_shared<ow::gfx::Material>();
+            transparent_toon_material->shading_ = ow::gfx::ShadingModel::Toon;
+            transparent_toon_material->base_color_ = glm::vec3(0.9f, 0.9f, 0.9f);
+            transparent_toon_material->alpha_ = 0.5f;
+            ow::scene::Scene transparent_toon_scene;
+            {
+                const auto handle = transparent_toon_scene.createEntity();
+                ow::scene::Entity* entity = transparent_toon_scene.getEntity(handle);
+                entity->transform().position_ = glm::vec3(0.0f);
+                entity->add<ow::gfx::MeshComponent>(cube, transparent_toon_material, "cube",
+                                                    "red");
+            }
+            ow::gfx::Camera transparent_toon_camera;
+            transparent_toon_camera.setPerspective(45.0f, 0.1f, 100.0f);
+            transparent_toon_camera.setAspectRatio(1.0f);
+            transparent_toon_camera.setPosition({0.0f, 0.0f, 4.0f});
+            transparent_toon_camera.setTarget({0.0f, 0.0f, 0.0f});
+            device->beginFrame();
+            ow::rhi::RenderTarget* targets[] = {color_target.get()};
+            ow::rhi::RenderPassDesc pass{};
+            pass.color_targets_ = targets;
+            pass.depth_target_ = depth_target.get();
+            pass.clear_color_ = {.red_ = 0.05f, .green_ = 0.06f, .blue_ = 0.08f, .alpha_ = 1.0f};
+            device->commandList().beginPass(pass);
+            (void)renderer.render(device->commandList(), {256, 256}, transparent_toon_scene,
+                                  transparent_toon_camera);
+            device->commandList().endPass();
+            device->endFrame();
+            device->waitIdle();
+            device->readTexture(*color_target, pixels);
+            const auto transparent_outline_pixel = [&](int x, int y) {
+                const std::size_t index = (static_cast<std::size_t>(y) * 256 + x) * 4;
+                return static_cast<int>(pixels[index]);
+            };
+            int body_left = -1;
+            for (int x = 0; x < 256; ++x) {
+                if (transparent_outline_pixel(x, 128) > 120) {
+                    body_left = x;
+                    break;
+                }
+            }
+            check(body_left > 4, "透明 Toon 物体可见");
+            check(transparent_outline_pixel(body_left + 3, 128) > 120,
+                  "透明 Toon 本体内部为亮色");
+            int dark_outline = 0;
+            for (int x = std::max(0, body_left - 3); x < body_left; ++x) {
+                if (transparent_outline_pixel(x, 128) < 55) {
+                    ++dark_outline;
+                }
+            }
+            check(dark_outline > 0, "透明 Toon 轮廓描边比内部暗");
+            std::printf("[OK] render_smoke 透明 Toon 描边：本体左边界=%d，外侧暗像素=%d\n",
+                        body_left, dark_outline);
+        }
+
         // 透明实例：2 个重叠的半透明红色立方体，像素应为背景与物体色的混合
         {
             ow::scene::Scene transparent_scene;
