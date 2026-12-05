@@ -322,7 +322,7 @@ target_compile_definitions(ow_gi_demo PRIVATE
 
 # 虚拟大世界：流送分块 + cluster 几何 + GPU 剔除 + SDF clipmap + GI
 add_executable(ow_virtual_world_demo examples/virtual_world_demo/main.cpp)
-target_link_libraries(ow_virtual_world_demo PRIVATE ow_engine)
+target_link_libraries(ow_virtual_world_demo PRIVATE ow_engine imgui)
 target_compile_options(ow_virtual_world_demo PRIVATE ${OW_WARNINGS})
 add_dependencies(ow_virtual_world_demo ow_shaders)
 target_compile_definitions(ow_virtual_world_demo PRIVATE

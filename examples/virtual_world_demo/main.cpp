@@ -8,7 +8,10 @@
 //     主线程帧预算、流送/SDF/GI 全链路发生
 // 运行：ow_virtual_world_demo [--frames N] [--no-validation]；ESC 退出。
 
+#include <imgui.h>
+
 #include <ow/asset/asset_manager.hpp>
+#include <ow/debug/overlay.hpp>
 #include <ow/gfx/camera.hpp>
 #include <ow/gfx/clusterized_mesh.hpp>
 #include <ow/gfx/gi_pass.hpp>
@@ -172,6 +175,12 @@ void generateCellFiles() {
                 nullptr, nullptr, "cube", "cell_body");
             body_component.sdf_instance_id_ =
                 5000U + static_cast<std::uint64_t>(z * kCellGrid + x) * 10U + 1U;
+
+            const auto tower = cell.createEntity();
+            cell.getEntity(tower)->transform().position_ = center + glm::vec3(6.0f, 2.0f, 6.0f);
+            cell.getEntity(tower)->transform().scale_ = {1.2f, 4.0f, 1.2f};
+            cell.getEntity(tower)->add<ow::gfx::MeshComponent>(nullptr, nullptr, "cube",
+                                                               "cube_mat_b");
 
             const auto add_variant =
                 [&](const glm::vec3& offset, const glm::vec3& scale, const char* asset,
@@ -658,7 +667,42 @@ int main(int argc, char** argv) {
         int gi_frames = 0;
         int frame = 0;
         bool gi_enabled = true;
+        bool cluster_gpu = true;
+        bool world_gi_enabled = true;
+        gfx::RendererStats last_stats{};
+        float last_frame_ms = 0.0f;
+        std::unique_ptr<debug::DebugOverlay> overlay;
+        try {
+            overlay = std::make_unique<debug::DebugOverlay>(*device, window);
+            overlay->setVisible(true);
+            overlay->setHud([]() {
+                auto* draw = ImGui::GetBackgroundDrawList();
+                draw->AddText({20.0f, 18.0f}, IM_COL32(255, 255, 255, 235),
+                              "OW 大世界：流送 + 物理 + SDF/GI + GPU 剔除");
+                draw->AddText({20.0f, 42.0f}, IM_COL32(190, 200, 215, 210),
+                              "Space GI / C GPU剔除 / W 世界GI / ESC 退出");
+            });
+            overlay->setPanel([&]() {
+                ImGui::Begin("OW 大世界");
+                ImGui::Text("帧 %.2f ms  FPS %.0f", last_frame_ms,
+                            last_frame_ms > 0.0f ? 1000.0f / last_frame_ms : 0.0f);
+                ImGui::Text("实体 %zu  draw %u", scene.entityCount(),
+                            last_stats.draw_calls_);
+                ImGui::Text("cluster 可见 %u / %u", last_stats.cluster_visible_,
+                            last_stats.cluster_total_);
+                ImGui::Text("流送块 %zu  流送物理 %zu", streamer.stats().loaded_cells_,
+                            streamed_physics.size());
+                ImGui::Text("物理体 %zu  SDF 应用 %d  动态 SDF %d",
+                            physics_world.bodyCount(), sdf_applies, dynamic_sdf_updates);
+                ImGui::Text("GI %s  GPU 剔除 %s  世界 GI %s", gi_enabled ? "开" : "关",
+                            cluster_gpu ? "开" : "关", world_gi_enabled ? "开" : "关");
+                ImGui::End();
+            });
+        } catch (const std::exception& error) {
+            OW_LOG_WARN("覆盖层不可用：{}", error.what());
+        }
         const auto start_time = std::chrono::steady_clock::now();
+        auto last_frame_time = start_time;
 
         while (!window.closeRequested()) {
             input.beginFrame();
@@ -672,6 +716,13 @@ int main(int argc, char** argv) {
             }
             if (input.keyPressed(input::Key::Space)) {
                 gi_enabled = !gi_enabled;
+            }
+            if (input.keyPressed(input::Key::C)) {
+                cluster_gpu = !cluster_gpu;
+                renderer.setGpuClusterCulling(cluster_gpu);
+            }
+            if (input.keyPressed(input::Key::W)) {
+                world_gi_enabled = !world_gi_enabled;
             }
 
             const float angle = options.frames > 0
@@ -761,8 +812,8 @@ int main(int argc, char** argv) {
             }
 
             rhi::CommandList& commands = device->commandList();
-            renderer.setWorldGi(gi_pass.worldGiTexture(), sdf_bounds_min,
-                                sdf_bounds_size);
+            renderer.setWorldGi(world_gi_enabled ? gi_pass.worldGiTexture() : nullptr,
+                                sdf_bounds_min, sdf_bounds_size);
             renderer.setGiTexture(gi_enabled && gi_pass.frameIndex() > 0 ? &gi_pass.result()
                                                                         : nullptr);
             renderer.renderShadow(commands, scene, camera);
@@ -775,7 +826,9 @@ int main(int argc, char** argv) {
             scene_pass.clear_color_ = {
                 .red_ = 0.04f, .green_ = 0.05f, .blue_ = 0.07f, .alpha_ = 1.0f};
             commands.beginPass(scene_pass);
+            renderer.drawSky(commands);
             const gfx::RendererStats stats = renderer.render(commands, extent, scene, camera);
+            last_stats = stats;
             commands.endPass();
             (void)stats;
 
@@ -787,9 +840,22 @@ int main(int argc, char** argv) {
             post_process.prepare(commands, *color_target);
             device->beginSwapchainPass();
             post_process.composite(commands, *color_target);
+            if (overlay) {
+                overlay->beginFrame();
+                overlay->setStats(
+                    {.fps_ = last_frame_ms > 0.0f ? 1000.0f / last_frame_ms : 0.0f,
+                     .frame_ms_ = last_frame_ms,
+                     .draw_calls_ = last_stats.draw_calls_,
+                     .entity_count_ = static_cast<std::uint32_t>(scene.entityCount())});
+                overlay->endFrame(commands);
+            }
             device->endSwapchainPass();
             device->endFrame();
 
+            const auto frame_end = std::chrono::steady_clock::now();
+            last_frame_ms =
+                std::chrono::duration<double, std::milli>(frame_end - last_frame_time).count();
+            last_frame_time = frame_end;
             ++frame;
             if (options.frames > 0 && frame >= options.frames) {
                 break;
