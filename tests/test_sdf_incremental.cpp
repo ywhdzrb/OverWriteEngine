@@ -179,6 +179,57 @@ int main() {
         check(samePixels(volume, reference_rotated), "旋转增量结果与全量重建逐位一致");
         check(volume.nearest_ == reference_rotated.nearest_, "旋转后最近实例索引一致");
 
+        // ===== 实例插入 / 删除（独立体积，避免影响后续 GPU 用例） =====
+        {
+            gfx::SdfVolume edit_volume =
+                gfx::buildSceneSdf(instances, bounds_min, bounds_max, kResolution);
+            const gfx::SdfMeshInstance extra_box{
+                box.vertices_, box.indices_,
+                glm::translate(glm::mat4(1.0f), {-1.0f, 0.6f, -1.0f}),
+                glm::vec3(0.9f, 0.8f, 0.1f)};
+
+            // 中间插入：原索引 >= 1 的最近索引应整体后移
+            std::array<gfx::SdfMeshInstance, 4> inserted = {
+                {instances[0], extra_box, instances[1], instances[2]}};
+            const gfx::SdfDirtyRegion dirty_insert =
+                gfx::insertSceneSdfInstance(edit_volume, inserted, 1);
+            const gfx::SdfVolume reference_insert =
+                gfx::buildSceneSdf(inserted, bounds_min, bounds_max, kResolution);
+            check(dirty_insert.valid_, "插入实例返回有效脏区域");
+            check(samePixels(edit_volume, reference_insert), "插入后与全量重建逐位一致");
+            check(edit_volume.nearest_ == reference_insert.nearest_, "插入后最近实例索引一致");
+            check(edit_volume.instance_count_ == 4, "插入后实例计数为 4");
+
+            // 删除刚插入的实例：索引应整体前移并恢复原结果
+            const gfx::SdfDirtyRegion dirty_remove =
+                gfx::removeSceneSdfInstance(edit_volume, instances, 1);
+            const gfx::SdfVolume reference_removed =
+                gfx::buildSceneSdf(instances, bounds_min, bounds_max, kResolution);
+            check(dirty_remove.valid_, "删除实例返回有效脏区域");
+            check(samePixels(edit_volume, reference_removed), "删除后与全量重建逐位一致");
+            check(edit_volume.nearest_ == reference_removed.nearest_, "删除后最近实例索引一致");
+            check(edit_volume.instance_count_ == 3, "删除后实例计数为 3");
+
+            // 删除末尾实例 + 头部插入
+            std::array<gfx::SdfMeshInstance, 2> without_last = {{instances[0], instances[1]}};
+            (void)gfx::removeSceneSdfInstance(edit_volume, without_last, 2);
+            const gfx::SdfVolume reference_without_last =
+                gfx::buildSceneSdf(without_last, bounds_min, bounds_max, kResolution);
+            check(samePixels(edit_volume, reference_without_last),
+                  "删除末尾实例后与全量重建逐位一致");
+
+            std::array<gfx::SdfMeshInstance, 3> with_first = {
+                {extra_box, instances[0], instances[1]}};
+            const gfx::SdfDirtyRegion dirty_insert_first =
+                gfx::insertSceneSdfInstance(edit_volume, with_first, 0);
+            const gfx::SdfVolume reference_first =
+                gfx::buildSceneSdf(with_first, bounds_min, bounds_max, kResolution);
+            check(dirty_insert_first.valid_, "头部插入返回有效脏区域");
+            check(samePixels(edit_volume, reference_first), "头部插入后与全量重建逐位一致");
+            check(edit_volume.nearest_ == reference_first.nearest_,
+                  "头部插入后最近实例索引一致");
+        }
+
         // ===== GPU：体积纹理上传 + 读回 =====
         gfx::Platform platform;
         gfx::Window window("OW SDF 增量更新", 64, 64);

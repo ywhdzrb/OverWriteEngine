@@ -238,6 +238,7 @@ SdfVolume buildSceneSdf(std::span<const SdfMeshInstance> instances,
         static_cast<std::size_t>(resolution) * resolution * resolution;
     volume.pixels_.assign(voxel_count * 4U, 0.0f);
     volume.nearest_.assign(voxel_count, 0xFFFFU);
+    volume.instance_count_ = static_cast<std::uint32_t>(instances.size());
 
     const glm::vec3 extent = bounds_max - bounds_min;
     const float max_distance = glm::length(extent);
@@ -263,6 +264,51 @@ SdfVolume buildSceneSdf(std::span<const SdfMeshInstance> instances,
     return volume;
 }
 
+
+namespace {
+
+// 重算脏体素并返回包围盒（调用方已更新最近索引平移等元数据）
+SdfDirtyRegion recomputeDirtyVoxels(SdfVolume& volume,
+                                    const std::vector<PreparedInstance>& prepared,
+                                    const std::vector<std::uint8_t>& dirty) {
+    const glm::vec3 extent = volume.bounds_max_ - volume.bounds_min_;
+    const float max_distance = glm::length(extent);
+    SdfDirtyRegion region;
+    region.min_ = glm::uvec3(volume.resolution_);
+    region.max_ = glm::uvec3(0U);
+    for (std::uint32_t z = 0; z < volume.resolution_; ++z) {
+        for (std::uint32_t y = 0; y < volume.resolution_; ++y) {
+            for (std::uint32_t x = 0; x < volume.resolution_; ++x) {
+                const std::size_t voxel =
+                    (static_cast<std::size_t>(z) * volume.resolution_ + y) *
+                        volume.resolution_ +
+                    x;
+                if (dirty[voxel] == 0U) {
+                    continue;
+                }
+                const glm::vec3 p =
+                    volume.bounds_min_ +
+                    (glm::vec3(x, y, z) + 0.5f) / static_cast<float>(volume.resolution_) * extent;
+                const VoxelSample sample = sampleSceneVoxel(prepared, p, max_distance);
+                volume.pixels_[voxel * 4U] = sample.distance_;
+                volume.pixels_[voxel * 4U + 1U] = sample.albedo_.x;
+                volume.pixels_[voxel * 4U + 2U] = sample.albedo_.y;
+                volume.pixels_[voxel * 4U + 3U] = sample.albedo_.z;
+                volume.nearest_[voxel] =
+                    sample.instance_ == 0xFFFFFFFFu
+                        ? 0xFFFFU
+                        : static_cast<std::uint16_t>(sample.instance_);
+                region.valid_ = true;
+                region.min_ = glm::min(region.min_, glm::uvec3(x, y, z));
+                region.max_ = glm::max(region.max_, glm::uvec3(x, y, z));
+            }
+        }
+    }
+    return region;
+}
+
+} // namespace
+
 SdfDirtyRegion updateSceneSdf(SdfVolume& volume, std::span<const SdfMeshInstance> instances,
                               std::uint32_t instance_index) {
     if (volume.resolution_ < 2) {
@@ -275,6 +321,9 @@ SdfDirtyRegion updateSceneSdf(SdfVolume& volume, std::span<const SdfMeshInstance
     }
     if (instance_index >= instances.size()) {
         throw std::invalid_argument("SDF 增量更新实例索引越界");
+    }
+    if (volume.instance_count_ != instances.size()) {
+        throw std::invalid_argument("SDF 增量更新的实例列表长度与体积不一致（插入/删除需用专用接口）");
     }
     const std::vector<PreparedInstance> prepared = prepareSceneInstances(instances);
     const PreparedInstance& moved = prepared[instance_index];
@@ -308,9 +357,29 @@ SdfDirtyRegion updateSceneSdf(SdfVolume& volume, std::span<const SdfMeshInstance
         }
     }
 
-    SdfDirtyRegion region;
-    region.min_ = glm::uvec3(volume.resolution_);
-    region.max_ = glm::uvec3(0U);
+    return recomputeDirtyVoxels(volume, prepared, dirty);
+}
+
+SdfDirtyRegion insertSceneSdfInstance(SdfVolume& volume,
+                                      std::span<const SdfMeshInstance> instances,
+                                      std::uint32_t inserted_index) {
+    const std::size_t voxel_count = static_cast<std::size_t>(volume.resolution_) *
+                                    volume.resolution_ * volume.resolution_;
+    if (volume.nearest_.size() != voxel_count) {
+        throw std::invalid_argument("SDF 体积缺少最近实例索引（需由 buildSceneSdf 生成）");
+    }
+    if (instances.size() != static_cast<std::size_t>(volume.instance_count_) + 1U) {
+        throw std::invalid_argument("SDF 插入实例：列表长度应为原数量 + 1");
+    }
+    if (inserted_index > volume.instance_count_) {
+        throw std::invalid_argument("SDF 插入实例索引越界");
+    }
+    const std::vector<PreparedInstance> prepared = prepareSceneInstances(instances);
+    const PreparedInstance& inserted = prepared[inserted_index];
+
+    const glm::vec3 extent = volume.bounds_max_ - volume.bounds_min_;
+    const glm::vec3 voxel_size = extent / static_cast<float>(volume.resolution_);
+    std::vector<std::uint8_t> dirty(voxel_count, 0U);
     for (std::uint32_t z = 0; z < volume.resolution_; ++z) {
         for (std::uint32_t y = 0; y < volume.resolution_; ++y) {
             for (std::uint32_t x = 0; x < volume.resolution_; ++x) {
@@ -318,28 +387,52 @@ SdfDirtyRegion updateSceneSdf(SdfVolume& volume, std::span<const SdfMeshInstance
                     (static_cast<std::size_t>(z) * volume.resolution_ + y) *
                         volume.resolution_ +
                     x;
-                if (dirty[voxel] == 0U) {
-                    continue;
+                std::uint16_t& nearest = volume.nearest_[voxel];
+                if (nearest != 0xFFFFU &&
+                    static_cast<std::uint32_t>(nearest) >= inserted_index) {
+                    ++nearest;  // 原实例整体后移一位
                 }
                 const glm::vec3 p =
                     volume.bounds_min_ +
                     (glm::vec3(x, y, z) + 0.5f) / static_cast<float>(volume.resolution_) * extent;
-                const VoxelSample sample = sampleSceneVoxel(prepared, p, max_distance);
-                volume.pixels_[voxel * 4U] = sample.distance_;
-                volume.pixels_[voxel * 4U + 1U] = sample.albedo_.x;
-                volume.pixels_[voxel * 4U + 2U] = sample.albedo_.y;
-                volume.pixels_[voxel * 4U + 3U] = sample.albedo_.z;
-                volume.nearest_[voxel] =
-                    sample.instance_ == 0xFFFFFFFFu
-                        ? 0xFFFFU
-                        : static_cast<std::uint16_t>(sample.instance_);
-                region.valid_ = true;
-                region.min_ = glm::min(region.min_, glm::uvec3(x, y, z));
-                region.max_ = glm::max(region.max_, glm::uvec3(x, y, z));
+                const float lower_bound = pointAabbDistance(p, inserted.min_, inserted.max_);
+                if (lower_bound <= volume.pixels_[voxel * 4U] + voxel_size.x * 0.01f) {
+                    dirty[voxel] = 1U;
+                }
             }
         }
     }
-    return region;
+    ++volume.instance_count_;
+    return recomputeDirtyVoxels(volume, prepared, dirty);
+}
+
+SdfDirtyRegion removeSceneSdfInstance(SdfVolume& volume,
+                                      std::span<const SdfMeshInstance> instances,
+                                      std::uint32_t removed_index) {
+    const std::size_t voxel_count = static_cast<std::size_t>(volume.resolution_) *
+                                    volume.resolution_ * volume.resolution_;
+    if (volume.nearest_.size() != voxel_count) {
+        throw std::invalid_argument("SDF 体积缺少最近实例索引（需由 buildSceneSdf 生成）");
+    }
+    if (instances.size() + 1U != static_cast<std::size_t>(volume.instance_count_)) {
+        throw std::invalid_argument("SDF 删除实例：列表长度应为原数量 - 1");
+    }
+    if (removed_index >= volume.instance_count_) {
+        throw std::invalid_argument("SDF 删除实例索引越界");
+    }
+    const std::vector<PreparedInstance> prepared = prepareSceneInstances(instances);
+
+    std::vector<std::uint8_t> dirty(voxel_count, 0U);
+    for (std::size_t voxel = 0; voxel < voxel_count; ++voxel) {
+        std::uint16_t& nearest = volume.nearest_[voxel];
+        if (nearest == removed_index) {
+            dirty[voxel] = 1U;  // 被删除实例原本是最近：重算剩余实例
+        } else if (nearest != 0xFFFFU && nearest > removed_index) {
+            --nearest;  // 后续实例索引前移
+        }
+    }
+    --volume.instance_count_;
+    return recomputeDirtyVoxels(volume, prepared, dirty);
 }
 
 } // namespace ow::gfx

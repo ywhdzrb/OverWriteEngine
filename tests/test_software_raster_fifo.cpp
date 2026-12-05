@@ -1,6 +1,7 @@
 // FIFO/compaction 微三角形流水线验证：
-// 2048 个三角形（约一半在屏幕外）→ compaction 剔除屏幕外/退化三角形 →
-// 光栅化只遍历紧凑队列；与暴力全量光栅像素完全一致，且帧时更快。
+// 8192 个三角形（75% 在屏幕外）→ compaction 剔除屏幕外/退化三角形 →
+// 光栅化只遍历紧凑队列。单帧内完成两个批次（每批一次清零/剔除/光栅），
+// 每帧只提交一次；与暴力全量光栅像素一致，帧时显著更低。
 // 运行方式：ctest --test-dir build -R test_software_raster_fifo --output-on-failure
 
 #include <algorithm>
@@ -91,15 +92,22 @@ int main() {
             indices.push_back(base + 2);
             triangles.push_back({base, base + 1, base + 2, base / 3u});
         };
+        std::uint32_t triangle_index = 0;
         for (int z = 0; z < kGrid; ++z) {
             for (int x = 0; x < kGrid; ++x) {
                 const float tile_cx = (static_cast<float>(x) + 0.5f) / kGrid * 2.0f - 1.0f;
                 const float tile_cy = (static_cast<float>(z) + 0.5f) / kGrid * 2.0f - 1.0f;
                 const float tile_half = 1.0f / kGrid;
                 for (int t = 0; t < kPerTile; ++t) {
-                    add_triangle(tile_cx + (next_random() - 0.5f) * tile_half * 0.7f,
-                                 tile_cy + (next_random() - 0.5f) * tile_half * 0.7f,
-                                 0.1f + next_random() * 0.8f, 0.02f + next_random() * 0.02f);
+                    float cx = tile_cx + (next_random() - 0.5f) * tile_half * 0.7f;
+                    const float cy = tile_cy + (next_random() - 0.5f) * tile_half * 0.7f;
+                    // 每 4 个三角形只有 1 个在屏幕内：FIFO 的剔除收益来源
+                    if (triangle_index % 4U != 0U) {
+                        cx += 3.0f;
+                    }
+                    add_triangle(cx, cy, 0.1f + next_random() * 0.8f,
+                                 0.02f + next_random() * 0.02f);
+                    ++triangle_index;
                 }
             }
         }
@@ -194,11 +202,12 @@ int main() {
 
 
         std::uint32_t last_batch_queued = 0;
-        const auto run_fifo = [&]() {
-            // 两批，每批独立提交（跨批保留 visibility 累积）
+        const auto run_fifo = [&](bool verify) {
+            // 单帧内完成两个批次：每批清零/剔除/光栅，跨批保留 visibility 累积；
+            // 每帧只提交一次（批次之间只有 GPU 屏障，没有主机等待）
+            device->beginFrame();
+            rhi::CommandList& cmd = device->commandList();
             for (std::uint32_t batch = 0; batch < 2; ++batch) {
-                device->beginFrame();
-                rhi::CommandList& cmd = device->commandList();
                 cmd.bindComputePipeline(*clear_pipeline);
                 cmd.bindComputeStorageBuffer(*queue_count_buffer, 0);
                 cmd.bindComputeStorageBuffer(*overflow_buffer, 1);
@@ -224,13 +233,12 @@ int main() {
                 cmd.bindComputeStorageImage(*fifo_visibility, 4);
                 cmd.dispatch(8, 8, 1);
                 cmd.computeBarrier();
-                device->endFrame();
-                device->waitIdle();
-                std::uint32_t queued_this_batch = 0;
+            }
+            device->endFrame();
+            device->waitIdle();
+            if (verify) {
                 queue_count_buffer->readRange(
-                    std::as_writable_bytes(std::span(&queued_this_batch, 1)), 0);
-                check(queued_this_batch == 4096, "每批队列满 4096（GPU 清零生效）");
-                last_batch_queued = queued_this_batch;
+                    std::as_writable_bytes(std::span(&last_batch_queued, 1)), 0);
             }
         };
         const auto run_brute = [&]() {
@@ -246,11 +254,14 @@ int main() {
             device->waitIdle();
         };
 
-        run_fifo();
-        std::printf("[INFO] 每批 compaction 队列=%u（8192 三角形分 2 批）\n", last_batch_queued);
+        // 单帧两批的队列计数（第二批结束后读回：每批 4096 个三角形，1/4 在屏内）
+        run_fifo(true);
+        std::printf("[INFO] 每批 compaction 队列=%u（8192 三角形，75%% 屏幕外）\n",
+                    last_batch_queued);
+        check(last_batch_queued == 1024, "每批队列保留 1024 个屏幕内三角形");
         std::uint32_t overflow = 0;
         overflow_buffer->readRange(std::as_writable_bytes(std::span(&overflow, 1)), 0);
-        check(overflow == 0, "无溢出场景下溢出计数为 0（溢出可观测，多批次处理未实现）");
+        check(overflow == 0, "无溢出场景下溢出计数为 0");
 
         run_brute();
 
@@ -258,7 +269,7 @@ int main() {
         std::vector<double> brute_ms;
         for (int i = 0; i < 20; ++i) {
             const auto t0 = std::chrono::steady_clock::now();
-            run_fifo();
+            run_fifo(false);
             fifo_ms.push_back(std::chrono::duration<double, std::milli>(
                                   std::chrono::steady_clock::now() - t0)
                                   .count());
@@ -272,10 +283,10 @@ int main() {
         std::sort(brute_ms.begin(), brute_ms.end());
         const double fifo_median = fifo_ms[fifo_ms.size() / 2];
         const double brute_median = brute_ms[brute_ms.size() / 2];
-        std::printf("[INFO] FIFO 中位 %.3f ms，暴力中位 %.3f ms\n", fifo_median, brute_median);
-        // 多批次：两批的 compaction/清零/提交开销抵消了光栅化收益，
-        // 断言退化为「不显著慢于暴力」（分批正确性优先）
-        check(fifo_median < brute_median * 1.5, "FIFO 多批次帧时在暴力 1.5x 内（分批开销）");
+        std::printf("[INFO] FIFO 中位 %.3f ms，暴力中位 %.3f ms（比值 %.2f）\n", fifo_median,
+                    brute_median, fifo_median / brute_median);
+        // 75% 三角形在屏幕外：FIFO 光栅只遍历 1/4 队列，应显著快于暴力全量遍历
+        check(fifo_median < brute_median * 0.75, "屏幕外剔除后 FIFO 帧时显著低于暴力光栅");
 
         // 像素一致性
         const std::vector<std::byte> vertex_spirv = loadSpirv("fullscreen.vert.spv");

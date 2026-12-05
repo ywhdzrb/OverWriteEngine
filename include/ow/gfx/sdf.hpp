@@ -30,6 +30,8 @@ struct SdfVolume {
     // 每体素最近实例索引（与 pixels_ 一一对应；0xFFFF = 无实例）。
     // buildSceneSdf 填充；buildMeshSdf 不填充（增量更新需要它）。
     std::vector<std::uint16_t> nearest_;
+    // 构建时的实例数量（增量插入/删除用于校验列表长度）
+    std::uint32_t instance_count_ = 0;
 };
 
 // 网格 → SDF（resolution >= 2；三角形索引必须有效）。
@@ -74,5 +76,17 @@ struct SdfDirtyRegion {
 [[nodiscard]] SdfDirtyRegion updateSceneSdf(SdfVolume& volume,
                                             std::span<const SdfMeshInstance> instances,
                                             std::uint32_t instance_index);
+
+// 插入实例：instances 为插入后的完整列表（原相对顺序不变，新实例位于 inserted_index）。
+// 原索引 >= inserted_index 的最近索引整体 +1；只重算新实例可能更近的体素。
+[[nodiscard]] SdfDirtyRegion insertSceneSdfInstance(SdfVolume& volume,
+                                                    std::span<const SdfMeshInstance> instances,
+                                                    std::uint32_t inserted_index);
+
+// 删除实例：instances 为删除后的完整列表（原相对顺序不变）。
+// 最近索引等于 removed_index 的体素重算，大于 removed_index 的整体 -1。
+[[nodiscard]] SdfDirtyRegion removeSceneSdfInstance(SdfVolume& volume,
+                                                    std::span<const SdfMeshInstance> instances,
+                                                    std::uint32_t removed_index);
 
 } // namespace ow::gfx
