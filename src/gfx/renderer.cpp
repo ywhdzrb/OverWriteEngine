@@ -726,6 +726,102 @@ std::pair<Texture*, Texture*> Renderer::selectEnvironment(
     return {radiance, irradiance};
 }
 
+namespace {
+// 6 面 cubemap（+X,-X,+Y,-Y,+Z,-Z）→ equirect（2*size x size）。
+// 面内基与捕获相机一致（forward/up 决定 right/up'），方向投影到面基取 uv；
+// 图像行 0 对应相机上方（readTexture 行序与渲染屏幕一致）。
+std::vector<std::byte> cubemapFacesToEquirect(
+    const std::array<std::vector<std::byte>, 6>& faces, std::uint32_t face_size) {
+    const std::uint32_t width = face_size * 2;
+    const std::uint32_t height = face_size;
+    std::vector<std::byte> equirect(static_cast<std::size_t>(width) * height * 4,
+                                    std::byte{0});
+    const glm::vec3 forwards[6] = {{1, 0, 0}, {-1, 0, 0}, {0, 1, 0},
+                                   {0, -1, 0}, {0, 0, 1}, {0, 0, -1}};
+    const glm::vec3 ups[6] = {{0, 1, 0}, {0, 1, 0}, {0, 0, 1},
+                              {0, 0, -1}, {0, 1, 0}, {0, 1, 0}};
+    glm::vec3 rights[6];
+    glm::vec3 camera_ups[6];
+    for (int face = 0; face < 6; ++face) {
+        rights[face] = glm::normalize(glm::cross(forwards[face], ups[face]));
+        camera_ups[face] = glm::cross(rights[face], forwards[face]);
+    }
+    for (std::uint32_t y = 0; y < height; ++y) {
+        const float v = (static_cast<float>(y) + 0.5f) / static_cast<float>(height);
+        const float theta = v * glm::pi<float>();
+        const float sin_theta = std::sin(theta);
+        const float cos_theta = std::cos(theta);
+        for (std::uint32_t x = 0; x < width; ++x) {
+            const float u = (static_cast<float>(x) + 0.5f) / static_cast<float>(width);
+            const float phi = (u - 0.5f) * glm::two_pi<float>();
+            const glm::vec3 direction(sin_theta * std::cos(phi), cos_theta,
+                                      sin_theta * std::sin(phi));
+            const float ax = std::abs(direction.x);
+            const float ay = std::abs(direction.y);
+            const float az = std::abs(direction.z);
+            int face = 0;
+            float major = ax;
+            if (ax >= ay && ax >= az) {
+                face = direction.x >= 0.0f ? 0 : 1;
+                major = ax;
+            } else if (ay >= az) {
+                face = direction.y >= 0.0f ? 2 : 3;
+                major = ay;
+            } else {
+                face = direction.z >= 0.0f ? 4 : 5;
+                major = az;
+            }
+            const float sc = glm::dot(direction, rights[face]) / major;
+            const float tc = glm::dot(direction, camera_ups[face]) / major;
+            const int px = std::clamp(static_cast<int>((0.5f + 0.5f * sc) * face_size), 0,
+                                      static_cast<int>(face_size) - 1);
+            const int py = std::clamp(static_cast<int>((0.5f - 0.5f * tc) * face_size), 0,
+                                      static_cast<int>(face_size) - 1);
+            const std::size_t src = (static_cast<std::size_t>(py) * face_size + px) * 4;
+            const std::size_t dst = (static_cast<std::size_t>(y) * width + x) * 4;
+            equirect[dst + 0] = faces[face][src + 0];
+            equirect[dst + 1] = faces[face][src + 1];
+            equirect[dst + 2] = faces[face][src + 2];
+            equirect[dst + 3] = faces[face][src + 3];
+        }
+    }
+    return equirect;
+}
+} // namespace
+
+std::shared_ptr<Texture> Renderer::captureEnvironmentProbe(
+    const scene::Scene& capture_scene, const glm::vec3& position,
+    rhi::RenderTarget& color_target, rhi::RenderTarget& depth_target,
+    std::uint32_t face_size) {
+    const glm::vec3 forwards[6] = {{1, 0, 0}, {-1, 0, 0}, {0, 1, 0},
+                                   {0, -1, 0}, {0, 0, 1}, {0, 0, -1}};
+    const glm::vec3 ups[6] = {{0, 1, 0}, {0, 1, 0}, {0, 0, 1},
+                              {0, 0, -1}, {0, 1, 0}, {0, 1, 0}};
+    std::array<std::vector<std::byte>, 6> faces;
+    for (int face = 0; face < 6; ++face) {
+        Camera camera;
+        camera.setPerspective(90.0f, 0.1f, 1000.0f);
+        camera.setAspectRatio(1.0f);
+        camera.setPosition(position);
+        camera.setTarget(position + forwards[face]);
+        camera.setUp(ups[face]);
+        device_.beginFrame();
+        rhi::RenderTarget* targets[] = {&color_target};
+        rhi::RenderPassDesc pass{};
+        pass.color_targets_ = targets;
+        pass.depth_target_ = &depth_target;
+        pass.clear_color_ = {.red_ = 0.0f, .green_ = 0.0f, .blue_ = 0.0f, .alpha_ = 1.0f};
+        device_.commandList().beginPass(pass);
+        (void)render(device_.commandList(), {face_size, face_size}, capture_scene, camera);
+        device_.commandList().endPass();
+        device_.endFrame();
+        device_.waitIdle();
+        device_.readTexture(color_target, faces[face]);
+    }
+    const std::vector<std::byte> equirect = cubemapFacesToEquirect(faces, face_size);
+    return Texture::create(device_, equirect, face_size * 2, face_size);
+}
+
 void Renderer::drawSky(rhi::CommandList& commands) {
     if (sky_pipeline_ == nullptr || !environment_set_) {
         return;

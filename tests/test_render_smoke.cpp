@@ -723,6 +723,87 @@ int main() {
                         body_left, dark_outline);
         }
 
+        // 探针 cubemap 捕获：场景渲染到 6 面 → equirect → 最近探针反射采样
+        {
+            // 捕获场景：大红色立方体包住相机（双面材质看内壁），6 面全红
+            ow::scene::Scene capture_scene;
+            {
+                const auto capture_material = std::make_shared<ow::gfx::Material>();
+                capture_material->base_color_ = glm::vec3(0.9f, 0.05f, 0.05f);
+                capture_material->double_sided_ = true;
+                const auto handle = capture_scene.createEntity();
+                ow::scene::Entity* entity = capture_scene.getEntity(handle);
+                entity->transform().position_ = glm::vec3(0.0f);
+                entity->transform().scale_ = glm::vec3(200.0f);
+                entity->add<ow::gfx::MeshComponent>(cube, capture_material, "cube", "red");
+            }
+            // 专用捕获目标（128x128 单面）
+            ow::rhi::RenderTargetDesc face_color_desc{};
+            face_color_desc.size_ = {128, 128};
+            face_color_desc.format_ = ow::rhi::RenderTargetFormat::Bgra8Srgb;
+            const auto face_color = device->createRenderTarget(face_color_desc);
+            ow::rhi::RenderTargetDesc face_depth_desc{};
+            face_depth_desc.size_ = {128, 128};
+            face_depth_desc.format_ = ow::rhi::RenderTargetFormat::Depth32Float;
+            const auto face_depth = device->createRenderTarget(face_depth_desc);
+
+            const auto probe_texture = renderer.captureEnvironmentProbe(
+                capture_scene, glm::vec3(0.0f), *face_color, *face_depth, 128);
+            check(probe_texture != nullptr, "探针捕捉生成 equirect 纹理");
+
+            // 反射场景：PBR 物体使用捕获的探针环境
+            const auto capture_probe_material = std::make_shared<ow::gfx::Material>();
+            capture_probe_material->shading_ = ow::gfx::ShadingModel::Pbr;
+            capture_probe_material->base_color_ = glm::vec3(0.5f);
+            capture_probe_material->metallic_ = 0.0f;
+            capture_probe_material->roughness_ = 0.1f;
+            capture_probe_material->reflectivity_ = 1.0f;
+            ow::scene::Scene capture_reflection_scene;
+            {
+                const auto handle = capture_reflection_scene.createEntity();
+                ow::scene::Entity* entity = capture_reflection_scene.getEntity(handle);
+                entity->transform().position_ = glm::vec3(0.0f);
+                entity->add<ow::gfx::MeshComponent>(cube, capture_probe_material, "cube",
+                                                    "red");
+            }
+            renderer.addEnvironmentProbe({.position_ = {0.0f, 0.0f, 0.0f},
+                                          .radius_ = 5.0f,
+                                          .radiance_ = probe_texture,
+                                          .irradiance_ = probe_texture});
+            ow::gfx::Camera capture_camera;
+            capture_camera.setPerspective(45.0f, 0.1f, 100.0f);
+            capture_camera.setAspectRatio(1.0f);
+            capture_camera.setPosition({0.0f, 0.0f, 4.0f});
+            capture_camera.setTarget({0.0f, 0.0f, 0.0f});
+            device->beginFrame();
+            ow::rhi::RenderTarget* targets[] = {color_target.get()};
+            ow::rhi::RenderPassDesc pass{};
+            pass.color_targets_ = targets;
+            pass.depth_target_ = depth_target.get();
+            pass.clear_color_ = {.red_ = 0.05f, .green_ = 0.06f, .blue_ = 0.08f, .alpha_ = 1.0f};
+            device->commandList().beginPass(pass);
+            (void)renderer.render(device->commandList(), {256, 256}, capture_reflection_scene,
+                                  capture_camera);
+            device->commandList().endPass();
+            device->endFrame();
+            device->waitIdle();
+            device->readTexture(*color_target, pixels);
+            long long reflection_red = 0;
+            long long reflection_blue = 0;
+            for (int y = 100; y < 156; ++y) {
+                for (int x = 100; x < 156; ++x) {
+                    const std::size_t index = (static_cast<std::size_t>(y) * 256 + x) * 4;
+                    reflection_red += static_cast<int>(pixels[index]);
+                    reflection_blue += static_cast<int>(pixels[index + 2]);
+                }
+            }
+            renderer.clearEnvironmentProbes();
+            check(reflection_red > reflection_blue + 20000,
+                  "捕获的红色环境经最近探针反射采样");
+            std::printf("[OK] render_smoke 探针捕获：反射 R=%lld B=%lld\n", reflection_red,
+                        reflection_blue);
+        }
+
         // 透明实例：2 个重叠的半透明红色立方体，像素应为背景与物体色的混合
         {
             ow::scene::Scene transparent_scene;

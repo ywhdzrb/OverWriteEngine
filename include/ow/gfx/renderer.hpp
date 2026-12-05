@@ -88,6 +88,15 @@ public:
     void clearEnvironmentProbes();
     [[nodiscard]] std::size_t environmentProbeCount() const noexcept;
 
+    // 逐探针环境捕获：把场景渲染到 6 个立方体面（90° FOV），CPU 重投影拼接成
+    // equirect 纹理返回。RHI 暂无 cube 纹理（无 cube 视图渲染附件），因此用 2D
+    // 目标逐面捕获；face_size 为单面边长，输出 2*face_size x face_size。
+    // 捕获期间会 beginFrame/endFrame/waitIdle 6 次（调用方不得处于帧录制中）。
+    std::shared_ptr<Texture> captureEnvironmentProbe(
+        const scene::Scene& capture_scene, const glm::vec3& position,
+        rhi::RenderTarget& color_target, rhi::RenderTarget& depth_target,
+        std::uint32_t face_size);
+
     // 最近一帧的渲染统计（HUD/调试用）
     [[nodiscard]] const RendererStats& lastStats() const noexcept {
         return last_stats_;
