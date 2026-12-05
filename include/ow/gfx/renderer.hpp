@@ -157,6 +157,13 @@ public:
         sdf_bounds_size_ = glm::max(bounds_max - bounds_min, glm::vec3(1e-5f));
     }
 
+    // 当前场景 SDF 的包围盒与纹理（用于验证 / 共享给 GiPass 等通道）
+    [[nodiscard]] const glm::vec3& sceneSdfBoundsMin() const noexcept { return sdf_bounds_min_; }
+    [[nodiscard]] const glm::vec3& sceneSdfBoundsSize() const noexcept { return sdf_bounds_size_; }
+    [[nodiscard]] const std::shared_ptr<Texture>& sceneSdfTexture() const noexcept {
+        return sdf_texture_;
+    }
+
     // 屏幕空间累积 GI（通常是 GiPass::result()）。设置后材质按屏幕坐标采样该纹理，
     // 同时关闭每像素 SDF 间接光（避免重复计算）；nullptr 恢复默认黑纹理。
     // 纹理必须与场景颜色目标同尺寸，并在使用期间保持存活。

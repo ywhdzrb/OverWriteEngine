@@ -483,6 +483,9 @@ if(BUILD_TESTING)
     add_executable(test_sdf_clipmap tests/test_sdf_clipmap.cpp)
     target_link_libraries(test_sdf_clipmap PRIVATE ow_engine)
     target_compile_options(test_sdf_clipmap PRIVATE ${OW_WARNINGS})
+    target_compile_definitions(test_sdf_clipmap PRIVATE
+        OW_SHADER_DIR="${OW_SHADER_DIR}"
+    )
     ow_test(test_sdf_clipmap test_sdf_clipmap)
 
     add_executable(test_sdf_incremental tests/test_sdf_incremental.cpp)

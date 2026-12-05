@@ -12,6 +12,7 @@
 #include <ow/gfx/renderer.hpp>
 #include <ow/gfx/sdf.hpp>
 #include <ow/gfx/sdf_clipmap.hpp>
+#include <ow/gfx/texture.hpp>
 #include <ow/gfx/window.hpp>
 #include <ow/input.hpp>
 #include <ow/log.hpp>
@@ -203,12 +204,15 @@ int main(int argc, char** argv) {
     sdf_desc.volume_ = true;
     sdf_desc.depth_ = 64;
     sdf_desc.generateMipmaps_ = false;
-    const auto sdf_texture = device->createTexture(sdf_desc);
+    const auto sdf_texture = std::make_shared<gfx::Texture>(device->createTexture(sdf_desc));
 
     gfx::Renderer renderer(*device, OW_SHADER_DIR, device->swapchainFormat());
     renderer.setSunDirection(glm::vec3(0.35f, 0.85f, 0.4f));
     renderer.setSunColor({1.0f, 0.97f, 0.92f}, 1.5f);
     renderer.setAmbient({0.1f, 0.11f, 0.14f});
+    // 材质 SDF AO 与 GiPass 共用同一个相机跟随体积
+    renderer.setSceneSdf(sdf_texture, clipmap.volume().bounds_min_,
+                         clipmap.volume().bounds_max_);
 
     rhi::Extent2D extent = device->extent();
     auto color_target = device->createRenderTarget(
@@ -255,8 +259,10 @@ int main(int argc, char** argv) {
 
         // 相机移动超过阈值：应用后台重建的大世界 SDF 体积并上传纹理
         if (clipmap.update(camera.position(), sdf_instances)) {
-            device->updateTexture(*sdf_texture,
+            device->updateTexture(sdf_texture->rhiTexture(),
                                   std::as_bytes(std::span(clipmap.volume().pixels_)));
+            renderer.setSceneSdf(sdf_texture, clipmap.volume().bounds_min_,
+                                 clipmap.volume().bounds_max_);
             last_center = clipmap.center();
             ++stream_count;
             OW_LOG_INFO("SDF 流送 #{}：中心 ({:.1f}, {:.1f}, {:.1f})", stream_count,
@@ -295,7 +301,8 @@ int main(int argc, char** argv) {
         commands.endPass();
 
         // 屏幕空间路径追踪 GI：用本帧深度更新累积结果，供下一帧材质采样
-        gi_pass.render(commands, *depth_target, *sdf_texture, clipmap.volume().bounds_min_,
+        gi_pass.render(commands, *depth_target, sdf_texture->rhiTexture(),
+                       clipmap.volume().bounds_min_,
                        clipmap.volume().bounds_max_ - clipmap.volume().bounds_min_,
                        camera.projectionMatrix() * camera.viewMatrix(), camera.position());
 
@@ -323,8 +330,10 @@ int main(int argc, char** argv) {
     clipmap.wait();
     // 退出前把最后一个完成的体积也应用掉（保证短帧数运行也能验证流送链路）
     if (clipmap.hasVolume() && clipmap.center() != last_center) {
-        device->updateTexture(*sdf_texture,
+        device->updateTexture(sdf_texture->rhiTexture(),
                               std::as_bytes(std::span(clipmap.volume().pixels_)));
+        renderer.setSceneSdf(sdf_texture, clipmap.volume().bounds_min_,
+                             clipmap.volume().bounds_max_);
         last_center = clipmap.center();
         ++stream_count;
         OW_LOG_INFO("SDF 流送 #{}（退出前应用）：中心 ({:.1f}, {:.1f}, {:.1f})", stream_count,

@@ -19,14 +19,24 @@
 #include <glm/glm.hpp>
 #include <glm/gtc/matrix_transform.hpp>
 
+#include "ow/gfx/camera.hpp"
+#include "ow/gfx/material.hpp"
 #include "ow/gfx/mesh.hpp"
+#include "ow/gfx/mesh_component.hpp"
 #include "ow/gfx/platform.hpp"
 #include "ow/gfx/sdf.hpp"
+#include "ow/gfx/renderer.hpp"
 #include "ow/gfx/sdf_clipmap.hpp"
+#include "ow/gfx/texture.hpp"
 #include "ow/gfx/window.hpp"
 #include "ow/rhi/rhi.hpp"
 #include "ow/rhi/vulkan.hpp"
+#include "ow/scene/scene.hpp"
 #include "ow/task.hpp"
+
+#ifndef OW_SHADER_DIR
+#error "OW_SHADER_DIR 未定义：请通过 CMake 构建"
+#endif
 
 namespace {
 
@@ -112,6 +122,30 @@ ow::gfx::SdfVolume buildReference(std::span<const ow::gfx::SdfMeshInstance> inst
 bool boundsCenteredAt(const ow::gfx::SdfVolume& volume, const glm::vec3& center) {
     const glm::vec3 actual = (volume.bounds_min_ + volume.bounds_max_) * 0.5f;
     return glm::length(actual - center) < 1e-4f;
+}
+
+std::vector<std::byte> readTextureData(ow::rhi::Device& device, ow::rhi::Texture& texture) {
+    std::vector<std::byte> pixels;
+    device.readTexture(texture, pixels);
+    return pixels;
+}
+
+glm::vec3 reconstructWorld(const glm::mat4& inv_view_projection, float u, float v, float depth) {
+    glm::vec4 clip =
+        inv_view_projection * glm::vec4(u * 2.0f - 1.0f, v * 2.0f - 1.0f, depth, 1.0f);
+    return glm::vec3(clip) / clip.w;
+}
+
+double meanLuminance(const std::vector<std::byte>& pixels,
+                     const std::vector<std::uint32_t>& indices) {
+    double total = 0.0;
+    for (const std::uint32_t index : indices) {
+        total += (static_cast<double>(pixels[static_cast<std::size_t>(index) * 4U]) +
+                  static_cast<double>(pixels[static_cast<std::size_t>(index) * 4U + 1U]) +
+                  static_cast<double>(pixels[static_cast<std::size_t>(index) * 4U + 2U])) /
+                 3.0;
+    }
+    return total / static_cast<double>(indices.size());
 }
 
 } // namespace
@@ -221,7 +255,7 @@ int main() {
         check(memory_bounded, "体积内存恒定（分辨率固定）");
         check(max_update_ms < 10.0, "流送期间主线程调用无阻塞");
 
-        // ===== 5. GPU：clipmap 体积上传 + 读回 =====
+        // ===== 5. GPU：clipmap 体积上传、读回、Renderer SDF AO 共用 =====
         gfx::Platform platform;
         gfx::Window window("OW SDF 流送", 64, 64);
         const std::unique_ptr<rhi::Device> device = rhi::createVulkanDevice({
@@ -230,7 +264,7 @@ int main() {
             .sample_count_ = 1,
         });
         if (device == nullptr) {
-            std::printf("[SKIP] Vulkan 设备创建失败，跳过 GPU 上传验证\n");
+            std::printf("[SKIP] Vulkan 设备创建失败，跳过 GPU 验证\n");
         } else {
             rhi::TextureDesc sdf_desc{};
             sdf_desc.size_ = {kResolution, kResolution};
@@ -239,21 +273,155 @@ int main() {
             sdf_desc.volume_ = true;
             sdf_desc.depth_ = kResolution;
             sdf_desc.generateMipmaps_ = false;
-            const auto sdf_texture = device->createTexture(sdf_desc);
+            const auto sdf_texture =
+                std::make_shared<gfx::Texture>(device->createTexture(sdf_desc));
 
             const glm::vec3 gpu_target{-18.0f, 0.0f, -9.0f};
             (void)clipmap.update(gpu_target, instances);
             clipmap.wait();
             const gfx::SdfVolume& streamed = clipmap.volume();
-            device->updateTexture(*sdf_texture, std::as_bytes(std::span(streamed.pixels_)));
+            device->updateTexture(sdf_texture->rhiTexture(),
+                                  std::as_bytes(std::span(streamed.pixels_)));
 
             std::vector<std::byte> readback;
-            device->readTexture(*sdf_texture, readback);
+            device->readTexture(sdf_texture->rhiTexture(), readback);
             const auto expected = std::as_bytes(std::span(streamed.pixels_));
             check(readback.size() == expected.size(), "流送体积纹理读回长度正确");
             check(readback.size() == expected.size() &&
                       std::memcmp(readback.data(), expected.data(), expected.size()) == 0,
                   "流送体积纹理上传/读回逐字节一致");
+
+            // ===== 6. Renderer 注册同一 clipmap 体积：材质 SDF AO 跟随 =====
+            gfx::Camera ao_camera;
+            ao_camera.setPerspective(45.0f, 0.05f, 200.0f);
+            ao_camera.setAspectRatio(1.0f);
+            ao_camera.setPosition({0.0f, 1.6f, 3.2f});
+            ao_camera.setTarget({0.0f, 0.6f, 0.0f});
+            (void)clipmap.update(ao_camera.position(), instances);
+            clipmap.wait();
+            device->updateTexture(sdf_texture->rhiTexture(),
+                                  std::as_bytes(std::span(clipmap.volume().pixels_)));
+
+            scene::Scene ao_scene;
+            const auto ground_mesh = std::make_shared<gfx::Mesh>(*device, plane.vertices_,
+                                                                 plane.indices_);
+            auto ground_material = std::make_shared<gfx::Material>();
+            ground_material->base_color_ = glm::vec3(0.45f);
+            const auto ground_entity = ao_scene.createEntity();
+            ao_scene.getEntity(ground_entity)
+                ->add<gfx::MeshComponent>(ground_mesh, ground_material, "ground", "ground");
+            const auto box_mesh =
+                std::make_shared<gfx::Mesh>(*device, box.vertices_, box.indices_);
+            auto box_material = std::make_shared<gfx::Material>();
+            box_material->base_color_ = glm::vec3(0.8f, 0.1f, 0.1f);
+            const auto box_entity = ao_scene.createEntity();
+            ao_scene.getEntity(box_entity)
+                ->add<gfx::MeshComponent>(box_mesh, box_material, "box", "box");
+            ao_scene.getEntity(box_entity)->transform().position_ = {0.0f, 0.6f, 0.0f};
+
+            gfx::Renderer renderer(*device, OW_SHADER_DIR, device->swapchainFormat());
+            renderer.setSunColor({1.0f, 1.0f, 1.0f}, 0.0f);
+            renderer.setAmbient({0.0f, 0.0f, 0.0f});  // 仅 IBL，隔离 AO 影响
+
+            rhi::RenderTargetDesc ao_color_desc{};
+            ao_color_desc.size_ = {256, 256};
+            ao_color_desc.format_ = rhi::RenderTargetFormat::Bgra8Srgb;
+            const auto ao_color = device->createRenderTarget(ao_color_desc);
+            rhi::RenderTargetDesc ao_depth_desc{};
+            ao_depth_desc.size_ = {256, 256};
+            ao_depth_desc.format_ = rhi::RenderTargetFormat::Depth32Float;
+            const auto ao_depth = device->createRenderTarget(ao_depth_desc);
+
+            const auto renderAoScene = [&]() {
+                device->beginFrame();
+                {
+                    rhi::CommandList& cmd = device->commandList();
+                    rhi::RenderTarget* targets[] = {ao_color.get()};
+                    rhi::RenderPassDesc pass{};
+                    pass.color_targets_ = targets;
+                    pass.depth_target_ = ao_depth.get();
+                    pass.clear_color_ = {.red_ = 0.05f, .green_ = 0.06f, .blue_ = 0.08f,
+                                         .alpha_ = 1.0f};
+                    cmd.beginPass(pass);
+                    (void)renderer.render(cmd, {256, 256}, ao_scene, ao_camera);
+                    cmd.endPass();
+                }
+                device->endFrame();
+                device->waitIdle();
+                return readTextureData(*device, *ao_color);
+            };
+
+            // 未注册 SDF：默认远距离纹理，AO = 1
+            const std::vector<std::byte> baseline = renderAoScene();
+
+            // 注册 clipmap 当前体积（与 GiPass 共用同一纹理与边界）
+            renderer.setSceneSdf(sdf_texture, clipmap.volume().bounds_min_,
+                                 clipmap.volume().bounds_max_);
+            const glm::vec3 expected_min = clipmap.volume().bounds_min_;
+            const glm::vec3 expected_size =
+                clipmap.volume().bounds_max_ - clipmap.volume().bounds_min_;
+            check(glm::length(renderer.sceneSdfBoundsMin() - expected_min) < 1e-5f,
+                  "Renderer SDF 包围盒最小跟随 clipmap");
+            check(glm::length(renderer.sceneSdfBoundsSize() - expected_size) < 1e-5f,
+                  "Renderer SDF 包围盒尺寸跟随 clipmap");
+            check(renderer.sceneSdfTexture().get() == sdf_texture.get(),
+                  "Renderer 与 GiPass 共享同一 SDF 纹理");
+
+            const std::vector<std::byte> with_ao = renderAoScene();
+
+            // 用深度选择红盒附近地面像素与远处地面像素
+            std::vector<std::byte> depth_pixels = readTextureData(*device, *ao_depth);
+            const glm::mat4 view_projection =
+                ao_camera.projectionMatrix() * ao_camera.viewMatrix();
+            const glm::mat4 inv_view_projection = glm::inverse(view_projection);
+            std::vector<std::uint32_t> near_pixels;
+            std::vector<std::uint32_t> far_pixels;
+            for (std::uint32_t y = 0; y < 256; ++y) {
+                for (std::uint32_t x = 0; x < 256; ++x) {
+                    const std::uint32_t index = y * 256 + x;
+                    float depth = 0.0f;
+                    std::memcpy(&depth, depth_pixels.data() + index * 4U, sizeof(float));
+                    if (depth <= 0.0f || depth >= 1.0f) {
+                        continue;
+                    }
+                    const float u = (static_cast<float>(x) + 0.5f) / 256.0f;
+                    const float v = (static_cast<float>(y) + 0.5f) / 256.0f;
+                    const glm::vec3 world = reconstructWorld(inv_view_projection, u, v, depth);
+                    if (world.y > 0.02f || world.y < -0.02f) {
+                        continue;
+                    }
+                    const float distance = glm::length(glm::vec2(world.x, world.z));
+                    if (distance < 1.2f) {
+                        near_pixels.push_back(index);
+                    } else if (distance > 4.0f) {
+                        far_pixels.push_back(index);
+                    }
+                }
+            }
+            const double near_base = meanLuminance(baseline, near_pixels);
+            const double near_ao = meanLuminance(with_ao, near_pixels);
+            const double far_base = meanLuminance(baseline, far_pixels);
+            const double far_ao = meanLuminance(with_ao, far_pixels);
+            std::printf("[INFO] 地面亮度：近盒 %.2f→%.2f，远处 %.2f→%.2f（像素 %zu/%zu）\n",
+                        near_base, near_ao, far_base, far_ao, near_pixels.size(),
+                        far_pixels.size());
+            check(near_pixels.size() > 100 && far_pixels.size() > 100, "AO 对比像素数量充足");
+            check(near_ao < near_base * 0.98, "SDF AO 使红盒附近地面变暗");
+            check(far_ao > far_base * 0.98, "远离遮蔽物的地面基本不受 AO 影响");
+
+            // 相机移动后重新流送：Renderer 边界必须跟随 clipmap
+            const glm::vec3 new_center{10.0f, 1.6f, 3.2f};
+            (void)clipmap.update(new_center, instances);
+            clipmap.wait();
+            device->updateTexture(sdf_texture->rhiTexture(),
+                                  std::as_bytes(std::span(clipmap.volume().pixels_)));
+            renderer.setSceneSdf(sdf_texture, clipmap.volume().bounds_min_,
+                                 clipmap.volume().bounds_max_);
+            check(glm::length(renderer.sceneSdfBoundsMin() - clipmap.volume().bounds_min_) <
+                      1e-5f,
+                  "重新流送后 Renderer 边界跟随新体积");
+            check(glm::length(renderer.sceneSdfBoundsMin() - expected_min) > 1.0f,
+                  "重新流送后 Renderer 边界确实变化");
             check(device->validationErrorCount() == 0, "无 Vulkan 验证错误");
         }
 
