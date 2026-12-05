@@ -970,6 +970,43 @@ int main() {
                         before.r, before.g, before.b, after.r, after.g, after.b);
             check(before.r > 0.1f, "可见地面 GI 写入世界空间缓存");
             check(after.r > before.r * 0.7f, "离开屏幕后世界 GI 缓存保持");
+            // 相机返回后，不运行屏幕 GI，仅用世界缓存点亮地面
+            cache_camera.setTarget({0.0f, 0.0f, 0.0f});
+            renderer.setSunColor({0.0f, 0.0f, 0.0f}, 0.0f);
+            renderer.setAmbient({0.0f, 0.0f, 0.0f});
+            renderer.setGiTexture(nullptr);
+            const auto render_floor_once = [&]() {
+                device->beginFrame();
+                rhi::CommandList& cmd = device->commandList();
+                rhi::RenderTarget* targets[] = {color_target.get()};
+                rhi::RenderPassDesc pass_desc{};
+                pass_desc.color_targets_ = targets;
+                pass_desc.depth_target_ = depth_target.get();
+                pass_desc.clear_color_ = {.red_ = 0.0f, .green_ = 0.0f, .blue_ = 0.0f,
+                                          .alpha_ = 1.0f};
+                cmd.beginPass(pass_desc);
+                (void)renderer.render(cmd, {kSize, kSize}, floor_scene, cache_camera);
+                cmd.endPass();
+                device->endFrame();
+                device->waitIdle();
+                std::vector<std::byte> pixels;
+                device->readTexture(*color_target, pixels);
+                const std::uint32_t index = (kSize / 2U) * kSize + kSize / 2U;
+                return std::array<int, 3>{
+                    static_cast<int>(pixels[index * 4U]),       // R
+                    static_cast<int>(pixels[index * 4U + 1U]),  // G
+                    static_cast<int>(pixels[index * 4U + 2U])}; // B
+            };
+            renderer.setWorldGi(cache_gi.worldGiTexture(), cache_min, cache_max - cache_min);
+            const auto cached_lit = render_floor_once();
+            renderer.setWorldGi(nullptr, cache_min, cache_max - cache_min);
+            const auto cached_unlit = render_floor_once();
+            std::printf("[INFO] 世界 GI 像素：缓存 R=%d G=%d B=%d；无缓存 R=%d G=%d B=%d\n",
+                        cached_lit[0], cached_lit[1], cached_lit[2], cached_unlit[0],
+                        cached_unlit[1], cached_unlit[2]);
+            check(cached_lit[0] > cached_lit[1] + 20, "世界 GI 缓存让返回后的地面偏红");
+            check(cached_lit[0] > cached_unlit[0] + 20,
+                  "有缓存比无缓存的地面明显更亮");
         }
 
         check(device->validationErrorCount() == 0, "无 Vulkan 验证错误");

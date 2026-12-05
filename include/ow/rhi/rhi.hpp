@@ -93,6 +93,7 @@ enum class TextureSlot : std::uint32_t {
     Occlusion = 11, // set12：环境光遮蔽贴图（R 通道）
     Sdf = 12,       // set13：场景 SDF（sampler3D，R 通道 = 世界空间距离）
     Gi = 14,        // set15：GI 累积纹理（屏幕空间 sampler2D；set14 留给 pass UBO）
+    WorldGi = 15,   // set16：世界空间 GI 缓存（sampler3D）
 };
 
 // 清屏色（线性空间；sRGB 交换链显示时由后端编码）

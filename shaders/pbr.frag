@@ -22,6 +22,8 @@ layout(set = 0, binding = 0) uniform FrameUniforms {
     vec4 sdf_bounds_min;   // 场景 SDF 世界包围盒最小
     vec4 sdf_bounds_size;  // 场景 SDF 世界包围盒尺寸
     vec4 gi_params;        // x = 每像素 SDF 间接光缩放（有累积 GI 纹理时为 0）
+    vec4 world_gi_bounds_min;
+    vec4 world_gi_bounds_size;
 } frame;
 
 layout(set = 1, binding = 0) uniform sampler2D albedo_texture;
@@ -35,6 +37,7 @@ layout(set = 5, binding = 0) uniform sampler2D irradiance_texture;
 layout(set = 13, binding = 0) uniform sampler3D sdf_texture;
 // set15：屏幕空间累积 GI（GiPass 输出；默认黑纹理 = 无贡献）
 layout(set = 15, binding = 0) uniform sampler2D gi_texture;
+layout(set = 16, binding = 0) uniform sampler3D world_gi_texture;
 
 // 场景 SDF 采样（阶段 1：世界范围固定 [-8, 8]^3）
 float sampleSceneSdf(vec3 world_position) {
@@ -295,10 +298,19 @@ void main() {
     // 屏幕空间累积 GI（默认黑纹理 = 0；设置后替代逐像素 SDF 间接光）
     const vec3 accumulated_gi =
         texture(gi_texture, gl_FragCoord.xy / vec2(textureSize(gi_texture, 0))).rgb;
+    // 世界空间 GI 缓存：离屏返回/屏幕 GI 缺失时仍能提供间接光
+    vec3 world_gi = vec3(0.0);
+    const vec3 world_gi_uv =
+        (in_world_position - frame.world_gi_bounds_min.xyz) / frame.world_gi_bounds_size.xyz;
+    if (all(greaterThanEqual(world_gi_uv, vec3(0.0))) &&
+        all(lessThanEqual(world_gi_uv, vec3(1.0)))) {
+        world_gi = texture(world_gi_texture, world_gi_uv).rgb;
+    }
+    const vec3 cached_gi = max(accumulated_gi, world_gi);
     vec3 ambient_diffuse = albedo * (irradiance +
                                      sdf_indirect * frame.ambient_color.rgb * 0.6 *
                                          frame.gi_params.x +
-                                     accumulated_gi) *
+                                     cached_gi) *
                            ambient_occlusion * (1.0 - metallic) *
                            sdfAmbientOcclusion(in_world_position, normal);
     vec3 ambient_specular = environment * environmentBRDF(f0, roughness, ndotv) *

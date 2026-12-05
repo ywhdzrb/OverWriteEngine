@@ -105,6 +105,7 @@ void GiPass::resetHistory() noexcept {
 void GiPass::clearWorldGi() {
     world_gi_.clear();
     world_gi_resolution_ = 0;
+    world_gi_texture_.reset();
 }
 
 void GiPass::captureWorldGi(rhi::Texture& depth, const glm::vec3& bounds_min,
@@ -176,6 +177,30 @@ void GiPass::captureWorldGi(rhi::Texture& depth, const glm::vec3& bounds_min,
             world_gi_[cache_index] =
                 glm::vec3(halfToFloat(raw[0]), halfToFloat(raw[1]), halfToFloat(raw[2]));
         }
+    }
+    // 上传为 3D 纹理（材质路径可采样；离屏查询也走同一缓存）
+    std::vector<float> upload(static_cast<std::size_t>(resolution) * resolution *
+                                  resolution * 4U,
+                              0.0f);
+    for (std::size_t i = 0; i < world_gi_.size(); ++i) {
+        upload[i * 4U] = world_gi_[i].r;
+        upload[i * 4U + 1U] = world_gi_[i].g;
+        upload[i * 4U + 2U] = world_gi_[i].b;
+        upload[i * 4U + 3U] = 1.0f;
+    }
+    if (world_gi_texture_ == nullptr ||
+        world_gi_texture_->size().width_ != resolution) {
+        rhi::TextureDesc desc{};
+        desc.size_ = {resolution, resolution};
+        desc.format_ = rhi::TextureFormat::Rgba32Float;
+        desc.volume_ = true;
+        desc.depth_ = resolution;
+        desc.generateMipmaps_ = false;
+        desc.pixels_ = std::as_bytes(std::span(upload));
+        world_gi_texture_ = std::make_shared<Texture>(device_.createTexture(desc));
+    } else {
+        device_.updateTexture(world_gi_texture_->rhiTexture(),
+                              std::as_bytes(std::span(upload)));
     }
 }
 

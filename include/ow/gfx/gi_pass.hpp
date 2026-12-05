@@ -18,6 +18,7 @@
 
 #include <glm/glm.hpp>
 
+#include "ow/gfx/texture.hpp"
 #include "ow/rhi/rhi.hpp"
 
 namespace ow::gfx {
@@ -55,6 +56,16 @@ public:
     void clearWorldGi();
     [[nodiscard]] glm::vec3 worldGi(const glm::vec3& world_position) const;
     [[nodiscard]] bool hasWorldGi() const noexcept { return !world_gi_.empty(); }
+    // 可传给 Renderer::setWorldGi 的 3D 纹理与包围盒
+    [[nodiscard]] const std::shared_ptr<Texture>& worldGiTexture() const noexcept {
+        return world_gi_texture_;
+    }
+    [[nodiscard]] const glm::vec3& worldGiBoundsMin() const noexcept {
+        return world_gi_min_;
+    }
+    [[nodiscard]] const glm::vec3& worldGiBoundsSize() const noexcept {
+        return world_gi_size_;
+    }
 
     // 渲染当前帧 GI 并累积；view_projection 为当前相机矩阵，
     // sdf_bounds_size 为世界包围盒尺寸（非 max）。
@@ -109,6 +120,7 @@ private:
     glm::vec3 world_gi_min_{0.0f};
     glm::vec3 world_gi_size_{1.0f};
     std::uint32_t world_gi_resolution_ = 0;
+    std::shared_ptr<Texture> world_gi_texture_;
     float intensity_ = 1.0f;
     bool reprojection_enabled_ = true;
     std::uint32_t bounce_count_ = 3;

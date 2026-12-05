@@ -80,6 +80,19 @@ Renderer::Renderer(rhi::Device& device, std::string_view shader_dir,
     orm_texture_ = Texture::createSolid(device, glm::vec4{1.0f}, /*srgb=*/false);
     black_texture_ = Texture::createSolid(device, glm::vec4{0.0f, 0.0f, 0.0f, 1.0f},
                                          /*srgb=*/false);
+    {
+        // 无世界 GI 缓存时的 1x1x1 零体积
+        const std::array<float, 4> zero{0.0f, 0.0f, 0.0f, 1.0f};
+        rhi::TextureDesc desc{};
+        desc.size_ = {1, 1};
+        desc.format_ = rhi::TextureFormat::Rgba32Float;
+        desc.pixels_ = std::as_bytes(std::span(zero));
+        desc.volume_ = true;
+        desc.depth_ = 1;
+        desc.generateMipmaps_ = false;
+        world_gi_fallback_ = std::make_shared<Texture>(device.createTexture(desc));
+        world_gi_texture_ = world_gi_fallback_;
+    }
     environment_texture_ = Texture::createSolid(device, {0.5f, 0.55f, 0.65f, 1.0f},
                                                 /*srgb=*/false);
     irradiance_texture_ = Texture::createSolid(device, {0.25f, 0.28f, 0.32f, 1.0f},
@@ -1412,6 +1425,8 @@ void Renderer::uploadFrameUniforms(const Camera& camera) {
     uniforms.sdf_bounds_size_ = glm::vec4(sdf_bounds_size_, 0.0f);
     // 有累积 GI 纹理时关闭每像素 SDF 间接光，避免与屏幕空间 GI 重复计能
     uniforms.gi_params_ = glm::vec4(gi_texture_ != nullptr ? 0.0f : 1.0f, 0.0f, 0.0f, 0.0f);
+    uniforms.world_gi_bounds_min_ = glm::vec4(world_gi_bounds_min_, 0.0f);
+    uniforms.world_gi_bounds_size_ = glm::vec4(world_gi_bounds_size_, 0.0f);
 
     auto& buffer = frame_uniforms_[device_.frameSlot()];
     buffer->update(std::as_bytes(std::span(&uniforms, 1)));
@@ -1455,6 +1470,13 @@ Texture* Renderer::emissionTextureFor(const glm::vec3& emission) {
     return texture.get();
 }
 
+void Renderer::setWorldGi(std::shared_ptr<Texture> texture, const glm::vec3& bounds_min,
+                          const glm::vec3& bounds_size) {
+    world_gi_texture_ = texture != nullptr ? std::move(texture) : world_gi_fallback_;
+    world_gi_bounds_min_ = bounds_min;
+    world_gi_bounds_size_ = bounds_size;
+}
+
 void Renderer::bindMaterialTextures(rhi::CommandList& commands, const Material& material) {
     // 材质纹理槽位：缺失时用 1x1 默认纹理（白/法线/白 ORM），着色器无需分支
     const auto bindTexture = [&](const std::shared_ptr<Texture>& texture,
@@ -1486,6 +1508,7 @@ void Renderer::bindMaterialTextures(rhi::CommandList& commands, const Material& 
     // 累积 GI（背景：默认黑纹理 = 0，不影响材质结果）
     commands.bindTexture(gi_texture_ != nullptr ? *gi_texture_ : black_texture_->rhiTexture(),
                          rhi::TextureSlot::Gi);
+    commands.bindTexture(world_gi_texture_->rhiTexture(), rhi::TextureSlot::WorldGi);
     commands.bindTexture(environment_texture_->rhiTexture(), rhi::TextureSlot::Environment);
     commands.bindTexture(irradiance_texture_->rhiTexture(), rhi::TextureSlot::Irradiance);
     if (shadow_ready_ && shadow_target_ != nullptr) {

@@ -180,6 +180,9 @@ public:
     // 同时关闭每像素 SDF 间接光（避免重复计算）；nullptr 恢复默认黑纹理。
     // 纹理必须与场景颜色目标同尺寸，并在使用期间保持存活。
     void setGiTexture(rhi::Texture* texture) noexcept { gi_texture_ = texture; }
+    // 世界空间 GI 缓存（GiPass::worldGiTexture）+ 世界包围盒；材质着色采样
+    void setWorldGi(std::shared_ptr<Texture> texture, const glm::vec3& bounds_min,
+                    const glm::vec3& bounds_size);
 
     // 清空大场景收集缓存（静态标记变化后调用；下一帧全量重建并构建空间网格）
     void invalidateCollectCache() noexcept { collect_cache_valid_ = false; }
@@ -225,8 +228,10 @@ private:
         glm::vec4 sdf_bounds_min_;   // 场景 SDF 世界包围盒最小（xyz）
         glm::vec4 sdf_bounds_size_;  // 场景 SDF 世界包围盒尺寸（xyz）
         glm::vec4 gi_params_;        // x = 每像素 SDF 间接光缩放（有累积 GI 纹理时为 0）
+        glm::vec4 world_gi_bounds_min_;  // 世界 GI 缓存包围盒最小
+        glm::vec4 world_gi_bounds_size_; // 世界 GI 缓存包围盒尺寸
     };
-    static_assert(sizeof(FrameUniforms) == 464, "帧 uniform 必须按 std140 对齐");
+    static_assert(sizeof(FrameUniforms) == 496, "帧 uniform 必须按 std140 对齐");
 
     // 每实体推送常量（112 字节，低于 Vulkan 保底 128）
     // 不同着色模型复用同一布局：
@@ -400,6 +405,10 @@ private:
     std::vector<std::unique_ptr<rhi::Buffer>> frame_uniforms_;
     std::shared_ptr<Texture> white_texture_;
     std::shared_ptr<Texture> black_texture_;
+    std::shared_ptr<Texture> world_gi_texture_;
+    std::shared_ptr<Texture> world_gi_fallback_;
+    glm::vec3 world_gi_bounds_min_{0.0f};
+    glm::vec3 world_gi_bounds_size_{1.0f};
     struct EmissionTextureEntry {
         glm::vec3 color_{0.0f};
         std::shared_ptr<Texture> texture_;
