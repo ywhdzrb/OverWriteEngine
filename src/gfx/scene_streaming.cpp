@@ -23,13 +23,22 @@ SceneStreamer::SceneStreamer(TaskScheduler& scheduler, scene::Scene& scene,
     : loader_(std::make_unique<asset::AsyncLoader>(scheduler)), scene_(scene),
       assets_(assets) {}
 
-SceneStreamer::~SceneStreamer() = default;  // loader_ 先析构：排空回调后 Cell 才销毁
+SceneStreamer::~SceneStreamer() {
+    // 卸载所有仍挂载/预热的块：释放实体并移除分块独占资产
+    for (std::size_t index = 0; index < cells_.size(); ++index) {
+        if (cells_[index]->state_ != CellState::Unloaded) {
+            unload(index);
+        }
+    }
+}
 
-void SceneStreamer::addCell(const glm::vec3& center, float radius, std::string scene_file) {
+void SceneStreamer::addCell(const glm::vec3& center, float radius, std::string scene_file,
+                            std::vector<std::string> owned_assets) {
     auto cell = std::make_unique<Cell>();
     cell->center_ = center;
     cell->radius_ = radius;
     cell->scene_file_ = std::move(scene_file);
+    cell->owned_assets_ = std::move(owned_assets);
     cells_.push_back(std::move(cell));
 }
 
@@ -242,6 +251,10 @@ void SceneStreamer::unload(std::size_t index) noexcept {
     cell.state_ = CellState::Unloaded;
     // Pool 延迟回收：立即 collect 释放组件与资产引用（流送卸载的语义要求）
     scene_.collect();
+    // 分块独占资产：移除注册表引用，若无其他持有者则立即释放
+    for (const std::string& name : cell.owned_assets_) {
+        assets_.remove(name);
+    }
 }
 
 } // namespace ow::gfx

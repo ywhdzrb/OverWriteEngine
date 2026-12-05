@@ -152,6 +152,14 @@ std::string cellPath(float x) {
     return std::string(kCellDir) + "/cell_" + std::to_string(static_cast<int>(x)) + ".json";
 }
 
+std::string cellMeshName(float x) {
+    return "cell_box_" + std::to_string(static_cast<int>(x));
+}
+
+std::string cellMatName(float x) {
+    return "cell_mat_" + std::to_string(static_cast<int>(x));
+}
+
 // 找到红色盒子的实例并返回其世界 X（没有则 NaN）
 float boxX(const std::vector<ow::gfx::SdfMeshInstance>& instances) {
     for (const auto& instance : instances) {
@@ -175,8 +183,8 @@ int main() {
             scene::Scene cell_scene;
             const auto handle = cell_scene.createEntity();
             cell_scene.getEntity(handle)->transform().position_ = {x, 0.6f, 0.0f};
-            cell_scene.getEntity(handle)->add<gfx::MeshComponent>(nullptr, nullptr, "cell_box",
-                                                                  "cell_mat");
+            cell_scene.getEntity(handle)->add<gfx::MeshComponent>(
+                nullptr, nullptr, cellMeshName(x), cellMatName(x));
             scene::saveSceneFile(cell_scene, cellPath(x));
         }
 
@@ -195,12 +203,23 @@ int main() {
         // ===== 资产与静态地面 =====
         const GeometryData plane = makePlane(200.0f);
         const GeometryData box = makeBox(0.6f);
-        const auto box_mesh = std::make_shared<gfx::Mesh>(*device, box.vertices_, box.indices_);
-        auto cell_material = std::make_shared<gfx::Material>();
-        cell_material->base_color_ = glm::vec3(0.85f, 0.1f, 0.1f);
         asset::AssetManager assets;
-        assets.add<gfx::Mesh>("cell_box", box_mesh);
-        assets.add<gfx::Material>("cell_mat", cell_material);
+        std::array<std::weak_ptr<gfx::Mesh>, 3> cell_meshes;
+        std::array<std::weak_ptr<gfx::Material>, 3> cell_materials;
+        // 每个分块独占的网格/材质；卸载时由 SceneStreamer 按所有权移除并释放
+        const auto registerCellAssets = [&](std::size_t index, float x) {
+            auto mesh = std::make_shared<gfx::Mesh>(*device, box.vertices_, box.indices_);
+            auto material = std::make_shared<gfx::Material>();
+            material->base_color_ = glm::vec3(0.85f, 0.1f, 0.1f);
+            assets.add<gfx::Mesh>(cellMeshName(x), mesh);
+            assets.add<gfx::Material>(cellMatName(x), material);
+            cell_meshes[index] = mesh;
+            cell_materials[index] = material;
+        };
+        registerCellAssets(0, -30.0f);
+        registerCellAssets(1, 0.0f);
+        registerCellAssets(2, 30.0f);
+        check(assets.count() == 6, "三个分块各自注册独立网格/材质");
 
         scene::Scene scene;
         const auto ground_mesh =
@@ -214,7 +233,8 @@ int main() {
         TaskScheduler scheduler(2);
         gfx::SceneStreamer streamer(scheduler, scene, assets);
         for (const float x : {-30.0f, 0.0f, 30.0f}) {
-            streamer.addCell({x, 0.0f, 0.0f}, 8.0f, cellPath(x));
+            streamer.addCell({x, 0.0f, 0.0f}, 8.0f, cellPath(x),
+                             {cellMeshName(x), cellMatName(x)});
         }
         gfx::SceneSdfClipmap clipmap(scheduler, {
                                                    .resolution_ = kResolution,
@@ -234,7 +254,7 @@ int main() {
         // ===== 位置 0：只加载中心分块 =====
         const glm::vec3 camera0{0.0f, 1.6f, 3.2f};
         settle(camera0);
-        const std::vector<gfx::SdfMeshInstance> instances0 = gfx::collectSceneSdfInstances(scene);
+        auto instances0 = gfx::collectSceneSdfInstances(scene);
         std::printf("[INFO] 位置 0：常驻分块=%zu 实体=%zu SDF 实例=%zu\n",
                     streamer.stats().loaded_cells_, streamer.stats().entities_,
                     instances0.size());
@@ -257,7 +277,7 @@ int main() {
         // ===== 位置 15：两个分块同时常驻 =====
         const glm::vec3 camera_mid{15.0f, 1.6f, 3.2f};
         settle(camera_mid);
-        const auto instances_mid = gfx::collectSceneSdfInstances(scene);
+        auto instances_mid = gfx::collectSceneSdfInstances(scene);
         std::printf("[INFO] 位置 15：常驻分块=%zu SDF 实例=%zu\n",
                     streamer.stats().loaded_cells_, instances_mid.size());
         check(streamer.stats().loaded_cells_ == 2, "位置 15 两个分块同时常驻");
@@ -266,7 +286,7 @@ int main() {
         // ===== 位置 30：中心分块卸载，只保留右侧 =====
         const glm::vec3 camera1{30.0f, 1.6f, 3.2f};
         settle(camera1);
-        const std::vector<gfx::SdfMeshInstance> instances1 = gfx::collectSceneSdfInstances(scene);
+        auto instances1 = gfx::collectSceneSdfInstances(scene);
         std::printf("[INFO] 位置 30：常驻分块=%zu SDF 实例=%zu 盒 X=%.1f\n",
                     streamer.stats().loaded_cells_, instances1.size(), boxX(instances1));
         check(streamer.stats().loaded_cells_ == 1, "位置 30 只保留右侧分块");
@@ -282,6 +302,19 @@ int main() {
                   static_cast<std::size_t>(kResolution) * kResolution * kResolution * 4U,
               "体积内存恒定（分辨率固定）");
         check(instances1.size() <= 4, "常驻 SDF 实例数有界");
+
+        // ===== 按分块资产生命周期：卸载后资产/网格释放 =====
+        instances0.clear();
+        instances_mid.clear();
+        clipmap.wait();  // 等所有引用分块网格的异步构建结束
+        std::printf("[INFO] 中心卸载后资产=%zu（预期 4：左侧未加载 + 右侧常驻）\n",
+                    assets.count());
+        check(assets.count() == 4, "中心分块卸载后资产数下降");
+        check(!assets.contains(cellMeshName(0.0f)) && !assets.contains(cellMatName(0.0f)),
+              "中心分块资产已从 AssetManager 移除");
+        check(cell_meshes[1].expired() && cell_materials[1].expired(),
+              "中心分块网格/材质在卸载后释放");
+        check(!cell_meshes[2].expired(), "右侧常驻分块网格仍存活");
 
         // ===== 材质 SDF AO 连续性：两个分块位置都生效 =====
         gfx::Renderer renderer(*device, OW_SHADER_DIR, device->swapchainFormat());
@@ -386,13 +419,21 @@ int main() {
 
         // 位置 30 的当前状态
         aoCheck(camera1, clipmap.volume(), 30.0f, "位置 30");
-        // 回到位置 0：重新流送并重建体积
+        // 回到位置 0：中心分块资产已在上次卸载时释放，需重新注册
+        registerCellAssets(1, 0.0f);
+        instances1.clear();
         settle(camera0);
         const std::vector<gfx::SdfMeshInstance> restored = gfx::collectSceneSdfInstances(scene);
         check(std::abs(boxX(restored)) < 0.01f, "回到位置 0 后中心盒子重新驻留");
         (void)clipmap.update(camera0, restored);
         clipmap.wait();
         aoCheck(camera0, clipmap.volume(), 0.0f, "位置 0");
+        check(!assets.contains(cellMeshName(30.0f)) && !assets.contains(cellMatName(30.0f)),
+              "右侧分块资产在离开后移除");
+        check(cell_meshes[2].expired() && cell_materials[2].expired(),
+              "右侧分块网格/材质在离开后释放");
+        check(!cell_meshes[1].expired(), "中心分块重新加载后网格存活");
+        check(assets.count() == 4, "最终资产数=左侧未加载+中心常驻");
 
         check(device->validationErrorCount() == 0, "无 Vulkan 验证错误");
         if (g_failures == 0) {

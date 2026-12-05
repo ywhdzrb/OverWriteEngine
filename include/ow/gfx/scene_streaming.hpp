@@ -49,6 +49,8 @@ public:
         std::size_t entities_ = 0;
     };
 
+    // 生命周期：scene 与 assets 必须晚于 SceneStreamer 销毁（析构会卸载
+    // 全部分块并移除其独占资产）。
     SceneStreamer(TaskScheduler& scheduler, scene::Scene& scene,
                   asset::AssetManager& assets);
     ~SceneStreamer();
@@ -58,8 +60,11 @@ public:
     SceneStreamer(SceneStreamer&&) = delete;
     SceneStreamer& operator=(SceneStreamer&&) = delete;
 
-    // 注册分块（仅登记，不加载）
-    void addCell(const glm::vec3& center, float radius, std::string scene_file);
+    // 注册分块（仅登记，不加载）。
+    // owned_assets 为分块独占的资产名：卸载时从 AssetManager 移除，
+    // 最后一个引用释放即回收；重新进入该分块前需由应用重新注册。
+    void addCell(const glm::vec3& center, float radius, std::string scene_file,
+                 std::vector<std::string> owned_assets = {});
     [[nodiscard]] std::size_t cellCount() const noexcept;
 
     // 主线程每帧调用：相机位置 → 加载/预加载/卸载决策。
@@ -98,6 +103,8 @@ private:
         std::shared_ptr<std::vector<MountSpec>> specs_;
         // 实体组件的 shared_ptr 即资产引用计数：卸载销毁实体即释放
         std::vector<life::Handle<scene::Entity>> entities_;
+        // 分块独占资产（卸载时从 AssetManager 移除）
+        std::vector<std::string> owned_assets_;
     };
 
     // 每次 update 的自适应提交预算上限：待解析队列越长提交越多，

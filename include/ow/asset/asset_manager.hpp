@@ -24,6 +24,12 @@ public:
     template <typename T>
     [[nodiscard]] std::shared_ptr<T> find(std::string_view name) const;
 
+    // 移除命名资产（丢弃注册表引用；最后一个引用释放时资产析构）。
+    // 用于流送分块的按块资产所有权：卸载分块时释放其独有网格/材质。
+    bool remove(std::string_view name) {
+        return assets_.erase(std::string(name)) > 0U;
+    }
+
     [[nodiscard]] bool contains(std::string_view name) const noexcept;
     [[nodiscard]] std::size_t count() const noexcept;
 
