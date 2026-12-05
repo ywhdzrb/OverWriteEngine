@@ -299,6 +299,11 @@ std::vector<SubMeshData> loadGltfParts(std::string_view path) {
         if (pbr.base_color_texture.texture != nullptr) {
             result.albedo_image_ = load_image(pbr.base_color_texture.texture->image);
         }
+        // 环境光遮蔽贴图（R 通道；glTF occlusionTexture）
+        if (material->occlusion_texture.texture != nullptr) {
+            result.occlusion_image_ =
+                load_image(material->occlusion_texture.texture->image);
+        }
         return result;
     };
 
