@@ -8,6 +8,7 @@
 #include <cmath>
 #include <cstddef>
 #include <format>
+#include <limits>
 #include <fstream>
 #include <map>
 #include <tuple>
@@ -507,6 +508,16 @@ void Renderer::drawInstancedBatches(rhi::CommandList& commands, RendererStats& s
         const PushConstants push = makePushConstants(material, glm::mat4(1.0f));
         commands.pushConstants(&push, static_cast<std::uint32_t>(sizeof(push)));
         bindMaterialTextures(commands, material);
+        if (!environment_probes_.empty()) {
+            const auto [radiance, irradiance] =
+                selectEnvironment(glm::vec3(first.model_[3]));
+            if (radiance != nullptr) {
+                commands.bindTexture(radiance->rhiTexture(), rhi::TextureSlot::Environment);
+            }
+            if (irradiance != nullptr) {
+                commands.bindTexture(irradiance->rhiTexture(), rhi::TextureSlot::Irradiance);
+            }
+        }
         commands.drawIndexedInstanced(first.mesh_->indexCount(),
                                       static_cast<std::uint32_t>(group.items_.size()));
         ++stats.draw_calls_;
@@ -547,6 +558,16 @@ void Renderer::drawInstancedTransparentBatches(rhi::CommandList& commands,
         const PushConstants push = makePushConstants(material, glm::mat4(1.0f));
         commands.pushConstants(&push, static_cast<std::uint32_t>(sizeof(push)));
         bindMaterialTextures(commands, material);
+        if (!environment_probes_.empty()) {
+            const auto [radiance, irradiance] =
+                selectEnvironment(glm::vec3(first.model_[3]));
+            if (radiance != nullptr) {
+                commands.bindTexture(radiance->rhiTexture(), rhi::TextureSlot::Environment);
+            }
+            if (irradiance != nullptr) {
+                commands.bindTexture(irradiance->rhiTexture(), rhi::TextureSlot::Irradiance);
+            }
+        }
         commands.drawIndexedInstanced(first.mesh_->indexCount(),
                                       static_cast<std::uint32_t>(group.items_.size()));
         ++stats.draw_calls_;
@@ -593,6 +614,39 @@ void Renderer::setEnvironment(std::shared_ptr<Texture> radiance,
     if (irradiance != nullptr) {
         irradiance_texture_ = std::move(irradiance);
     }
+}
+
+void Renderer::addEnvironmentProbe(EnvironmentProbe probe) {
+    if (probe.radiance_ == nullptr) {
+        return;
+    }
+    environment_probes_.push_back(std::move(probe));
+}
+
+void Renderer::clearEnvironmentProbes() {
+    environment_probes_.clear();
+}
+
+std::size_t Renderer::environmentProbeCount() const noexcept {
+    return environment_probes_.size();
+}
+
+std::pair<Texture*, Texture*> Renderer::selectEnvironment(
+    const glm::vec3& world_position) const noexcept {
+    Texture* radiance = environment_texture_.get();
+    Texture* irradiance = irradiance_texture_.get();
+    float best_distance = std::numeric_limits<float>::max();
+    for (const EnvironmentProbe& probe : environment_probes_) {
+        const float distance = glm::length(probe.position_ - world_position);
+        if (distance > probe.radius_ || distance >= best_distance) {
+            continue;
+        }
+        best_distance = distance;
+        radiance = probe.radiance_.get();
+        irradiance = probe.irradiance_ != nullptr ? probe.irradiance_.get()
+                                                  : probe.radiance_.get();
+    }
+    return {radiance, irradiance};
 }
 
 void Renderer::drawSky(rhi::CommandList& commands) {
@@ -1005,6 +1059,16 @@ void Renderer::drawItem(rhi::CommandList& commands, const DrawItem& item) {
     push.params2_.z = item.lod_second_ ? 1.0f : 0.0f;
     commands.pushConstants(&push, static_cast<std::uint32_t>(sizeof(push)));
     bindMaterialTextures(commands, *item.material_);
+    // 探针：按绘制项位置选择最近环境（覆盖全局环境）
+    if (!environment_probes_.empty()) {
+        const auto [radiance, irradiance] = selectEnvironment(glm::vec3(item.model_[3]));
+        if (radiance != nullptr) {
+            commands.bindTexture(radiance->rhiTexture(), rhi::TextureSlot::Environment);
+        }
+        if (irradiance != nullptr) {
+            commands.bindTexture(irradiance->rhiTexture(), rhi::TextureSlot::Irradiance);
+        }
+    }
 
     commands.bindVertexBuffer(item.mesh_->vertexBuffer());
     commands.bindIndexBuffer(item.mesh_->indexBuffer());

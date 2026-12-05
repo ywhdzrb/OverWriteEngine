@@ -75,6 +75,19 @@ public:
     // 传空指针恢复默认灰色环境；Environment 的纹理由调用方持有。
     void setEnvironment(std::shared_ptr<Texture> radiance, std::shared_ptr<Texture> irradiance);
 
+    // 环境反射探针：半径内最近的探针覆盖全局环境（equirect 辐射/辐照度）。
+    // 简化实现：探针直接引用环境贴图，不捕获 cubemap（RHI 无 cube 纹理）；
+    // 选择粒度为绘制项/实例化组（按世界位置）。
+    struct EnvironmentProbe {
+        glm::vec3 position_{0.0f};
+        float radius_ = 1000.0f;
+        std::shared_ptr<Texture> radiance_;
+        std::shared_ptr<Texture> irradiance_;  // 可空：回退用 radiance
+    };
+    void addEnvironmentProbe(EnvironmentProbe probe);
+    void clearEnvironmentProbes();
+    [[nodiscard]] std::size_t environmentProbeCount() const noexcept;
+
     // 最近一帧的渲染统计（HUD/调试用）
     [[nodiscard]] const RendererStats& lastStats() const noexcept {
         return last_stats_;
@@ -221,6 +234,10 @@ private:
     std::shared_ptr<Texture> orm_texture_;
     std::shared_ptr<Texture> environment_texture_;
     std::shared_ptr<Texture> irradiance_texture_;
+    std::vector<EnvironmentProbe> environment_probes_;
+    // 最近探针环境选择；无匹配时回退全局环境（可能为空）
+    [[nodiscard]] std::pair<Texture*, Texture*> selectEnvironment(
+        const glm::vec3& world_position) const noexcept;
     std::unique_ptr<rhi::RenderTarget> shadow_target_;
     std::unique_ptr<rhi::Pipeline> shadow_pipeline_;
     std::unique_ptr<rhi::Pipeline> sky_pipeline_;

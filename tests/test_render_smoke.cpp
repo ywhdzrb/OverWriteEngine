@@ -389,6 +389,96 @@ int main() {
                         transition_stats.draw_calls_, near_stats.draw_calls_, mixed_diff);
         }
 
+        // IBL 反射探针：红/蓝探针附近的 PBR 物体应反射对应环境色（最近探针选择）
+        {
+            const auto make_solid_equirect = [&](glm::u8vec4 color) {
+                std::vector<std::byte> pixels(4 * 2 * 4);
+                for (std::size_t i = 0; i < pixels.size(); i += 4) {
+                    pixels[i + 0] = static_cast<std::byte>(color.r);
+                    pixels[i + 1] = static_cast<std::byte>(color.g);
+                    pixels[i + 2] = static_cast<std::byte>(color.b);
+                    pixels[i + 3] = std::byte{255};
+                }
+                return ow::gfx::Texture::create(*device,
+                                                std::span<const std::byte>(pixels.data(),
+                                                                           pixels.size()),
+                                                4, 2);
+            };
+            const auto red_environment = make_solid_equirect(glm::u8vec4(255, 20, 20, 255));
+            const auto blue_environment = make_solid_equirect(glm::u8vec4(20, 20, 255, 255));
+
+            const auto make_probe_material = [&]() {
+                const auto probe_material = std::make_shared<ow::gfx::Material>();
+                probe_material->shading_ = ow::gfx::ShadingModel::Pbr;
+                probe_material->base_color_ = glm::vec3(0.5f);
+                probe_material->metallic_ = 0.0f;
+                probe_material->roughness_ = 0.1f;
+                probe_material->reflectivity_ = 1.0f;
+                return probe_material;
+            };
+            ow::scene::Scene probe_scene;
+            {
+                const auto handle = probe_scene.createEntity();
+                ow::scene::Entity* entity = probe_scene.getEntity(handle);
+                entity->transform().position_ = glm::vec3(-2.0f, 0.0f, 0.0f);
+                entity->add<ow::gfx::MeshComponent>(cube, make_probe_material(), "cube", "red");
+            }
+            {
+                const auto handle = probe_scene.createEntity();
+                ow::scene::Entity* entity = probe_scene.getEntity(handle);
+                entity->transform().position_ = glm::vec3(2.0f, 0.0f, 0.0f);
+                entity->add<ow::gfx::MeshComponent>(cube, make_probe_material(), "cube", "red");
+            }
+            renderer.addEnvironmentProbe({.position_ = {-2.0f, 0.0f, 0.0f},
+                                          .radius_ = 5.0f,
+                                          .radiance_ = red_environment,
+                                          .irradiance_ = red_environment});
+            renderer.addEnvironmentProbe({.position_ = {2.0f, 0.0f, 0.0f},
+                                          .radius_ = 5.0f,
+                                          .radiance_ = blue_environment,
+                                          .irradiance_ = blue_environment});
+            ow::gfx::Camera probe_camera;
+            probe_camera.setPerspective(45.0f, 0.1f, 100.0f);
+            probe_camera.setAspectRatio(1.0f);
+            probe_camera.setPosition({0.0f, 0.0f, 6.0f});
+            probe_camera.setTarget({0.0f, 0.0f, 0.0f});
+            device->beginFrame();
+            ow::rhi::RenderTarget* targets[] = {color_target.get()};
+            ow::rhi::RenderPassDesc pass{};
+            pass.color_targets_ = targets;
+            pass.depth_target_ = depth_target.get();
+            pass.clear_color_ = {.red_ = 0.05f, .green_ = 0.06f, .blue_ = 0.08f, .alpha_ = 1.0f};
+            device->commandList().beginPass(pass);
+            (void)renderer.render(device->commandList(), {256, 256}, probe_scene, probe_camera);
+            device->commandList().endPass();
+            device->endFrame();
+            device->waitIdle();
+            device->readTexture(*color_target, pixels);
+
+            // 左右物体区域的颜色统计：物体 (±2,0,0) 投影到屏幕 x≈25/231
+            long long left_red = 0;
+            long long left_blue = 0;
+            long long right_red = 0;
+            long long right_blue = 0;
+            for (int y = 90; y < 166; ++y) {
+                for (int x = 8; x < 44; ++x) {
+                    const std::size_t index = (static_cast<std::size_t>(y) * 256 + x) * 4;
+                    left_red += static_cast<int>(pixels[index]);
+                    left_blue += static_cast<int>(pixels[index + 2]);
+                }
+                for (int x = 212; x < 248; ++x) {
+                    const std::size_t index = (static_cast<std::size_t>(y) * 256 + x) * 4;
+                    right_red += static_cast<int>(pixels[index]);
+                    right_blue += static_cast<int>(pixels[index + 2]);
+                }
+            }
+            renderer.clearEnvironmentProbes();
+            check(left_red > left_blue + 20000, "左物体反射红色探针环境");
+            check(right_blue > right_red + 20000, "右物体反射蓝色探针环境");
+            std::printf("[OK] render_smoke IBL 探针：左 R=%lld B=%lld，右 R=%lld B=%lld\n",
+                        left_red, left_blue, right_red, right_blue);
+        }
+
         // 透明实例：2 个重叠的半透明红色立方体，像素应为背景与物体色的混合
         {
             ow::scene::Scene transparent_scene;
