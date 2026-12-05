@@ -19,6 +19,10 @@
 
 #include "ow/gfx/mesh.hpp"
 
+namespace ow::scene {
+class Scene;
+}
+
 namespace ow::gfx {
 
 // SDF 体素数据：RGBA float，R = 世界空间无符号距离，GBA = 表面反照率
@@ -49,6 +53,9 @@ struct SdfMeshInstance {
     std::span<const std::uint32_t> indices_{};
     glm::mat4 transform_{1.0f};
     glm::vec3 albedo_{0.8f};
+    // 可选：CPU 几何持有者。场景收集器用它保证异步构建期间 spans 有效；
+    // 手工构造的实例可留空（调用方保证数据存活）
+    std::shared_ptr<const Mesh> mesh_holder_{};
 };
 
 // 多网格合并 SDF：逐体素取所有实例表面的最近距离；
@@ -88,5 +95,9 @@ struct SdfDirtyRegion {
 [[nodiscard]] SdfDirtyRegion removeSceneSdfInstance(SdfVolume& volume,
                                                     std::span<const SdfMeshInstance> instances,
                                                     std::uint32_t removed_index);
+
+// 从场景收集 SDF 实例：所有可见实体中带 MeshComponent 的常驻网格。
+// 返回的 spans 指向 Mesh 的 CPU 副本，mesh_holder_ 持有网格保证生命周期。
+[[nodiscard]] std::vector<SdfMeshInstance> collectSceneSdfInstances(const scene::Scene& scene);
 
 } // namespace ow::gfx

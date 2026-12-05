@@ -6,6 +6,7 @@
 #include <stdexcept>
 #include <vector>
 
+#include "ow/scene/scene.hpp"
 #include "ow/task.hpp"
 
 namespace ow::gfx {
@@ -40,6 +41,11 @@ bool SceneSdfClipmap::update(const glm::vec3& camera_position,
         submitBuild(camera_position, instances);
     }
     return applied;
+}
+
+bool SceneSdfClipmap::update(const glm::vec3& camera_position, const scene::Scene& scene) {
+    const std::vector<SdfMeshInstance> instances = collectSceneSdfInstances(scene);
+    return update(camera_position, instances);
 }
 
 void SceneSdfClipmap::wait() {

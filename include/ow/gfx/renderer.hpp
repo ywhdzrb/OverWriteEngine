@@ -157,6 +157,13 @@ public:
         sdf_bounds_size_ = glm::max(bounds_max - bounds_min, glm::vec3(1e-5f));
     }
 
+    // 恢复默认远距离 SDF（关闭场景 SDF AO 与逐像素 GI）
+    void clearSceneSdf() noexcept {
+        sdf_texture_ = default_sdf_texture_;
+        sdf_bounds_min_ = glm::vec3(0.0f);
+        sdf_bounds_size_ = glm::vec3(1.0f);
+    }
+
     // 当前场景 SDF 的包围盒与纹理（用于验证 / 共享给 GiPass 等通道）
     [[nodiscard]] const glm::vec3& sceneSdfBoundsMin() const noexcept { return sdf_bounds_min_; }
     [[nodiscard]] const glm::vec3& sceneSdfBoundsSize() const noexcept { return sdf_bounds_size_; }
@@ -319,7 +326,8 @@ private:
     std::unique_ptr<rhi::Pipeline> cluster_cull_pipeline_;
     std::unique_ptr<rhi::Pipeline> cluster_hzb_pipeline_;
     std::unique_ptr<rhi::Buffer> cluster_hzb_buffer_;
-    std::shared_ptr<Texture> sdf_texture_;  // 场景 SDF（默认 1x1x1 远距离 = 无遮蔽）
+    std::shared_ptr<Texture> sdf_texture_;          // 当前场景 SDF
+    std::shared_ptr<Texture> default_sdf_texture_;  // 1x1x1 远距离（无遮蔽）
     glm::vec3 sdf_bounds_min_{0.0f};
     glm::vec3 sdf_bounds_size_{1.0f};
     rhi::Texture* gi_texture_ = nullptr;  // 累积 GI（为空时用黑纹理 + 每像素 SDF GI）

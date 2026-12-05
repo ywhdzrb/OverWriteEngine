@@ -42,6 +42,9 @@ Mesh::Mesh(rhi::Device& device, std::span<const Vertex> vertices,
     vertex_capacity_ = vertex_count_;
     index_capacity_ = index_count_;
     dynamic_ = dynamic;
+    // CPU 副本：SDF/导航等 CPU 处理需要与 GPU 一致的几何
+    cpu_vertices_.assign(vertices.begin(), vertices.end());
+    cpu_indices_.assign(indices.begin(), indices.end());
     recomputeBounds(vertices);
     OW_LOG_INFO("网格已上传：{} 顶点，{} 索引{}", vertices.size(), indices.size(),
                 dynamic ? "（动态）" : "");
@@ -269,6 +272,7 @@ void Mesh::updateVertices(std::span<const Vertex> vertices) {
         throw std::runtime_error("更新顶点数必须与创建时一致");
     }
     vertex_buffer_->update(std::as_bytes(vertices));
+    std::copy(vertices.begin(), vertices.end(), cpu_vertices_.begin());
     recomputeBounds(vertices);
 }
 
@@ -295,6 +299,8 @@ void Mesh::updateGeometry(std::span<const Vertex> vertices,
     index_buffer_->update(std::as_bytes(indices));
     vertex_count_ = static_cast<std::uint32_t>(vertices.size());
     index_count_ = static_cast<std::uint32_t>(indices.size());
+    cpu_vertices_.assign(vertices.begin(), vertices.end());
+    cpu_indices_.assign(indices.begin(), indices.end());
     recomputeBounds(vertices);
 }
 

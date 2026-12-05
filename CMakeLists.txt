@@ -480,6 +480,14 @@ if(BUILD_TESTING)
     target_compile_definitions(test_mrt PRIVATE
         OW_SHADER_DIR="${OW_SHADER_DIR}"
     )
+    add_executable(test_streamed_sdf tests/test_streamed_sdf.cpp)
+    target_link_libraries(test_streamed_sdf PRIVATE ow_engine)
+    target_compile_options(test_streamed_sdf PRIVATE ${OW_WARNINGS})
+    target_compile_definitions(test_streamed_sdf PRIVATE
+        OW_SHADER_DIR="${OW_SHADER_DIR}"
+    )
+    ow_test(test_streamed_sdf test_streamed_sdf)
+
     add_executable(test_sdf_clipmap tests/test_sdf_clipmap.cpp)
     target_link_libraries(test_sdf_clipmap PRIVATE ow_engine)
     target_compile_options(test_sdf_clipmap PRIVATE ${OW_WARNINGS})

@@ -85,6 +85,15 @@ public:
     [[nodiscard]] const glm::vec3& boundsCenter() const noexcept;
     [[nodiscard]] float boundsRadius() const noexcept;
 
+    // CPU 侧几何副本（构建 SDF/导航等 CPU 处理用；返回当前有效数量）。
+    // 生命周期与 Mesh 相同；异步 SDF 构建需持有 Mesh 的共享指针。
+    [[nodiscard]] std::span<const Vertex> cpuVertices() const noexcept {
+        return {cpu_vertices_.data(), vertex_count_};
+    }
+    [[nodiscard]] std::span<const std::uint32_t> cpuIndices() const noexcept {
+        return {cpu_indices_.data(), index_count_};
+    }
+
 private:
     std::unique_ptr<rhi::Buffer> vertex_buffer_;
     std::unique_ptr<rhi::Buffer> index_buffer_;
@@ -95,6 +104,8 @@ private:
     bool dynamic_ = false;
     glm::vec3 bounds_center_{0.0f};
     float bounds_radius_ = 0.0f;
+    std::vector<Vertex> cpu_vertices_;
+    std::vector<std::uint32_t> cpu_indices_;
 
     void recomputeBounds(std::span<const Vertex> vertices) noexcept;
 };

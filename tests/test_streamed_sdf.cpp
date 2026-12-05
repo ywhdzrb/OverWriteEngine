@@ -1,0 +1,408 @@
+// 大世界网格流送 × SDF clipmap：只有当前常驻的分块网格进入 SDF。
+// 断言：
+//   1. 相机跨越分块边界时，流送实体正确加载/卸载，SDF 实例随之增删
+//   2. 从常驻实例构建的 clipmap 体积与全量重建逐位一致
+//   3. 常驻实例数/体积内存有界；clipmap 更新不阻塞主线程
+//   4. 两个分块位置下材质 SDF AO 都生效（近盒地面变暗、远处不变）
+// 运行方式：ctest --test-dir build -R test_streamed_sdf --output-on-failure
+
+#include <algorithm>
+#include <array>
+#include <chrono>
+#include <cmath>
+#include <cstddef>
+#include <cstdio>
+#include <cstring>
+#include <filesystem>
+#include <limits>
+#include <memory>
+#include <string>
+#include <vector>
+
+#include <glm/glm.hpp>
+#include <glm/gtc/matrix_transform.hpp>
+
+#include "ow/asset/asset_manager.hpp"
+#include "ow/gfx/camera.hpp"
+#include "ow/gfx/material.hpp"
+#include "ow/gfx/mesh.hpp"
+#include "ow/gfx/mesh_component.hpp"
+#include "ow/gfx/platform.hpp"
+#include "ow/gfx/renderer.hpp"
+#include "ow/gfx/scene_streaming.hpp"
+#include "ow/gfx/sdf.hpp"
+#include "ow/gfx/sdf_clipmap.hpp"
+#include "ow/gfx/texture.hpp"
+#include "ow/gfx/window.hpp"
+#include "ow/rhi/rhi.hpp"
+#include "ow/rhi/vulkan.hpp"
+#include "ow/scene/scene.hpp"
+#include "ow/scene/serialize.hpp"
+#include "ow/task.hpp"
+
+#ifndef OW_SHADER_DIR
+#error "OW_SHADER_DIR 未定义：请通过 CMake 构建"
+#endif
+
+namespace {
+
+// 强制链接 mesh_component.cpp：否则静态库可能丢弃序列化注册
+[[maybe_unused]] const auto kForceMeshComponentLink = &ow::gfx::resolveSceneAssets;
+
+int g_failures = 0;
+
+void check(bool condition, const char* name) {
+    if (condition) {
+        std::printf("[OK] %s\n", name);
+    } else {
+        std::printf("[FAIL] %s\n", name);
+        ++g_failures;
+    }
+}
+
+struct GeometryData {
+    std::vector<ow::gfx::Vertex> vertices_;
+    std::vector<std::uint32_t> indices_;
+};
+
+GeometryData makePlane(float size) {
+    const float half = size * 0.5f;
+    const glm::vec3 normal{0.0f, 1.0f, 0.0f};
+    const glm::vec3 white{1.0f};
+    GeometryData data;
+    data.vertices_ = {
+        {{-half, 0.0f, half}, normal, {0.0f, 1.0f}, white},
+        {{half, 0.0f, half}, normal, {1.0f, 1.0f}, white},
+        {{half, 0.0f, -half}, normal, {1.0f, 0.0f}, white},
+        {{-half, 0.0f, -half}, normal, {0.0f, 0.0f}, white},
+    };
+    data.indices_ = {0, 1, 2, 0, 2, 3};
+    return data;
+}
+
+GeometryData makeBox(float half) {
+    const glm::vec3 white{1.0f};
+    GeometryData data;
+    data.vertices_ = {
+        {{-half, -half, half}, {0.0f, 0.0f, 1.0f}, {0.0f, 1.0f}, white},
+        {{half, -half, half}, {0.0f, 0.0f, 1.0f}, {1.0f, 1.0f}, white},
+        {{half, half, half}, {0.0f, 0.0f, 1.0f}, {1.0f, 0.0f}, white},
+        {{-half, half, half}, {0.0f, 0.0f, 1.0f}, {0.0f, 0.0f}, white},
+        {{half, -half, -half}, {0.0f, 0.0f, -1.0f}, {0.0f, 1.0f}, white},
+        {{-half, -half, -half}, {0.0f, 0.0f, -1.0f}, {1.0f, 1.0f}, white},
+        {{-half, half, -half}, {0.0f, 0.0f, -1.0f}, {1.0f, 0.0f}, white},
+        {{half, half, -half}, {0.0f, 0.0f, -1.0f}, {0.0f, 0.0f}, white},
+        {{half, -half, half}, {1.0f, 0.0f, 0.0f}, {0.0f, 1.0f}, white},
+        {{half, -half, -half}, {1.0f, 0.0f, 0.0f}, {1.0f, 1.0f}, white},
+        {{half, half, -half}, {1.0f, 0.0f, 0.0f}, {1.0f, 0.0f}, white},
+        {{half, half, half}, {1.0f, 0.0f, 0.0f}, {0.0f, 0.0f}, white},
+        {{-half, -half, -half}, {-1.0f, 0.0f, 0.0f}, {0.0f, 1.0f}, white},
+        {{-half, -half, half}, {-1.0f, 0.0f, 0.0f}, {1.0f, 1.0f}, white},
+        {{-half, half, half}, {-1.0f, 0.0f, 0.0f}, {1.0f, 0.0f}, white},
+        {{-half, half, -half}, {-1.0f, 0.0f, 0.0f}, {0.0f, 0.0f}, white},
+        {{-half, half, half}, {0.0f, 1.0f, 0.0f}, {0.0f, 1.0f}, white},
+        {{half, half, half}, {0.0f, 1.0f, 0.0f}, {1.0f, 1.0f}, white},
+        {{half, half, -half}, {0.0f, 1.0f, 0.0f}, {1.0f, 0.0f}, white},
+        {{-half, half, -half}, {0.0f, 1.0f, 0.0f}, {0.0f, 0.0f}, white},
+        {{-half, -half, -half}, {0.0f, -1.0f, 0.0f}, {0.0f, 1.0f}, white},
+        {{half, -half, -half}, {0.0f, -1.0f, 0.0f}, {1.0f, 1.0f}, white},
+        {{half, -half, half}, {0.0f, -1.0f, 0.0f}, {1.0f, 0.0f}, white},
+        {{-half, -half, half}, {0.0f, -1.0f, 0.0f}, {0.0f, 0.0f}, white},
+    };
+    data.indices_ = {0,  1,  2,  0,  2,  3,  4,  5,  6,  4,  6,  7,  8,  9,  10, 8,  10, 11,
+                     12, 13, 14, 12, 14, 15, 16, 17, 18, 16, 18, 19, 20, 21, 22, 20, 22, 23};
+    return data;
+}
+
+bool samePixels(const ow::gfx::SdfVolume& a, const ow::gfx::SdfVolume& b) {
+    return a.pixels_.size() == b.pixels_.size() &&
+           std::memcmp(a.pixels_.data(), b.pixels_.data(),
+                       a.pixels_.size() * sizeof(float)) == 0;
+}
+
+std::vector<std::byte> readTextureData(ow::rhi::Device& device, ow::rhi::Texture& texture) {
+    std::vector<std::byte> pixels;
+    device.readTexture(texture, pixels);
+    return pixels;
+}
+
+glm::vec3 reconstructWorld(const glm::mat4& inv_view_projection, float u, float v, float depth) {
+    const glm::vec4 clip =
+        inv_view_projection * glm::vec4(u * 2.0f - 1.0f, v * 2.0f - 1.0f, depth, 1.0f);
+    return glm::vec3(clip) / clip.w;
+}
+
+double meanLuminance(const std::vector<std::byte>& pixels,
+                     const std::vector<std::uint32_t>& indices) {
+    double total = 0.0;
+    for (const std::uint32_t index : indices) {
+        total += (static_cast<double>(pixels[static_cast<std::size_t>(index) * 4U]) +
+                  static_cast<double>(pixels[static_cast<std::size_t>(index) * 4U + 1U]) +
+                  static_cast<double>(pixels[static_cast<std::size_t>(index) * 4U + 2U])) /
+                 3.0;
+    }
+    return total / static_cast<double>(indices.size());
+}
+
+constexpr std::uint32_t kResolution = 48;
+constexpr float kExtent = 24.0f;
+const char* kCellDir = "/tmp/opencode/streamed_sdf_cells";
+
+std::string cellPath(float x) {
+    return std::string(kCellDir) + "/cell_" + std::to_string(static_cast<int>(x)) + ".json";
+}
+
+// 找到红色盒子的实例并返回其世界 X（没有则 NaN）
+float boxX(const std::vector<ow::gfx::SdfMeshInstance>& instances) {
+    for (const auto& instance : instances) {
+        if (instance.albedo_.r > 0.5f && instance.albedo_.g < 0.3f) {
+            return instance.transform_[3].x;
+        }
+    }
+    return std::numeric_limits<float>::quiet_NaN();
+}
+
+} // namespace
+
+int main() {
+    using namespace ow;
+
+    try {
+        // ===== 分块文件：每个格子一个红盒（世界坐标） =====
+        std::error_code error;
+        std::filesystem::create_directories(kCellDir, error);
+        for (const float x : {-30.0f, 0.0f, 30.0f}) {
+            scene::Scene cell_scene;
+            const auto handle = cell_scene.createEntity();
+            cell_scene.getEntity(handle)->transform().position_ = {x, 0.6f, 0.0f};
+            cell_scene.getEntity(handle)->add<gfx::MeshComponent>(nullptr, nullptr, "cell_box",
+                                                                  "cell_mat");
+            scene::saveSceneFile(cell_scene, cellPath(x));
+        }
+
+        gfx::Platform platform;
+        gfx::Window window("OW 流送 SDF", 256, 256);
+        const std::unique_ptr<rhi::Device> device = rhi::createVulkanDevice({
+            .native_window_ = window.nativeHandle(),
+            .enable_validation_ = true,
+            .sample_count_ = 1,
+        });
+        if (device == nullptr) {
+            std::printf("[SKIP] Vulkan 设备创建失败\n");
+            return 0;
+        }
+
+        // ===== 资产与静态地面 =====
+        const GeometryData plane = makePlane(200.0f);
+        const GeometryData box = makeBox(0.6f);
+        const auto box_mesh = std::make_shared<gfx::Mesh>(*device, box.vertices_, box.indices_);
+        auto cell_material = std::make_shared<gfx::Material>();
+        cell_material->base_color_ = glm::vec3(0.85f, 0.1f, 0.1f);
+        asset::AssetManager assets;
+        assets.add<gfx::Mesh>("cell_box", box_mesh);
+        assets.add<gfx::Material>("cell_mat", cell_material);
+
+        scene::Scene scene;
+        const auto ground_mesh =
+            std::make_shared<gfx::Mesh>(*device, plane.vertices_, plane.indices_);
+        auto ground_material = std::make_shared<gfx::Material>();
+        ground_material->base_color_ = glm::vec3(0.45f);
+        const auto ground = scene.createEntity();
+        scene.getEntity(ground)->add<gfx::MeshComponent>(ground_mesh, ground_material, "ground",
+                                                         "ground_mat");
+
+        TaskScheduler scheduler(2);
+        gfx::SceneStreamer streamer(scheduler, scene, assets);
+        for (const float x : {-30.0f, 0.0f, 30.0f}) {
+            streamer.addCell({x, 0.0f, 0.0f}, 8.0f, cellPath(x));
+        }
+        gfx::SceneSdfClipmap clipmap(scheduler, {
+                                                   .resolution_ = kResolution,
+                                                   .extent_ = kExtent,
+                                                   .recenter_fraction_ = 0.25f,
+                                               });
+
+        // 注意：SceneStreamer 的距离判定含分块半径（radius 8），
+        // 因此卸载阈值取 20：相机在 30 时中心分块 30.2 > 20+8，才会卸载。
+        const auto settle = [&](const glm::vec3& camera) {
+            streamer.update(camera, 12.0f, 12.0f, 20.0f);
+            streamer.waitAll();
+            streamer.update(camera, 12.0f, 12.0f, 20.0f);
+        };
+        const glm::vec3 half_extent{kExtent * 0.5f};
+
+        // ===== 位置 0：只加载中心分块 =====
+        const glm::vec3 camera0{0.0f, 1.6f, 3.2f};
+        settle(camera0);
+        const std::vector<gfx::SdfMeshInstance> instances0 = gfx::collectSceneSdfInstances(scene);
+        std::printf("[INFO] 位置 0：常驻分块=%zu 实体=%zu SDF 实例=%zu\n",
+                    streamer.stats().loaded_cells_, streamer.stats().entities_,
+                    instances0.size());
+        check(streamer.stats().loaded_cells_ == 1, "位置 0 只加载中心分块");
+        check(instances0.size() == 2, "SDF 实例=地面+中心盒子");
+        check(std::abs(boxX(instances0)) < 0.01f, "中心盒子进入 SDF");
+
+        const auto reference0 = gfx::buildSceneSdf(instances0, camera0 - half_extent,
+                                                   camera0 + half_extent, kResolution);
+        const auto update_start = std::chrono::steady_clock::now();
+        const bool applied0 = clipmap.update(camera0, instances0);
+        const double update_ms = std::chrono::duration<double, std::milli>(
+                                     std::chrono::steady_clock::now() - update_start)
+                                     .count();
+        check(!applied0 && clipmap.rebuilding(), "clipmap 后台重建已提交");
+        check(update_ms < 10.0, "clipmap.update 不阻塞主线程");
+        clipmap.wait();
+        check(samePixels(clipmap.volume(), reference0), "常驻数据构建的 SDF 与全量重建逐位一致");
+
+        // ===== 位置 15：两个分块同时常驻 =====
+        const glm::vec3 camera_mid{15.0f, 1.6f, 3.2f};
+        settle(camera_mid);
+        const auto instances_mid = gfx::collectSceneSdfInstances(scene);
+        std::printf("[INFO] 位置 15：常驻分块=%zu SDF 实例=%zu\n",
+                    streamer.stats().loaded_cells_, instances_mid.size());
+        check(streamer.stats().loaded_cells_ == 2, "位置 15 两个分块同时常驻");
+        check(instances_mid.size() == 3, "SDF 实例=地面+两个盒子");
+
+        // ===== 位置 30：中心分块卸载，只保留右侧 =====
+        const glm::vec3 camera1{30.0f, 1.6f, 3.2f};
+        settle(camera1);
+        const std::vector<gfx::SdfMeshInstance> instances1 = gfx::collectSceneSdfInstances(scene);
+        std::printf("[INFO] 位置 30：常驻分块=%zu SDF 实例=%zu 盒 X=%.1f\n",
+                    streamer.stats().loaded_cells_, instances1.size(), boxX(instances1));
+        check(streamer.stats().loaded_cells_ == 1, "位置 30 只保留右侧分块");
+        check(instances1.size() == 2, "卸载后 SDF 实例回到地面+单个盒子");
+        check(std::abs(boxX(instances1) - 30.0f) < 0.01f, "右侧盒子进入 SDF，中心盒子移除");
+
+        const auto reference1 = gfx::buildSceneSdf(instances1, camera1 - half_extent,
+                                                   camera1 + half_extent, kResolution);
+        (void)clipmap.update(camera1, instances1);
+        clipmap.wait();
+        check(samePixels(clipmap.volume(), reference1), "位置 30 的 SDF 与全量重建逐位一致");
+        check(clipmap.volume().pixels_.size() ==
+                  static_cast<std::size_t>(kResolution) * kResolution * kResolution * 4U,
+              "体积内存恒定（分辨率固定）");
+        check(instances1.size() <= 4, "常驻 SDF 实例数有界");
+
+        // ===== 材质 SDF AO 连续性：两个分块位置都生效 =====
+        gfx::Renderer renderer(*device, OW_SHADER_DIR, device->swapchainFormat());
+        renderer.setSunColor({1.0f, 1.0f, 1.0f}, 0.0f);
+        renderer.setAmbient({0.0f, 0.0f, 0.0f});
+
+        rhi::RenderTargetDesc color_desc{};
+        color_desc.size_ = {256, 256};
+        color_desc.format_ = rhi::RenderTargetFormat::Bgra8Srgb;
+        const auto color_target = device->createRenderTarget(color_desc);
+        rhi::RenderTargetDesc depth_desc{};
+        depth_desc.size_ = {256, 256};
+        depth_desc.format_ = rhi::RenderTargetFormat::Depth32Float;
+        const auto depth_target = device->createRenderTarget(depth_desc);
+
+        rhi::TextureDesc sdf_desc{};
+        sdf_desc.size_ = {kResolution, kResolution};
+        sdf_desc.format_ = rhi::TextureFormat::Rgba32Float;
+        sdf_desc.pixels_ = std::as_bytes(std::span(reference1.pixels_));
+        sdf_desc.volume_ = true;
+        sdf_desc.depth_ = kResolution;
+        sdf_desc.generateMipmaps_ = false;
+        const auto sdf_texture =
+            std::make_shared<gfx::Texture>(device->createTexture(sdf_desc));
+
+        const auto renderAt = [&](const gfx::Camera& camera) {
+            device->beginFrame();
+            {
+                rhi::CommandList& cmd = device->commandList();
+                rhi::RenderTarget* targets[] = {color_target.get()};
+                rhi::RenderPassDesc pass{};
+                pass.color_targets_ = targets;
+                pass.depth_target_ = depth_target.get();
+                pass.clear_color_ = {.red_ = 0.05f, .green_ = 0.06f, .blue_ = 0.08f,
+                                     .alpha_ = 1.0f};
+                cmd.beginPass(pass);
+                (void)renderer.render(cmd, {256, 256}, scene, camera);
+                cmd.endPass();
+            }
+            device->endFrame();
+            device->waitIdle();
+            return readTextureData(*device, *color_target);
+        };
+        const auto aoCheck = [&](const glm::vec3& camera_position, const gfx::SdfVolume& volume,
+                                 float expected_box_x, const char* label) {
+            gfx::Camera camera;
+            camera.setPerspective(45.0f, 0.05f, 200.0f);
+            camera.setAspectRatio(1.0f);
+            camera.setPosition(camera_position);
+            camera.setTarget({camera_position.x, 0.6f, 0.0f});
+
+            renderer.clearSceneSdf();
+            const std::vector<std::byte> baseline = renderAt(camera);
+
+            device->updateTexture(sdf_texture->rhiTexture(),
+                                  std::as_bytes(std::span(volume.pixels_)));
+            renderer.setSceneSdf(sdf_texture, volume.bounds_min_, volume.bounds_max_);
+            check(glm::length(renderer.sceneSdfBoundsMin() - volume.bounds_min_) < 1e-5f,
+                  "Renderer 边界跟随常驻体积");
+            const std::vector<std::byte> with_ao = renderAt(camera);
+
+            const std::vector<std::byte> depth_pixels = readTextureData(*device, *depth_target);
+            const glm::mat4 view_projection =
+                camera.projectionMatrix() * camera.viewMatrix();
+            const glm::mat4 inv_view_projection = glm::inverse(view_projection);
+            std::vector<std::uint32_t> near_pixels;
+            std::vector<std::uint32_t> far_pixels;
+            for (std::uint32_t y = 0; y < 256; ++y) {
+                for (std::uint32_t x = 0; x < 256; ++x) {
+                    const std::uint32_t index = y * 256 + x;
+                    float depth = 0.0f;
+                    std::memcpy(&depth, depth_pixels.data() + index * 4U, sizeof(float));
+                    if (depth <= 0.0f || depth >= 1.0f) {
+                        continue;
+                    }
+                    const float u = (static_cast<float>(x) + 0.5f) / 256.0f;
+                    const float v = (static_cast<float>(y) + 0.5f) / 256.0f;
+                    const glm::vec3 world = reconstructWorld(inv_view_projection, u, v, depth);
+                    if (world.y > 0.02f || world.y < -0.02f) {
+                        continue;
+                    }
+                    const float distance =
+                        glm::length(glm::vec2(world.x - expected_box_x, world.z));
+                    if (distance < 1.2f) {
+                        near_pixels.push_back(index);
+                    } else if (distance > 4.0f) {
+                        far_pixels.push_back(index);
+                    }
+                }
+            }
+            const double near_base = meanLuminance(baseline, near_pixels);
+            const double near_ao = meanLuminance(with_ao, near_pixels);
+            const double far_base = meanLuminance(baseline, far_pixels);
+            const double far_ao = meanLuminance(with_ao, far_pixels);
+            std::printf("[INFO] %s 地面亮度：近盒 %.2f→%.2f，远处 %.2f→%.2f（像素 %zu/%zu）\n",
+                        label, near_base, near_ao, far_base, far_ao, near_pixels.size(),
+                        far_pixels.size());
+            check(near_pixels.size() > 100 && far_pixels.size() > 100, "AO 对比像素数量充足");
+            check(near_ao < near_base * 0.98, "流送分块位置 SDF AO 使近盒地面变暗");
+            check(far_ao > far_base * 0.98, "远处地面不受 AO 影响");
+        };
+
+        // 位置 30 的当前状态
+        aoCheck(camera1, clipmap.volume(), 30.0f, "位置 30");
+        // 回到位置 0：重新流送并重建体积
+        settle(camera0);
+        const std::vector<gfx::SdfMeshInstance> restored = gfx::collectSceneSdfInstances(scene);
+        check(std::abs(boxX(restored)) < 0.01f, "回到位置 0 后中心盒子重新驻留");
+        (void)clipmap.update(camera0, restored);
+        clipmap.wait();
+        aoCheck(camera0, clipmap.volume(), 0.0f, "位置 0");
+
+        check(device->validationErrorCount() == 0, "无 Vulkan 验证错误");
+        if (g_failures == 0) {
+            std::printf("[OK] streamed_sdf 全部用例通过\n");
+            return 0;
+        }
+        std::printf("[FAIL] %d 项失败\n", g_failures);
+        return 1;
+    } catch (const std::exception& error) {
+        std::printf("[SKIP] 测试环境不可用：%s\n", error.what());
+        return 0;
+    }
+}

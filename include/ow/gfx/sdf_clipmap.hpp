@@ -22,6 +22,10 @@
 #include "ow/gfx/sdf.hpp"
 #include "ow/task.hpp"
 
+namespace ow::scene {
+class Scene;
+}
+
 namespace ow::gfx {
 
 class SceneSdfClipmap {
@@ -43,6 +47,8 @@ public:
     // 主线程每帧调用：应用已完成的重建；需要时提交新重建。
     // 返回 true 表示本次调用后 volume() 是新结果。
     bool update(const glm::vec3& camera_position, std::span<const SdfMeshInstance> instances);
+    // 从场景常驻网格收集实例并提交（只有当前常驻数据进入 SDF）
+    bool update(const glm::vec3& camera_position, const scene::Scene& scene);
 
     // 阻塞等待在途重建并应用（测试/退出用）
     void wait();

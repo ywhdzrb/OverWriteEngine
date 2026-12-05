@@ -2,6 +2,9 @@
 
 #include "ow/gfx/sdf.hpp"
 
+#include "ow/gfx/mesh_component.hpp"
+#include "ow/scene/scene.hpp"
+
 #include <algorithm>
 #include <cmath>
 #include <limits>
@@ -433,6 +436,30 @@ SdfDirtyRegion removeSceneSdfInstance(SdfVolume& volume,
     }
     --volume.instance_count_;
     return recomputeDirtyVoxels(volume, prepared, dirty);
+}
+
+std::vector<SdfMeshInstance> collectSceneSdfInstances(const scene::Scene& scene) {
+    std::vector<SdfMeshInstance> instances;
+    scene.forEachEntity([&](life::Handle<scene::Entity>, const scene::Entity& entity) {
+        if (!entity.visible()) {
+            return;
+        }
+        const auto* component = entity.get<MeshComponent>();
+        if (component == nullptr || component->mesh_ == nullptr) {
+            return;
+        }
+        const std::span<const Vertex> vertices = component->mesh_->cpuVertices();
+        const std::span<const std::uint32_t> indices = component->mesh_->cpuIndices();
+        if (vertices.empty() || indices.empty()) {
+            return;
+        }
+        const glm::vec3 albedo = component->material_ != nullptr
+                                     ? component->material_->base_color_
+                                     : glm::vec3(0.8f);
+        instances.push_back({vertices, indices, entity.transform().matrix(), albedo,
+                             component->mesh_});
+    });
+    return instances;
 }
 
 } // namespace ow::gfx

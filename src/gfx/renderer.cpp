@@ -77,7 +77,8 @@ Renderer::Renderer(rhi::Device& device, std::string_view shader_dir,
         desc.volume_ = true;
         desc.depth_ = 1;
         desc.generateMipmaps_ = false;
-        sdf_texture_ = std::make_shared<Texture>(device_.createTexture(desc));
+        default_sdf_texture_ = std::make_shared<Texture>(device_.createTexture(desc));
+        sdf_texture_ = default_sdf_texture_;
     }
     default_material_.albedo_ = white_texture_;
     default_material_.normal_ = normal_texture_;
