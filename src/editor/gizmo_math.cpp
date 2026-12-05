@@ -2,6 +2,7 @@
 
 #include "ow/editor/gizmo_math.hpp"
 
+#include <algorithm>
 #include <cmath>
 
 namespace ow::editor {
@@ -81,6 +82,47 @@ glm::vec3 localPositionToWorld(const glm::mat4& parent_world,
                                const glm::vec3& local_position) noexcept {
     const glm::vec4 world = parent_world * glm::vec4(local_position, 1.0f);
     return glm::vec3(world);
+}
+
+bool projectToViewport(const glm::mat4& view_projection, const glm::vec3& world_position,
+                       glm::vec2 viewport_size, glm::vec2& out_screen) noexcept {
+    const glm::vec4 clip = view_projection * glm::vec4(world_position, 1.0f);
+    if (clip.w <= 1e-6f) {
+        return false;
+    }
+    const glm::vec3 ndc = glm::vec3(clip) / clip.w;
+    if (ndc.x < -1.5f || ndc.x > 1.5f || ndc.y < -1.5f || ndc.y > 1.5f) {
+        return false;
+    }
+    // GLM NDC y 向上，屏幕 y 向下
+    out_screen.x = (ndc.x * 0.5f + 0.5f) * viewport_size.x;
+    out_screen.y = (1.0f - (ndc.y * 0.5f + 0.5f)) * viewport_size.y;
+    return true;
+}
+
+float distanceToSegment(const glm::vec2& point, const glm::vec2& a,
+                        const glm::vec2& b) noexcept {
+    const glm::vec2 ab = b - a;
+    const float length_squared = glm::dot(ab, ab);
+    if (length_squared < 1e-8f) {
+        return glm::length(point - a);
+    }
+    const float t = std::clamp(glm::dot(point - a, ab) / length_squared, 0.0f, 1.0f);
+    return glm::length(point - (a + ab * t));
+}
+
+int pickAxis(const glm::vec2& mouse, const glm::vec2& origin,
+             const std::array<glm::vec2, 3>& axis_ends, float threshold_pixels) noexcept {
+    int best_axis = -1;
+    float best_distance = threshold_pixels;
+    for (int axis = 0; axis < 3; ++axis) {
+        const float distance = distanceToSegment(mouse, origin, axis_ends[axis]);
+        if (distance < best_distance) {
+            best_distance = distance;
+            best_axis = axis;
+        }
+    }
+    return best_axis;
 }
 
 } // namespace ow::editor

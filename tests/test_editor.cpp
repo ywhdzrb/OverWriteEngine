@@ -1,8 +1,10 @@
 // 编辑器数学与撤销栈自检：屏幕射线、轴投影、平面交点、父空间换算、undo/redo。
 // 运行方式：ctest --test-dir build -R test_editor --output-on-failure
 
+#include <ow/asset/asset_manager.hpp>
 #include <ow/editor/gizmo_math.hpp>
 #include <ow/editor/undo_stack.hpp>
+#include <ow/gfx/material.hpp>
 
 #include <glm/gtc/matrix_transform.hpp>
 
@@ -124,7 +126,71 @@ int main() {
               "局部坐标转世界");
     }
 
-    // 6. 撤销栈基本语义
+    // 6. 世界投影与屏幕空间轴选择
+    {
+        const glm::mat4 view = glm::lookAt(glm::vec3(0.0f, 0.0f, 5.0f), glm::vec3(0.0f),
+                                           glm::vec3(0.0f, 1.0f, 0.0f));
+        const glm::mat4 projection =
+            glm::perspective(glm::radians(60.0f), 800.0f / 600.0f, 0.1f, 100.0f);
+        const glm::mat4 view_projection = projection * view;
+        glm::vec2 screen(0.0f);
+        check(projectToViewport(view_projection, glm::vec3(0.0f), {800.0f, 600.0f}, screen),
+              "世界原点可投影");
+        check(near(screen.x, 400.0f, 1.0f) && near(screen.y, 300.0f, 1.0f),
+              "世界原点投影到屏幕中心");
+        glm::vec2 right_screen(0.0f);
+        check(projectToViewport(view_projection, glm::vec3(1.0f, 0.0f, 0.0f),
+                                {800.0f, 600.0f}, right_screen),
+              "右侧点可投影");
+        check(right_screen.x > 400.0f, "右侧点在屏幕中心右侧");
+        glm::vec2 behind(0.0f);
+        check(!projectToViewport(view_projection, glm::vec3(0.0f, 0.0f, 10.0f),
+                                 {800.0f, 600.0f}, behind),
+              "相机后方点不可投影");
+    }
+
+    // 7. 屏幕线段距离与轴选择
+    {
+        check(near(distanceToSegment({0.0f, 1.0f}, {0.0f, 0.0f}, {1.0f, 0.0f}), 1.0f),
+              "点到线段垂直距离");
+        check(near(distanceToSegment({2.0f, 0.0f}, {0.0f, 0.0f}, {1.0f, 0.0f}), 1.0f),
+              "端外点距离");
+
+        const glm::vec2 origin(400.0f, 300.0f);
+        const std::array<glm::vec2, 3> ends = {glm::vec2(500.0f, 300.0f),
+                                               glm::vec2(400.0f, 200.0f),
+                                               glm::vec2(350.0f, 350.0f)};
+        check(pickAxis({450.0f, 300.0f}, origin, ends, 12.0f) == 0, "靠近 X 轴选中 X");
+        check(pickAxis({400.0f, 210.0f}, origin, ends, 12.0f) == 1, "靠近 Y 轴选中 Y");
+        check(pickAxis({355.0f, 345.0f}, origin, ends, 12.0f) == 2, "靠近 Z 轴选中 Z");
+        check(pickAxis({450.0f, 250.0f}, origin, ends, 12.0f) == -1, "远离所有轴不选中");
+        check(pickAxis({420.0f, 305.0f}, origin, ends, 12.0f) == 0, "阈值内选中最近轴");
+    }
+
+    // 8. AssetManager 枚举（资源浏览器基础）
+    {
+        ow::asset::AssetManager assets;
+        const auto material = std::make_shared<ow::gfx::Material>();
+        assets.add("mat_a", material);
+        assets.add("value", std::make_shared<int>(42));
+        int count = 0;
+        bool saw_material = false;
+        bool saw_int = false;
+        assets.forEach([&](const std::string& name, const std::type_index& type,
+                           const std::shared_ptr<void>& asset) {
+            ++count;
+            if (name == "mat_a" && type == typeid(ow::gfx::Material)) {
+                saw_material = true;
+            }
+            if (name == "value" && type == typeid(int)) {
+                saw_int = *std::static_pointer_cast<int>(asset) == 42;
+            }
+        });
+        check(count == 2, "资产枚举数量");
+        check(saw_material && saw_int, "资产枚举名称/类型/值");
+    }
+
+    // 9. 撤销栈基本语义
     {
         UndoStack stack;
         check(!stack.canUndo() && !stack.canRedo(), "初始空栈");
@@ -142,7 +208,7 @@ int main() {
         check(stack.undoName() == "加一" && stack.redoName().empty(), "重做名为空");
     }
 
-    // 7. undo 后 push 截断重做分支
+    // 10. undo 后 push 截断重做分支
     {
         UndoStack stack;
         int value = 0;
@@ -155,7 +221,7 @@ int main() {
         check(stack.undoCount() == 1, "撤销后新分支替换旧历史");
     }
 
-    // 8. 容量限制（丢弃最旧）
+    // 11. 容量限制（丢弃最旧）
     {
         UndoStack stack;
         stack.setCapacity(2);
@@ -173,7 +239,7 @@ int main() {
         check(stack.undoCount() == 1, "容量满后继续 push");
     }
 
-    // 9. 空栈操作与 clear
+    // 12. 空栈操作与 clear
     {
         UndoStack stack;
         stack.undo();

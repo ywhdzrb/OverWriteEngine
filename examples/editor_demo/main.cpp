@@ -264,12 +264,31 @@ int main(int argc, char** argv) {
 
     std::optional<ow::life::Handle<ow::scene::Entity>> selected;
     std::string status = "就绪";
+    // 启动时选中第一个网格实体，便于直接看到轴手柄
+    scene.forEachEntity([&](ow::life::Handle<ow::scene::Entity> handle,
+                            ow::scene::Entity& entity) {
+        if (!selected.has_value()) {
+            if (const auto* mesh = entity.get<ow::gfx::MeshComponent>();
+                mesh != nullptr && mesh->asset_name_ == "cube") {
+                selected = handle;
+            }
+        }
+    });
     ow::editor::UndoStack undo_stack;
     bool gizmo_dragging = false;
+    int gizmo_drag_axis = -1;
     glm::vec3 gizmo_start_position_{0.0f};
     glm::vec3 gizmo_plane_point_{0.0f};
     glm::vec3 gizmo_plane_normal_{0.0f, 0.0f, 1.0f};
     glm::vec3 gizmo_start_hit_{0.0f};
+    ow::editor::Ray gizmo_axis_start_ray_{};
+    bool gizmo_visible = false;
+    int gizmo_hovered_axis = -1;
+    glm::vec2 gizmo_origin_screen_{0.0f};
+    std::array<glm::vec2, 3> gizmo_axis_screens_{};
+    const glm::vec3 kAxisDirs[3] = {glm::vec3(1.0f, 0.0f, 0.0f),
+                                    glm::vec3(0.0f, 1.0f, 0.0f),
+                                    glm::vec3(0.0f, 0.0f, 1.0f)};
 
     const auto mouseRay = [&]() {
         const float width = static_cast<float>(window.logicalWidth());
@@ -379,7 +398,49 @@ int main(int argc, char** argv) {
                 load_scene();
             }
             ImGui::TextUnformatted(status.c_str());
+            ImGui::Separator();
+            ImGui::TextUnformatted("资产浏览器（点击 Mesh 添加实例）");
+            ImGui::BeginChild("资产列表", ImVec2(240.0f, 140.0f), true);
+            assets.forEach([&](const std::string& asset_name,
+                               const std::type_index& type,
+                               const std::shared_ptr<void>& asset) {
+                if (type == typeid(ow::gfx::Mesh)) {
+                    const std::string label = "+ " + asset_name;
+                    if (ImGui::Selectable(label.c_str())) {
+                        const auto mesh = std::static_pointer_cast<ow::gfx::Mesh>(asset);
+                        const bool sphere_asset = asset_name == "sphere";
+                        const auto material = sphere_asset ? sphere_material : cube_material;
+                        const char* material_name = sphere_asset ? "sphere_mat" : "cube_mat";
+                        const auto handle = scene.createEntity();
+                        ow::scene::Entity* entity = scene.getEntity(handle);
+                        entity->transform().position_ = glm::vec3(0.0f, 0.5f, 0.0f);
+                        entity->add<ow::gfx::MeshComponent>(mesh, material, asset_name,
+                                                            material_name);
+                        selected = handle;
+                        status = "已添加资产实例：" + asset_name;
+                    }
+                } else {
+                    ImGui::TextUnformatted(asset_name.c_str());
+                }
+            });
+            ImGui::EndChild();
             ImGui::End();
+        });
+        // 轴手柄：屏幕空间画线（悬停高亮）
+        overlay->setHud([&]() {
+            if (!gizmo_visible) {
+                return;
+            }
+            auto* draw_list = ImGui::GetBackgroundDrawList();
+            const ImU32 colors[3] = {IM_COL32(235, 90, 80, 255), IM_COL32(100, 210, 120, 255),
+                                     IM_COL32(90, 150, 245, 255)};
+            for (int axis = 0; axis < 3; ++axis) {
+                const float thickness = gizmo_hovered_axis == axis ? 3.0f : 1.5f;
+                draw_list->AddLine(
+                    ImVec2(gizmo_origin_screen_.x, gizmo_origin_screen_.y),
+                    ImVec2(gizmo_axis_screens_[axis].x, gizmo_axis_screens_[axis].y),
+                    colors[axis], thickness);
+            }
         });
     } catch (const std::exception& error) {
         OW_LOG_WARN("调试 UI 不可用：{}", error.what());
@@ -425,36 +486,56 @@ int main(int argc, char** argv) {
                 }
             }
             if (!overlay->wantsMouse()) {
-                // 鼠标平面拖拽：过物体中心、法线为相机朝向
-                if (selected.has_value() && input.mouseButtonPressed(ow::input::MouseButton::Left)) {
+                // 鼠标拖拽：靠近轴手柄时沿轴拖拽，否则平面拖拽（法线为相机朝向）
+                if (selected.has_value() &&
+                    input.mouseButtonPressed(ow::input::MouseButton::Left)) {
                     if (ow::scene::Entity* entity = scene.getEntity(*selected)) {
                         const ow::editor::Ray ray = mouseRay();
-                        gizmo_plane_normal_ =
-                            glm::normalize(camera.target() - camera.position());
-                        gizmo_plane_point_ = entity->transform().position_;
-                        glm::vec3 hit(0.0f);
-                        if (ow::editor::rayPlaneIntersection(ray, gizmo_plane_normal_,
-                                                             gizmo_plane_point_, hit)) {
+                        if (gizmo_visible && gizmo_hovered_axis >= 0) {
                             gizmo_dragging = true;
-                            gizmo_start_hit_ = hit;
+                            gizmo_drag_axis = gizmo_hovered_axis;
+                            gizmo_axis_start_ray_ = ray;
                             gizmo_start_position_ = entity->transform().position_;
+                        } else {
+                            gizmo_plane_normal_ =
+                                glm::normalize(camera.target() - camera.position());
+                            gizmo_plane_point_ = entity->transform().position_;
+                            glm::vec3 hit(0.0f);
+                            if (ow::editor::rayPlaneIntersection(
+                                    ray, gizmo_plane_normal_, gizmo_plane_point_, hit)) {
+                                gizmo_dragging = true;
+                                gizmo_drag_axis = -1;
+                                gizmo_start_hit_ = hit;
+                                gizmo_start_position_ = entity->transform().position_;
+                            }
                         }
                     }
                 }
-                if (gizmo_dragging && input.mouseButtonDown(ow::input::MouseButton::Left)) {
+                if (gizmo_dragging &&
+                    input.mouseButtonDown(ow::input::MouseButton::Left)) {
                     if (ow::scene::Entity* entity = scene.getEntity(*selected)) {
-                        const ow::editor::Ray ray = mouseRay();
-                        glm::vec3 hit(0.0f);
-                        if (ow::editor::rayPlaneIntersection(ray, gizmo_plane_normal_,
-                                                             gizmo_plane_point_, hit)) {
+                        if (gizmo_drag_axis >= 0) {
+                            const glm::vec3 axis_direction = kAxisDirs[gizmo_drag_axis];
+                            const float delta = ow::editor::axisDragDelta(
+                                gizmo_axis_start_ray_, mouseRay(), gizmo_start_position_,
+                                axis_direction);
                             entity->transform().position_ =
-                                gizmo_start_position_ + (hit - gizmo_start_hit_);
+                                gizmo_start_position_ + axis_direction * delta;
+                        } else {
+                            const ow::editor::Ray ray = mouseRay();
+                            glm::vec3 hit(0.0f);
+                            if (ow::editor::rayPlaneIntersection(
+                                    ray, gizmo_plane_normal_, gizmo_plane_point_, hit)) {
+                                entity->transform().position_ =
+                                    gizmo_start_position_ + (hit - gizmo_start_hit_);
+                            }
                         }
                     }
                 }
                 if (gizmo_dragging &&
                     input.mouseButtonReleased(ow::input::MouseButton::Left)) {
                     gizmo_dragging = false;
+                    gizmo_drag_axis = -1;
                     if (selected.has_value()) {
                         if (ow::scene::Entity* entity = scene.getEntity(*selected)) {
                             const glm::vec3 final_position = entity->transform().position_;
@@ -474,6 +555,40 @@ int main(int argc, char** argv) {
                                         }
                                     });
                             }
+                        }
+                    }
+                }
+            }
+        }
+
+        // gizmo 屏幕坐标与轴悬停（输入处理前更新）
+        gizmo_visible = false;
+        gizmo_hovered_axis = -1;
+        if (selected.has_value()) {
+            if (ow::scene::Entity* entity = scene.getEntity(*selected)) {
+                const glm::mat4 view_projection =
+                    camera.projectionMatrix() * camera.viewMatrix();
+                const glm::vec2 viewport(static_cast<float>(window.logicalWidth()),
+                                         static_cast<float>(window.logicalHeight()));
+                const glm::vec3 position = entity->transform().position_;
+                glm::vec2 origin_screen(0.0f);
+                if (ow::editor::projectToViewport(view_projection, position, viewport,
+                                                  origin_screen)) {
+                    bool axes_ok = true;
+                    for (int axis = 0; axis < 3; ++axis) {
+                        if (!ow::editor::projectToViewport(
+                                view_projection, position + kAxisDirs[axis] * 1.5f, viewport,
+                                gizmo_axis_screens_[axis])) {
+                            axes_ok = false;
+                        }
+                    }
+                    if (axes_ok) {
+                        gizmo_origin_screen_ = origin_screen;
+                        gizmo_visible = true;
+                        if (!overlay || !overlay->wantsMouse()) {
+                            gizmo_hovered_axis = ow::editor::pickAxis(
+                                input.mousePosition(), origin_screen, gizmo_axis_screens_,
+                                12.0f);
                         }
                     }
                 }

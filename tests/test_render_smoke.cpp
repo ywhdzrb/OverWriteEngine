@@ -9,6 +9,7 @@
 #include <ow/gfx/mesh_component.hpp>
 #include <ow/gfx/platform.hpp>
 #include <ow/gfx/renderer.hpp>
+#include <ow/gfx/scene_streaming.hpp>
 #include <ow/gfx/skinned_mesh.hpp>
 #include <ow/gfx/skinned_model.hpp>
 #include <ow/gfx/texture.hpp>
@@ -16,7 +17,10 @@
 #include <ow/rhi/rhi.hpp>
 #include <ow/rhi/vulkan.hpp>
 #include <ow/anim/animator.hpp>
+#include <ow/asset/asset_manager.hpp>
 #include <ow/scene/scene.hpp>
+#include <ow/scene/serialize.hpp>
+#include <ow/task.hpp>
 
 #include <glm/glm.hpp>
 
@@ -25,6 +29,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <exception>
+#include <filesystem>
 #include <memory>
 #include <vector>
 
@@ -391,6 +396,142 @@ int main() {
                                 sampled);
                 }
             }
+        }
+
+        // 阴影路径：同一场景渲染两次（无/有 CSM 阴影），阴影应使像素变暗
+        {
+            ow::scene::Scene shadow_scene;
+            const auto ground_mesh = ow::gfx::Mesh::createCheckerboard(*device, 20.0f, 20);
+            const auto ground_material = std::make_shared<ow::gfx::Material>();
+            ground_material->base_color_ = glm::vec3(0.7f);
+            const auto ground_entity = shadow_scene.createEntity();
+            shadow_scene.getEntity(ground_entity)->add<ow::gfx::MeshComponent>(
+                ground_mesh, ground_material, "ground", "ground_mat");
+            const auto shadow_material = std::make_shared<ow::gfx::Material>();
+            shadow_material->base_color_ = glm::vec3(0.9f);
+            for (int cube_index = 0; cube_index < 2; ++cube_index) {
+                const auto shadow_cube = shadow_scene.createEntity();
+                ow::scene::Entity* cube_entity = shadow_scene.getEntity(shadow_cube);
+                cube_entity->transform().position_ =
+                    glm::vec3(static_cast<float>(cube_index) * 2.0f - 1.0f, 1.0f, 0.0f);
+                cube_entity->transform().scale_ = glm::vec3(1.0f);
+                cube_entity->add<ow::gfx::MeshComponent>(cube, shadow_material, "cube",
+                                                         "cube_mat");
+            }
+
+            // 固定光照参数（与 instancing_demo 一致，保证阴影可见）
+            renderer.setSunDirection(glm::normalize(glm::vec3{-0.45f, 0.9f, 0.3f}));
+            renderer.setSunColor({1.0f, 0.95f, 0.86f}, 2.2f);
+            renderer.setAmbient({0.1f, 0.11f, 0.14f});
+            ow::gfx::Camera shadow_camera;
+            shadow_camera.setPerspective(45.0f, 0.1f, 100.0f);
+            shadow_camera.setAspectRatio(1.0f);
+            shadow_camera.setPosition({4.0f, 5.0f, 6.0f});
+            shadow_camera.setTarget({0.0f, 0.5f, 0.0f});
+
+            const auto render_shadow_scene = [&](bool with_shadow) {
+                device->beginFrame();
+                if (with_shadow) {
+                    renderer.renderShadow(device->commandList(), shadow_scene, shadow_camera);
+                }
+                ow::rhi::RenderTarget* shadow_targets[] = {color_target.get()};
+                ow::rhi::RenderPassDesc shadow_pass{};
+                shadow_pass.color_targets_ = shadow_targets;
+                shadow_pass.depth_target_ = depth_target.get();
+                shadow_pass.clear_color_ = {.red_ = 0.05f, .green_ = 0.06f, .blue_ = 0.08f,
+                                            .alpha_ = 1.0f};
+                device->commandList().beginPass(shadow_pass);
+                (void)renderer.render(device->commandList(), {256, 256}, shadow_scene,
+                                      shadow_camera);
+                device->commandList().endPass();
+                device->endFrame();
+                device->waitIdle();
+                device->readTexture(*color_target, pixels);
+                return pixels;
+            };
+
+            const std::vector<std::byte> without_shadow = render_shadow_scene(false);
+            const std::vector<std::byte> with_shadow = render_shadow_scene(true);
+            int darker = 0;
+            int sampled_pixels = 0;
+            for (std::size_t i = 0; i + 3 < without_shadow.size(); i += 4 * 4) {
+                const int before = std::to_integer<int>(without_shadow[i]) +
+                                   std::to_integer<int>(without_shadow[i + 1]) +
+                                   std::to_integer<int>(without_shadow[i + 2]);
+                const int after = std::to_integer<int>(with_shadow[i]) +
+                                  std::to_integer<int>(with_shadow[i + 1]) +
+                                  std::to_integer<int>(with_shadow[i + 2]);
+                if (before > after + 20) {
+                    ++darker;
+                }
+                ++sampled_pixels;
+            }
+            check(darker > 0, "阴影使部分像素变暗");
+            std::printf("[OK] render_smoke 阴影：变暗像素 %d/%d\n", darker, sampled_pixels);
+        }
+
+        // 流送路径：加载分块后实体可见，卸载后回到背景
+        {
+            const std::string cell_dir = "/tmp/opencode/render_smoke_cells";
+            std::error_code directory_error;
+            std::filesystem::create_directories(cell_dir, directory_error);
+            const std::string cell_path = cell_dir + "/cell.json";
+            {
+                ow::scene::Scene cell_scene;
+                const auto cell_entity = cell_scene.createEntity();
+                ow::scene::Entity* entity = cell_scene.getEntity(cell_entity);
+                entity->transform().position_ = glm::vec3(0.0f, 0.0f, 0.0f);
+                entity->transform().scale_ = glm::vec3(2.0f);
+                entity->add<ow::gfx::MeshComponent>(nullptr, nullptr, "cube", "cube_mat");
+                ow::scene::saveSceneFile(cell_scene, cell_path);
+            }
+
+            ow::asset::AssetManager stream_assets;
+            stream_assets.add("cube", cube);
+            stream_assets.add("cube_mat", material);
+            ow::TaskScheduler stream_tasks(2);
+            ow::scene::Scene stream_scene;
+            // 强制链接 mesh_component.cpp（静态库丢弃未引用 TU 的静态初始化）
+            ow::gfx::resolveSceneAssets(stream_scene, stream_assets);
+            ow::gfx::SceneStreamer streamer(stream_tasks, stream_scene, stream_assets);
+            streamer.addCell({0.0f, 0.0f, 0.0f}, 0.0f, cell_path);
+            streamer.update({0.0f, 0.0f, 0.0f}, 10.0f, 20.0f);
+            streamer.waitAll();
+            check(streamer.stats().entities_ == 1, "流送分块实体加载");
+
+            const auto render_stream_scene = [&]() {
+                device->beginFrame();
+                ow::rhi::RenderTarget* stream_targets[] = {color_target.get()};
+                ow::rhi::RenderPassDesc stream_pass{};
+                stream_pass.color_targets_ = stream_targets;
+                stream_pass.depth_target_ = depth_target.get();
+                stream_pass.clear_color_ = {.red_ = 0.05f, .green_ = 0.06f, .blue_ = 0.08f,
+                                            .alpha_ = 1.0f};
+                device->commandList().beginPass(stream_pass);
+                (void)renderer.render(device->commandList(), {256, 256}, stream_scene, camera);
+                device->commandList().endPass();
+                device->endFrame();
+                device->waitIdle();
+                device->readTexture(*color_target, pixels);
+                return pixels;
+            };
+            const std::vector<std::byte> loaded_pixels = render_stream_scene();
+            const auto loaded_center = pixel(128, 128);
+            check(loaded_center[0] + loaded_center[1] + loaded_center[2] >
+                      corner[0] + corner[1] + corner[2] + 60,
+                  "流送实体可见（中心明显亮于背景）");
+
+            streamer.update({1000.0f, 0.0f, 0.0f}, 10.0f, 20.0f);
+            streamer.waitAll();
+            check(streamer.stats().entities_ == 0, "流送分块卸载");
+            (void)render_stream_scene();
+            const auto unloaded_center = pixel(128, 128);
+            check(std::abs(unloaded_center[0] - corner[0]) < 30 &&
+                      std::abs(unloaded_center[2] - corner[2]) < 30,
+                  "卸载后中心回到背景色");
+            std::printf("[OK] render_smoke 流送：加载中心 R=%d，卸载中心 R=%d\n",
+                        loaded_center[0], unloaded_center[0]);
+            std::filesystem::remove_all(cell_dir, directory_error);
         }
     } catch (const std::exception& error) {
         std::fprintf(stderr, "[FAIL] 渲染冒烟异常：%s\n", error.what());

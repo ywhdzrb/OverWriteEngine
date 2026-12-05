@@ -27,6 +27,12 @@ public:
     [[nodiscard]] bool contains(std::string_view name) const noexcept;
     [[nodiscard]] std::size_t count() const noexcept;
 
+    // 遍历全部资产（编辑器资源浏览器/诊断用）；
+    // 回调签名 void(const std::string& name, const std::type_index& type,
+    //               const std::shared_ptr<void>& asset)
+    template <typename F>
+    void forEach(F&& fn) const;
+
 private:
     struct Entry {
         std::shared_ptr<void> asset_;
@@ -56,6 +62,13 @@ std::shared_ptr<T> AssetManager::find(std::string_view name) const {
 
 inline bool AssetManager::contains(std::string_view name) const noexcept {
     return assets_.find(std::string(name)) != assets_.end();
+}
+
+template <typename F>
+void AssetManager::forEach(F&& fn) const {
+    for (const auto& [name, entry] : assets_) {
+        fn(name, entry.type_, entry.asset_);
+    }
 }
 
 inline std::size_t AssetManager::count() const noexcept {
