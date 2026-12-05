@@ -136,6 +136,10 @@ std::size_t SceneSdfClipmap::instanceSignature(
             mix(std::bit_cast<std::uint32_t>(instance.albedo_[channel]));
         }
         mix(reinterpret_cast<std::uintptr_t>(instance.mesh_holder_.get()));
+        // 内容哈希：同一网格指针下数据更新（Mesh 修订号变化）也必须触发全量重建
+        mix(instance.mesh_holder_ != nullptr
+                ? static_cast<std::size_t>(instance.mesh_holder_->revision())
+                : 0);
     }
     return hash;
 }

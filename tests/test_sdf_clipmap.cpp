@@ -458,6 +458,43 @@ int main() {
                   "重新流送后 Renderer 边界跟随新体积");
             check(glm::length(renderer.sceneSdfBoundsMin() - expected_min) > 1.0f,
                   "重新流送后 Renderer 边界确实变化");
+            // ===== 7. 内容感知签名：同一网格指针下数据变更禁止复用 =====
+            {
+                std::vector<gfx::Vertex> dyn_vertices(3);
+                dyn_vertices[0].position_ = {-0.5f, 0.0f, 0.0f};
+                dyn_vertices[1].position_ = {0.5f, 0.0f, 0.0f};
+                dyn_vertices[2].position_ = {0.0f, 0.5f, 0.0f};
+                std::vector<std::uint32_t> dyn_indices = {0, 1, 2};
+                auto dyn_mesh = std::make_shared<gfx::Mesh>(*device, dyn_vertices, dyn_indices,
+                                                            /*dynamic=*/true);
+                std::array<gfx::SdfMeshInstance, 1> dyn_instances = {
+                    {dyn_mesh->cpuVertices(), dyn_mesh->cpuIndices(), glm::mat4(1.0f),
+                     glm::vec3(0.8f), dyn_mesh}};
+                gfx::SceneSdfClipmap sig_clipmap(scheduler, {
+                                                              .resolution_ = 32,
+                                                              .extent_ = 16.0f,
+                                                              .recenter_fraction_ = 0.25f,
+                                                          });
+                (void)sig_clipmap.update({0.0f, 0.0f, 0.0f}, dyn_instances);
+                sig_clipmap.wait();
+                check(sig_clipmap.hasVolume(), "内容签名：初始体积构建完成");
+
+                // 同指针修改顶点内容（修订号递增），相机小幅移动本可复用重叠区
+                dyn_vertices[0].position_.x -= 0.4f;
+                dyn_mesh->updateVertices(dyn_vertices);
+                (void)sig_clipmap.update({3.0f, 0.0f, 0.0f}, dyn_instances);
+                sig_clipmap.wait();
+                const gfx::SceneSdfClipmap::RebuildStats stats = sig_clipmap.lastRebuildStats();
+                std::printf("[INFO] 内容变更后：复用 %zu / 重算 %zu\n", stats.reused_voxels_,
+                            stats.rebuilt_voxels_);
+                check(stats.reused_voxels_ == 0, "同指针网格内容变更禁止复用旧体素");
+                const gfx::SdfVolume reference =
+                    gfx::buildSceneSdf(dyn_instances, sig_clipmap.volume().bounds_min_,
+                                       sig_clipmap.volume().bounds_max_, 32);
+                check(samePixels(sig_clipmap.volume(), reference),
+                      "内容变更后体积与全量重建逐位一致");
+            }
+
             check(device->validationErrorCount() == 0, "无 Vulkan 验证错误");
         }
 

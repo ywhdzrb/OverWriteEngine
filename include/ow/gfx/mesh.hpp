@@ -96,6 +96,10 @@ public:
     [[nodiscard]] rhi::Buffer& vertexBuffer() noexcept;
     [[nodiscard]] rhi::Buffer& indexBuffer() noexcept;
     [[nodiscard]] std::uint32_t indexCount() const noexcept;
+    // 网格内容修订号：任何顶点/索引更新（含流式分块上传）都会递增。
+    // 供 SDF clipmap 等缓存判断"同一指针下内容是否变化"。
+    [[nodiscard]] std::uint64_t revision() const noexcept { return revision_; }
+
     // 包围球（模型空间）：视锥剔除用；动态几何在 update 后自动重算
     [[nodiscard]] const glm::vec3& boundsCenter() const noexcept;
     [[nodiscard]] float boundsRadius() const noexcept;
@@ -130,6 +134,7 @@ private:
     float bounds_radius_ = 0.0f;
     std::vector<Vertex> cpu_vertices_;
     std::vector<std::uint32_t> cpu_indices_;
+    std::uint64_t revision_ = 0;
 
     void recomputeBounds(std::span<const Vertex> vertices) noexcept;
 };

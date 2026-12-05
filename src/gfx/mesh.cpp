@@ -47,6 +47,7 @@ Mesh::Mesh(rhi::Device& device, std::span<const Vertex> vertices,
     // CPU 副本：SDF/导航等 CPU 处理需要与 GPU 一致的几何
     cpu_vertices_.assign(vertices.begin(), vertices.end());
     cpu_indices_.assign(indices.begin(), indices.end());
+    ++revision_;
     recomputeBounds(vertices);
     OW_LOG_INFO("网格已上传：{} 顶点，{} 索引{}", vertices.size(), indices.size(),
                 dynamic ? "（动态）" : "");
@@ -275,6 +276,7 @@ void Mesh::updateVertices(std::span<const Vertex> vertices) {
     }
     vertex_buffer_->update(std::as_bytes(vertices));
     std::copy(vertices.begin(), vertices.end(), cpu_vertices_.begin());
+    ++revision_;
     recomputeBounds(vertices);
 }
 
@@ -354,6 +356,7 @@ bool Mesh::uploadVertexRange(std::uint32_t offset, std::span<const Vertex> verti
                                     offset * static_cast<std::uint32_t>(sizeof(Vertex)));
     }
     std::copy(vertices.begin(), vertices.end(), cpu_vertices_.begin() + offset);
+    ++revision_;
     return true;
 }
 
@@ -372,6 +375,7 @@ bool Mesh::uploadIndexRange(std::uint32_t offset, std::span<const std::uint32_t>
                                    offset * static_cast<std::uint32_t>(sizeof(std::uint32_t)));
     }
     std::copy(indices.begin(), indices.end(), cpu_indices_.begin() + offset);
+    ++revision_;
     return true;
 }
 
@@ -381,6 +385,7 @@ void Mesh::finalizeStreamed(std::uint32_t vertex_count, std::uint32_t index_coun
     }
     vertex_count_ = vertex_count;
     index_count_ = index_count;
+    ++revision_;
     // 包围盒只统计被索引引用的顶点：未引用顶点不参与绘制，
     // 也避免大网格 finalize 时对全部顶点做 O(N) 扫描。
     glm::vec3 min_position(std::numeric_limits<float>::max());
@@ -417,6 +422,7 @@ void Mesh::updateGeometry(std::span<const Vertex> vertices,
     index_count_ = static_cast<std::uint32_t>(indices.size());
     cpu_vertices_.assign(vertices.begin(), vertices.end());
     cpu_indices_.assign(indices.begin(), indices.end());
+    ++revision_;
     recomputeBounds(vertices);
 }
 
