@@ -429,6 +429,11 @@ if(BUILD_TESTING)
     )
     add_test(NAME test_sdf_gi COMMAND test_sdf_gi)
 
+    add_executable(test_scene_sdf tests/test_scene_sdf.cpp)
+    target_link_libraries(test_scene_sdf PRIVATE ow_engine)
+    target_compile_options(test_scene_sdf PRIVATE ${OW_WARNINGS})
+    add_test(NAME test_scene_sdf COMMAND test_scene_sdf)
+
     add_executable(test_mesh_sdf tests/test_mesh_sdf.cpp)
     target_link_libraries(test_mesh_sdf PRIVATE ow_engine)
     target_compile_options(test_mesh_sdf PRIVATE ${OW_WARNINGS})

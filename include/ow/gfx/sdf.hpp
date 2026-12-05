@@ -37,4 +37,19 @@ struct SdfVolume {
                                      std::uint32_t resolution,
                                      const glm::vec3& albedo = glm::vec3(0.8f));
 
+// 场景 SDF 的单网格实例（顶点/索引 + 世界变换 + 反照率）
+struct SdfMeshInstance {
+    std::span<const Vertex> vertices_{};
+    std::span<const std::uint32_t> indices_{};
+    glm::mat4 transform_{1.0f};
+    glm::vec3 albedo_{0.8f};
+};
+
+// 多网格合并 SDF：逐体素取所有实例表面的最近距离；
+// GBA 记录最近实例的 albedo，供 GI 反弹按表面颜色着色。
+[[nodiscard]] SdfVolume buildSceneSdf(std::span<const SdfMeshInstance> instances,
+                                      const glm::vec3& bounds_min,
+                                      const glm::vec3& bounds_max,
+                                      std::uint32_t resolution);
+
 } // namespace ow::gfx

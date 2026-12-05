@@ -54,12 +54,27 @@ std::pair<std::vector<ow::gfx::Vertex>, std::vector<std::uint32_t>> makeCubeAt(
     return {vertices, indices};
 }
 
+std::pair<std::vector<ow::gfx::Vertex>, std::vector<std::uint32_t>> makeGroundPlane() {
+    std::vector<ow::gfx::Vertex> vertices(4);
+    vertices[0].position_ = {-10.0f, 0.0f, -10.0f};
+    vertices[1].position_ = {10.0f, 0.0f, -10.0f};
+    vertices[2].position_ = {10.0f, 0.0f, 10.0f};
+    vertices[3].position_ = {-10.0f, 0.0f, 10.0f};
+    const std::vector<std::uint32_t> indices = {0, 1, 2, 0, 2, 3};
+    return {vertices, indices};
+}
+
+// 多网格合并 SDF：地面（白）+ 立方体（albedo 可变）
 std::shared_ptr<ow::gfx::Texture> makeSdfTexture(ow::rhi::Device& device,
                                                  const glm::vec3& albedo) {
     auto [vertices, indices] = makeCubeAt(glm::vec3(0.0f, 1.0f, 0.0f));
-    const ow::gfx::SdfVolume volume = ow::gfx::buildMeshSdf(
-        vertices, indices, glm::vec3(kSdfMin), glm::vec3(kSdfMin + kSdfSize),
-        kSdfResolution, albedo);
+    auto [ground_vertices, ground_indices] = makeGroundPlane();
+    std::vector<ow::gfx::SdfMeshInstance> instances;
+    instances.push_back(ow::gfx::SdfMeshInstance{ground_vertices, ground_indices,
+                                                 glm::mat4(1.0f), glm::vec3(1.0f)});
+    instances.push_back(ow::gfx::SdfMeshInstance{vertices, indices, glm::mat4(1.0f), albedo});
+    const ow::gfx::SdfVolume volume = ow::gfx::buildSceneSdf(
+        instances, glm::vec3(kSdfMin), glm::vec3(kSdfMin + kSdfSize), kSdfResolution);
     ow::rhi::TextureDesc desc{};
     desc.size_ = {kSdfResolution, kSdfResolution};
     desc.format_ = ow::rhi::TextureFormat::Rgba32Float;
@@ -137,13 +152,15 @@ int main() {
         };
 
         // 基线：白色 albedo SDF（GI 反弹为白色）
-        renderer.setSdfTexture(makeSdfTexture(*device, glm::vec3(1.0f)));
+        renderer.setSceneSdf(makeSdfTexture(*device, glm::vec3(1.0f)), glm::vec3(-8.0f),
+                             glm::vec3(8.0f));
         render_frame();
         device->readTexture(*color_target, pixels);
         const std::vector<std::byte> white_sdf = pixels;
 
         // 对比：红色 albedo SDF（GI 反弹染红）
-        renderer.setSdfTexture(makeSdfTexture(*device, glm::vec3(1.0f, 0.0f, 0.0f)));
+        renderer.setSceneSdf(makeSdfTexture(*device, glm::vec3(1.0f, 0.0f, 0.0f)),
+                             glm::vec3(-8.0f), glm::vec3(8.0f));
         render_frame();
         device->readTexture(*color_target, pixels);
 

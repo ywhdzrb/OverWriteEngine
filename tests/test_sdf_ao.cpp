@@ -138,7 +138,8 @@ int main() {
         sdf_desc.volume_ = true;
         sdf_desc.depth_ = kSdfResolution;
         sdf_desc.generateMipmaps_ = false;
-        renderer.setSdfTexture(std::make_shared<gfx::Texture>(device->createTexture(sdf_desc)));
+        renderer.setSceneSdf(std::make_shared<gfx::Texture>(device->createTexture(sdf_desc)),
+                             glm::vec3(-8.0f), glm::vec3(8.0f));
 
         render_frame();
         device->readTexture(*color_target, pixels);

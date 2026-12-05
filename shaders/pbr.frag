@@ -19,6 +19,8 @@ layout(set = 0, binding = 0) uniform FrameUniforms {
     mat4 light_view_projection[4];  // 每级联光源投影（已含图集象限映射）
     vec4 shadow_params;  // x = 启用, y = bias, z = 1/图集尺寸, w = 级联数
     vec4 cascade_splits;  // 各联末端距离（世界单位）
+    vec4 sdf_bounds_min;   // 场景 SDF 世界包围盒最小
+    vec4 sdf_bounds_size;  // 场景 SDF 世界包围盒尺寸
 } frame;
 
 layout(set = 1, binding = 0) uniform sampler2D albedo_texture;
@@ -33,9 +35,7 @@ layout(set = 13, binding = 0) uniform sampler3D sdf_texture;
 
 // 场景 SDF 采样（阶段 1：世界范围固定 [-8, 8]^3）
 float sampleSceneSdf(vec3 world_position) {
-    const vec3 kMin = vec3(-8.0);
-    const vec3 kSize = vec3(16.0);
-    const vec3 uv = (world_position - kMin) / kSize;
+    const vec3 uv = (world_position - frame.sdf_bounds_min.xyz) / frame.sdf_bounds_size.xyz;
     if (any(lessThan(uv, vec3(0.0))) || any(greaterThan(uv, vec3(1.0)))) {
         return 1000.0;
     }
@@ -45,9 +45,7 @@ float sampleSceneSdf(vec3 world_position) {
 
 // 场景 SDF 命中点的表面反照率（GBA）
 vec3 sampleSceneSdfAlbedo(vec3 world_position) {
-    const vec3 kMin = vec3(-8.0);
-    const vec3 kSize = vec3(16.0);
-    const vec3 uv = (world_position - kMin) / kSize;
+    const vec3 uv = (world_position - frame.sdf_bounds_min.xyz) / frame.sdf_bounds_size.xyz;
     return texture(sdf_texture, uv).gba;
 }
 

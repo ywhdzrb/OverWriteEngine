@@ -1219,6 +1219,8 @@ void Renderer::uploadFrameUniforms(const Camera& camera) {
                                        1.0f / static_cast<float>(kShadowAtlasSize),
                                        static_cast<float>(kCascadeCount));
     uniforms.cascade_splits_ = cascade_splits_;
+    uniforms.sdf_bounds_min_ = glm::vec4(sdf_bounds_min_, 0.0f);
+    uniforms.sdf_bounds_size_ = glm::vec4(sdf_bounds_size_, 0.0f);
 
     auto& buffer = frame_uniforms_[device_.frameSlot()];
     buffer->update(std::as_bytes(std::span(&uniforms, 1)));

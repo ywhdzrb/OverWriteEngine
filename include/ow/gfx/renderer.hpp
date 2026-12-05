@@ -146,9 +146,15 @@ public:
     // 调试：读回某实体最近一次 GPU 剔除的可见 cluster 数（需 waitIdle 后调用）
     [[nodiscard]] std::uint32_t debugClusterVisibleCount(life::Handle<scene::Entity> handle);
 
-    // 场景 SDF（3D 纹理，R 通道 = 世界空间距离；世界范围固定 [-8, 8]^3）。
-    // 空指针恢复默认（无遮蔽）距离纹理。
-    void setSdfTexture(std::shared_ptr<Texture> texture) { sdf_texture_ = std::move(texture); }
+    // 场景 SDF（3D 纹理，R 通道 = 世界空间距离；GBA = albedo）。
+    // bounds 为生成 SDF 时的世界包围盒，采样时映射到纹理坐标。
+    // 空纹理恢复默认（无遮蔽）距离纹理。
+    void setSceneSdf(std::shared_ptr<Texture> texture, const glm::vec3& bounds_min,
+                     const glm::vec3& bounds_max) {
+        sdf_texture_ = std::move(texture);
+        sdf_bounds_min_ = bounds_min;
+        sdf_bounds_size_ = glm::max(bounds_max - bounds_min, glm::vec3(1e-5f));
+    }
 
     // 生成 cluster 遮挡剔除用的 HZB（32x32 缩减深度）。
     // 必须在场景 pass 的 endPass 之后、该深度目标被下一帧复用之前调用。
@@ -183,8 +189,10 @@ private:
         std::array<glm::mat4, 4> light_view_projections_{};  // 每级联光源投影（含图集映射）
         glm::vec4 shadow_params_;    // x = 启用, y = bias, z = 1/图集尺寸, w = 级联数
         glm::vec4 cascade_splits_;   // 各联末端距离（世界单位）
+        glm::vec4 sdf_bounds_min_;   // 场景 SDF 世界包围盒最小（xyz）
+        glm::vec4 sdf_bounds_size_;  // 场景 SDF 世界包围盒尺寸（xyz）
     };
-    static_assert(sizeof(FrameUniforms) == 416, "帧 uniform 必须按 std140 对齐");
+    static_assert(sizeof(FrameUniforms) == 448, "帧 uniform 必须按 std140 对齐");
 
     // 每实体推送常量（112 字节，低于 Vulkan 保底 128）
     // 不同着色模型复用同一布局：
@@ -295,6 +303,8 @@ private:
     std::unique_ptr<rhi::Pipeline> cluster_hzb_pipeline_;
     std::unique_ptr<rhi::Buffer> cluster_hzb_buffer_;
     std::shared_ptr<Texture> sdf_texture_;  // 场景 SDF（默认 1x1x1 远距离 = 无遮蔽）
+    glm::vec3 sdf_bounds_min_{0.0f};
+    glm::vec3 sdf_bounds_size_{1.0f};
     std::vector<std::unique_ptr<rhi::Buffer>> cluster_planes_buffers_;
     std::unordered_map<life::Handle<scene::Entity>, ClusterGpuResources, EntityHandleHash>
         cluster_resources_;
