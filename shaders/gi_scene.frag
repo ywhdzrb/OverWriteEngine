@@ -57,12 +57,21 @@ void main() {
     const vec3 normal = vec3(0.0, 1.0, 0.0);
     const vec3 tangent = vec3(1.0, 0.0, 0.0);
     const vec3 bitangent = vec3(0.0, 0.0, 1.0);
-    // 每帧单方向随机抖动（路径追踪式采样）：时间累积收敛到半球期望值
-    const float jitter = push.frame_seed * 1.6180339;
-    const float angle = jitter * 6.2831853;
-    const vec3 direction =
-        normalize(normal + tangent * cos(angle) * 0.55 + bitangent * sin(angle) * 0.55);
-    const vec3 gi = sdfTraceOnce(world, direction);
+    // 每帧 4 个随机半球方向（余弦加权平均）；起点沿法线偏移避免自命中
+    const vec3 origin = world + normal * 0.4;
+    vec3 sum = vec3(0.0);
+    for (int k = 0; k < 4; ++k) {
+        const float seed = push.frame_seed + float(k) * 0.25;
+        const float r1 = fract(seed * 0.6180339 + 0.5);
+        const float r2 = fract(seed * 0.3819660 + 0.25);
+        const float cos_theta = sqrt(1.0 - r1);
+        const float sin_theta = sqrt(r1);
+        const float phi = 6.2831853 * r2;
+        const vec3 direction = normalize(tangent * cos(phi) * sin_theta +
+                                         bitangent * sin(phi) * sin_theta + normal * cos_theta);
+        sum += sdfTraceOnce(origin, direction);
+    }
+    const vec3 gi = sum * 0.25;
     color0 = vec4(0.0, 0.0, 0.0, 1.0);
     gi_color = vec4(gi, 1.0);
 }

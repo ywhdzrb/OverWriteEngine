@@ -169,6 +169,8 @@ int main() {
 
         std::vector<std::byte> gi_pixels;
         std::vector<std::byte> first_gi_pixels;
+        std::vector<std::vector<float>> single_frame_series;  // 每帧单帧 GI（R 通道）
+        std::vector<std::vector<float>> accumulated_series;  // 每帧累积输出（R 通道）
         for (int frame = 0; frame < kFrames; ++frame) {
             // 1. MRT 渲染 GI 到 gi_target
             device->beginFrame();
@@ -217,6 +219,17 @@ int main() {
             }
             device->endFrame();
             device->waitIdle();
+            // 记录逐像素时间序列（单帧 GI 与累积输出）
+            single_frame_series.emplace_back(kSize * kSize);
+            accumulated_series.emplace_back(kSize * kSize);
+            std::vector<std::byte> accumulated_pixels;
+            device->readTexture(*output, accumulated_pixels);
+            for (std::size_t i = 0; i < kSize * kSize; ++i) {
+                single_frame_series.back()[i] =
+                    static_cast<float>(gi_pixels[i * 4]) / 255.0f;
+                accumulated_series.back()[i] =
+                    static_cast<float>(accumulated_pixels[i * 4]) / 255.0f;
+            }
         }
 
         device->readTexture(*history_a, gi_pixels);
@@ -249,9 +262,30 @@ int main() {
         std::printf("[INFO] GI 首帧标准差=%.2f 最终标准差=%.2f 能量 %.0f -> %.0f\n",
                     first_stddev, final_stddev, first_energy, final_energy);
         check(final_energy > 0.0, "MRT 第二附件输出真实 SDF GI（非零）");
-        // 如实：真实场景的 GI 抖动幅度小，累积后方差未显著下降；
-        // 累积数学本身已由 test_gi_accumulation 验证（30.17 -> 3.15）。
         check(std::isfinite(final_stddev), "累积输出有限（无 NaN/Inf）");
+
+        // 逐像素时间方差：累积输出应显著低于单帧 GI（时间降噪）
+        const auto temporal_variance = [&](const std::vector<std::vector<float>>& series) {
+            double total = 0.0;
+            for (std::size_t pixel = 0; pixel < kSize * kSize; ++pixel) {
+                double sum = 0.0;
+                double sum_sq = 0.0;
+                for (const auto& frame : series) {
+                    const double value = frame[pixel];
+                    sum += value;
+                    sum_sq += value * value;
+                }
+                const double count = static_cast<double>(series.size());
+                total += sum_sq / count - (sum / count) * (sum / count);
+            }
+            return total / static_cast<double>(kSize * kSize);
+        };
+        const double single_variance = temporal_variance(single_frame_series);
+        const double accumulated_variance = temporal_variance(accumulated_series);
+        std::printf("[INFO] 逐像素时间方差：单帧 %.5f -> 累积 %.5f\n", single_variance,
+                    accumulated_variance);
+        check(accumulated_variance < single_variance * 0.5,
+              "32 帧累积后逐像素时间方差下降 >50%（时间降噪）");
 
         if (g_failures == 0) {
             std::printf("[OK] gi_scene_mrt 全部用例通过\n");
