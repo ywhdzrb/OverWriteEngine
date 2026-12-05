@@ -759,6 +759,99 @@ int main() {
             check(measured4 > 1.05, "HDR GI 超过 8 位上限（线性 1.0）");
         }
 
+        // 8. 屏外辐射源：红色 SDF-only 外壳（不在渲染场景中、位于相机视锥外）
+        //    向可见地面投射红色间接光。单次反弹的入射辐射应等于外壳辐射亮度 4.0。
+        {
+            GeometryData floor_geometry = makePlaneData(4.0f);
+            GeometryData shell_geometry = makeCubeData();
+            for (std::size_t i = 0; i + 2 < shell_geometry.indices_.size(); i += 3) {
+                std::swap(shell_geometry.indices_[i + 1], shell_geometry.indices_[i + 2]);
+            }
+            const glm::mat4 shell_transform = glm::scale(glm::mat4(1.0f), glm::vec3(4.0f));
+            const glm::vec3 shell_radiance{4.0f, 0.0f, 0.0f};
+            const glm::vec3 sdf_min{-3.0f};
+            const glm::vec3 sdf_max{3.0f};
+            const gfx::SdfMeshInstance with_shell[] = {
+                {floor_geometry.vertices_, floor_geometry.indices_, glm::mat4(1.0f),
+                 glm::vec3(0.5f)},
+                {shell_geometry.vertices_, shell_geometry.indices_, shell_transform,
+                 shell_radiance}};
+            const gfx::SdfMeshInstance without_shell[] = {
+                {floor_geometry.vertices_, floor_geometry.indices_, glm::mat4(1.0f),
+                 glm::vec3(0.5f)}};
+            const auto build_gi_sdf = [&](const gfx::SdfMeshInstance* instances,
+                                          std::size_t count) {
+                const gfx::SdfVolume volume =
+                    gfx::buildSceneSdf(std::span(instances, count), sdf_min, sdf_max, 32);
+                rhi::TextureDesc desc{};
+                desc.size_ = {32, 32};
+                desc.format_ = rhi::TextureFormat::Rgba32Float;
+                desc.pixels_ = std::as_bytes(std::span(volume.pixels_));
+                desc.volume_ = true;
+                desc.depth_ = 32;
+                desc.generateMipmaps_ = false;
+                return device->createTexture(desc);
+            };
+            const auto shell_sdf = build_gi_sdf(with_shell, 2);
+            const auto empty_sdf = build_gi_sdf(without_shell, 1);
+
+            scene::Scene floor_scene;
+            const auto floor_mesh = std::make_shared<gfx::Mesh>(
+                *device, floor_geometry.vertices_, floor_geometry.indices_);
+            auto floor_material = std::make_shared<gfx::Material>();
+            floor_material->base_color_ = glm::vec3(0.5f);
+            const auto floor_entity = floor_scene.createEntity();
+            floor_scene.getEntity(floor_entity)
+                ->add<gfx::MeshComponent>(floor_mesh, floor_material, "floor", "floor");
+
+            gfx::Camera floor_camera;
+            floor_camera.setPerspective(55.0f, 0.1f, 20.0f);
+            floor_camera.setAspectRatio(1.0f);
+            floor_camera.setPosition({0.0f, 2.0f, 2.5f});
+            floor_camera.setTarget({0.0f, 0.0f, 0.0f});
+            const glm::mat4 floor_vp =
+                floor_camera.projectionMatrix() * floor_camera.viewMatrix();
+            constexpr int kOffscreenFrames = 64;
+            const std::uint32_t floor_center = (kSize / 2U) * kSize + kSize / 2U;
+
+            const auto run_offscreen = [&](rhi::Texture& sdf_texture) {
+                gfx::GiPass pass(*device, OW_SHADER_DIR, {kSize, kSize});
+                pass.setBounceCount(1);
+                for (int frame = 0; frame < kOffscreenFrames; ++frame) {
+                    device->beginFrame();
+                    {
+                        rhi::CommandList& cmd = device->commandList();
+                        rhi::RenderTarget* targets[] = {color_target.get()};
+                        rhi::RenderPassDesc pass_desc{};
+                        pass_desc.color_targets_ = targets;
+                        pass_desc.depth_target_ = depth_target.get();
+                        cmd.beginPass(pass_desc);
+                        (void)renderer.render(cmd, {kSize, kSize}, floor_scene, floor_camera);
+                        cmd.endPass();
+                    }
+                    pass.render(device->commandList(), *depth_target, sdf_texture,
+                                sdf_min, sdf_max - sdf_min, floor_vp,
+                                floor_camera.position());
+                    device->endFrame();
+                }
+                device->waitIdle();
+                const std::vector<std::byte> pixels =
+                    readTextureData(*device, pass.result());
+                return glm::vec3(
+                    static_cast<float>(giChannel(pixels, floor_center, 0) / 255.0),
+                    static_cast<float>(giChannel(pixels, floor_center, 1) / 255.0),
+                    static_cast<float>(giChannel(pixels, floor_center, 2) / 255.0));
+            };
+
+            const glm::vec3 lit = run_offscreen(*shell_sdf);
+            const glm::vec3 unlit = run_offscreen(*empty_sdf);
+            std::printf("[INFO] 屏外辐射：有外壳 RGB=(%.3f,%.3f,%.3f)，无外壳 R=%.3f\n",
+                        lit.r, lit.g, lit.b, unlit.r);
+            check(lit.r > 3.2f && lit.r < 4.8f, "屏外红色辐射源向可见地面投射能量");
+            check(lit.g < 0.2f && lit.b < 0.2f, "屏外贡献保持红色");
+            check(unlit.r < 0.2f, "移除屏外外壳后无泄漏能量");
+        }
+
         check(device->validationErrorCount() == 0, "无 Vulkan 验证错误");
 
         if (g_failures == 0) {

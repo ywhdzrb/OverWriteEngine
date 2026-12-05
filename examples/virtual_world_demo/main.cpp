@@ -551,6 +551,8 @@ int main(int argc, char** argv) {
             }
             std::printf("[INFO] 像素差异：%zu 像素（最大通道差 %d），首个差异 (%d,%d)\n",
                         differing_pixels, max_delta, first_x, first_y);
+            const double first_frame_ms =
+                main_thread_ms.empty() ? 0.0 : main_thread_ms.front();
             std::sort(main_thread_ms.begin(), main_thread_ms.end());
             const double median_ms =
                 main_thread_ms.empty() ? 0.0 : main_thread_ms[main_thread_ms.size() / 2];
@@ -559,8 +561,11 @@ int main(int argc, char** argv) {
                     ? 0.0
                     : main_thread_ms[std::min(main_thread_ms.size() - 1,
                                               main_thread_ms.size() * 95U / 100U)];
-            std::printf("[INFO] 主线程帧耗时：中位 %.3f ms，p95 %.3f ms，最大 %.3f ms\n",
-                        median_ms, p95_ms, main_thread_ms.empty() ? 0.0 : main_thread_ms.back());
+            std::printf("[INFO] 主线程帧耗时：首帧 %.3f ms，中位 %.3f ms，p95 %.3f ms，"
+                        "最大 %.3f ms\n",
+                        first_frame_ms, median_ms, p95_ms,
+                        main_thread_ms.empty() ? 0.0 : main_thread_ms.back());
+            check(first_frame_ms < 5.0, "首帧上传/构建不阻塞（<5ms）");
             check(median_ms < 8.0, "主线程中位帧耗时 < 8ms");
             check(p95_ms < 80.0, "主线程 p95 帧耗时 < 80ms（含 SDF 上传尖峰）");
             if (options.validation) {
