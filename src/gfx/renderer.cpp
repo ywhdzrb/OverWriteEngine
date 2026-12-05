@@ -657,6 +657,18 @@ void Renderer::setSunDirection(const glm::vec3& direction) noexcept {
     sun_direction_ = length > 1e-6f ? direction / length : glm::vec3{0.0f, 1.0f, 0.0f};
 }
 
+void Renderer::setShadowDistance(float distance) {
+    shadow_distance_ = std::max(distance, 1.0f);
+}
+
+float Renderer::shadowDistance() const noexcept {
+    return shadow_distance_;
+}
+
+glm::vec4 Renderer::cascadeSplits() const noexcept {
+    return cascade_splits_;
+}
+
 void Renderer::setSunColor(const glm::vec3& color, float intensity) noexcept {
     sun_color_ = color;
     sun_intensity_ = std::max(intensity, 0.0f);
@@ -1443,9 +1455,15 @@ void Renderer::renderShadow(rhi::CommandList& commands, const scene::Scene& scen
 
     // 级联分割与光源正交矩阵：4 级级联映射到 4096 图集的 4 个象限
     const float near_plane = std::max(camera.nearPlane(), 0.05f);
-    const float far_plane = std::max(camera.farPlane(), near_plane + 1.0f);
-    const std::vector<float> splits =
+    // CSM 覆盖收敛：与相机 far 解耦，只覆盖 shadow_distance_（远平面外不投影阴影）
+    const float far_plane =
+        std::min(std::max(camera.farPlane(), near_plane + 1.0f), shadow_distance_);
+    std::vector<float> splits =
         computeCascadeSplits(near_plane, far_plane, kCascadeCount, 0.75f);
+    // 级联边界按 1 世界单位向上量化：相机微移不改变级联范围，稳定阴影分辨率
+    for (float& split : splits) {
+        split = std::min(std::ceil(split), far_plane);
+    }
     const glm::vec3 forward = glm::normalize(camera.target() - camera.position());
     const glm::vec2 quadrant_offsets[kCascadeCount] = {
         {-0.5f, -0.5f}, {0.5f, -0.5f}, {-0.5f, 0.5f}, {0.5f, 0.5f}};

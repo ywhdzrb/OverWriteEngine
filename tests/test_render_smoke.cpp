@@ -804,6 +804,67 @@ int main() {
                         reflection_blue);
         }
 
+        // 探针方向编码：6 面各放一个不同颜色的立方体，验证 cubemap→equirect 映射
+        {
+            ow::scene::Scene directional_scene;
+            const auto add_directional_cube = [&](glm::vec3 position, glm::vec3 color) {
+                const auto mat = std::make_shared<ow::gfx::Material>();
+                mat->base_color_ = color;
+                const auto handle = directional_scene.createEntity();
+                ow::scene::Entity* entity = directional_scene.getEntity(handle);
+                entity->transform().position_ = position;
+                entity->transform().scale_ = glm::vec3(2.0f);
+                entity->add<ow::gfx::MeshComponent>(cube, mat, "cube", "x");
+            };
+            add_directional_cube({5.0f, 0.0f, 0.0f}, {0.9f, 0.05f, 0.05f});   // +X 红
+            add_directional_cube({-5.0f, 0.0f, 0.0f}, {0.05f, 0.9f, 0.05f});  // -X 绿
+            add_directional_cube({0.0f, 5.0f, 0.0f}, {0.05f, 0.05f, 0.9f});   // +Y 蓝
+            add_directional_cube({0.0f, -5.0f, 0.0f}, {0.9f, 0.9f, 0.05f});   // -Y 黄
+            add_directional_cube({0.0f, 0.0f, 5.0f}, {0.05f, 0.9f, 0.9f});    // +Z 青
+            add_directional_cube({0.0f, 0.0f, -5.0f}, {0.9f, 0.05f, 0.9f});   // -Z 品红
+
+            ow::rhi::RenderTargetDesc dir_color_desc{};
+            dir_color_desc.size_ = {128, 128};
+            dir_color_desc.format_ = ow::rhi::RenderTargetFormat::Bgra8Srgb;
+            const auto dir_color = device->createRenderTarget(dir_color_desc);
+            ow::rhi::RenderTargetDesc dir_depth_desc{};
+            dir_depth_desc.size_ = {128, 128};
+            dir_depth_desc.format_ = ow::rhi::RenderTargetFormat::Depth32Float;
+            const auto dir_depth = device->createRenderTarget(dir_depth_desc);
+            const auto directional_probe = renderer.captureEnvironmentProbe(
+                directional_scene, glm::vec3(0.0f), *dir_color, *dir_depth, 128);
+            std::vector<std::byte> equirect_pixels;
+            device->readTexture(directional_probe->rhiTexture(), equirect_pixels);
+            const auto equirect_pixel = [&](int x, int y) {
+                const std::size_t index = (static_cast<std::size_t>(y) * 256 + x) * 4;
+                return std::array<int, 3>{static_cast<int>(equirect_pixels[index]),
+                                          static_cast<int>(equirect_pixels[index + 1]),
+                                          static_cast<int>(equirect_pixels[index + 2])};
+            };
+            // 方向 → equirect 像素：+X(u=0.5,v=0.5), -X(u=0/1), +Z(0.75), -Z(0.25),
+            // +Y(v=0 顶部), -Y(v=1 底部)
+            const auto px_x = equirect_pixel(128, 64);
+            const auto px_neg_x = equirect_pixel(2, 64);
+            const auto px_z = equirect_pixel(192, 64);
+            const auto px_neg_z = equirect_pixel(64, 64);
+            const auto px_y = equirect_pixel(128, 2);
+            const auto px_neg_y = equirect_pixel(128, 126);
+            check(px_x[0] > px_x[1] + 30 && px_x[0] > px_x[2] + 30, "capture +X 面为红色");
+            check(px_neg_x[1] > px_neg_x[0] + 30 && px_neg_x[1] > px_neg_x[2] + 30,
+                  "capture -X 面为绿色");
+            check(px_z[1] > px_z[0] + 30 && px_z[2] > px_z[0] + 30, "capture +Z 面为青色");
+            check(px_neg_z[0] > px_neg_z[1] + 30 && px_neg_z[2] > px_neg_z[1] + 30,
+                  "capture -Z 面为品红");
+            check(px_y[2] > px_y[0] + 30 && px_y[2] > px_y[1] + 30, "capture +Y 面为蓝色");
+            check(px_neg_y[0] > px_neg_y[2] + 30 && px_neg_y[1] > px_neg_y[2] + 30,
+                  "capture -Y 面为黄色");
+            std::printf("[OK] render_smoke 探针方向编码：+X(%d,%d,%d) -X(%d,%d,%d) "
+                        "+Z(%d,%d,%d) -Z(%d,%d,%d) +Y(%d,%d,%d) -Y(%d,%d,%d)\n",
+                        px_x[0], px_x[1], px_x[2], px_neg_x[0], px_neg_x[1], px_neg_x[2],
+                        px_z[0], px_z[1], px_z[2], px_neg_z[0], px_neg_z[1], px_neg_z[2],
+                        px_y[0], px_y[1], px_y[2], px_neg_y[0], px_neg_y[1], px_neg_y[2]);
+        }
+
         // 透明实例：2 个重叠的半透明红色立方体，像素应为背景与物体色的混合
         {
             ow::scene::Scene transparent_scene;
@@ -1293,6 +1354,20 @@ int main() {
             }
             check(darker > 0, "阴影使部分物体变暗");
             std::printf("[OK] render_smoke 阴影：变暗像素 %d/%d\n", darker, sampled_pixels);
+            // CSM 收敛回归：splits 与相机 far 解耦、末级 <= shadowDistance、边界整米量化
+            check(std::abs(renderer.shadowDistance() - 80.0f) < 1e-3f, "默认阴影距离 80");
+            const glm::vec4 split_values = renderer.cascadeSplits();
+            check(split_values.w <= renderer.shadowDistance() + 1e-3f,
+                  "末级级联不超过阴影距离（与相机 far 解耦）");
+            check(split_values.x > 0.0f && split_values.x < split_values.y &&
+                      split_values.y < split_values.z && split_values.z <= split_values.w,
+                  "级联末端距离单调递增");
+            check(std::abs(split_values.x - std::round(split_values.x)) < 1e-3f,
+                  "级联边界按整米量化");
+            std::printf("[OK] render_smoke CSM 收敛：splits=(%.0f,%.0f,%.0f,%.0f)，"
+                        "shadowDistance=%.0f\n",
+                        split_values.x, split_values.y, split_values.z, split_values.w,
+                        renderer.shadowDistance());
         }
 
         // 流送路径：加载分块后实体可见，卸载后回到背景

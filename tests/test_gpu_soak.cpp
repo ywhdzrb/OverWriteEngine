@@ -48,7 +48,7 @@ const std::string kDir = "/tmp/opencode/gpu_soak_cells";
 constexpr int kCells = 8;
 constexpr int kEntitiesPerCell = 256;
 constexpr float kCellSpacing = 100.0f;
-constexpr int kFrames = 300;
+constexpr int kFrames = 600;
 constexpr int kSwitchInterval = 40;
 
 // 进程 RSS（字节）；Linux /proc/self/status VmRSS
@@ -185,9 +185,12 @@ int main() {
                                    std::chrono::steady_clock::now() - start)
                                    .count());
         }
-        // 循环结束后等待在途流送完成，再补渲染一帧（验证稳态仍可出图）
+        // 循环结束后等待在途流送完成；先渲染一帧触发最终块切换并等它加载，
+        // 再渲染同块稳定帧验证稳态（600 帧时最后切换落在块 0，需两段等待）
         streamer.waitAll();
-        const ow::gfx::RendererStats final_stats = render_frame(kFrames + 40);
+        (void)render_frame(kFrames + 40);
+        streamer.waitAll();
+        const ow::gfx::RendererStats final_stats = render_frame(kFrames + 41);
         const std::size_t rss_at_end = currentRssBytes();
         const std::uint64_t gpu_memory_at_end = device->allocatedMemoryBytes();
 

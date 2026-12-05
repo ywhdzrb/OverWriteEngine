@@ -61,6 +61,13 @@ public:
     [[nodiscard]] RendererStats render(rhi::CommandList& commands, rhi::Extent2D extent,
                                        const scene::Scene& scene, const Camera& camera);
 
+    // CSM 覆盖距离（世界单位）：级联 splits 与相机 far 解耦，far 之外不投影。
+    // 默认 80；降低提高近处阴影分辨率，提高扩大覆盖范围。
+    void setShadowDistance(float distance);
+    [[nodiscard]] float shadowDistance() const noexcept;
+    // 最近一帧的级联末端距离（x/y/z/w，世界单位；调试/测试用）
+    [[nodiscard]] glm::vec4 cascadeSplits() const noexcept;
+
     // 方向光：sun_direction 为"从场景指向太阳"的单位方向（内部归一化）
     void setSunDirection(const glm::vec3& direction) noexcept;
     void setSunColor(const glm::vec3& color, float intensity) noexcept;
@@ -291,6 +298,7 @@ private:
     glm::mat4 light_view_projection_{1.0f};  // 阴影 pass 当前级联矩阵（临时）
     std::array<glm::mat4, kCascadeCount> cascade_matrices_{};
     glm::vec4 cascade_splits_{0.0f};
+    float shadow_distance_ = 80.0f;
     std::optional<rhi::RenderTargetFormat> scene_format_;
     bool shadow_ready_ = false;
     Material default_material_;
