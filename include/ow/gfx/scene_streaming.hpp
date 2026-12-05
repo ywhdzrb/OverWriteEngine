@@ -16,6 +16,7 @@
 
 #include <cstddef>
 #include <exception>
+#include <functional>
 #include <memory>
 #include <string>
 #include <utility>
@@ -60,11 +61,16 @@ public:
     SceneStreamer(SceneStreamer&&) = delete;
     SceneStreamer& operator=(SceneStreamer&&) = delete;
 
+    // 后台资产准备：在加载器工作线程调用，返回一个在主线程执行的注册闭包。
+    // 约定：回调内只做纯 CPU 准备（读文件/生成几何），不得触碰 GPU/AssetManager；
+    // 返回的闭包在主线程创建 GPU 资源并注册，随后才解析实体资产引用。
+    using AssetPrepareFn = std::function<std::function<void(asset::AssetManager&)>()>;
+
     // 注册分块（仅登记，不加载）。
     // owned_assets 为分块独占的资产名：卸载时从 AssetManager 移除，
-    // 最后一个引用释放即回收；重新进入该分块前需由应用重新注册。
+    // 最后一个引用释放即回收；prepare 在每次进入分块时自动重建资产。
     void addCell(const glm::vec3& center, float radius, std::string scene_file,
-                 std::vector<std::string> owned_assets = {});
+                 std::vector<std::string> owned_assets = {}, AssetPrepareFn prepare = {});
     [[nodiscard]] std::size_t cellCount() const noexcept;
 
     // 主线程每帧调用：相机位置 → 加载/预加载/卸载决策。
@@ -105,6 +111,9 @@ private:
         std::vector<life::Handle<scene::Entity>> entities_;
         // 分块独占资产（卸载时从 AssetManager 移除）
         std::vector<std::string> owned_assets_;
+        // 后台准备的资产注册闭包（主线程挂载前执行）
+        AssetPrepareFn prepare_;
+        std::function<void(asset::AssetManager&)> pending_assets_;
     };
 
     // 每次 update 的自适应提交预算上限：待解析队列越长提交越多，

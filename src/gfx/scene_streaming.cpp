@@ -33,12 +33,13 @@ SceneStreamer::~SceneStreamer() {
 }
 
 void SceneStreamer::addCell(const glm::vec3& center, float radius, std::string scene_file,
-                            std::vector<std::string> owned_assets) {
+                            std::vector<std::string> owned_assets, AssetPrepareFn prepare) {
     auto cell = std::make_unique<Cell>();
     cell->center_ = center;
     cell->radius_ = radius;
     cell->scene_file_ = std::move(scene_file);
     cell->owned_assets_ = std::move(owned_assets);
+    cell->prepare_ = std::move(prepare);
     cells_.push_back(std::move(cell));
 }
 
@@ -74,7 +75,11 @@ void SceneStreamer::update(const glm::vec3& camera_position, float load_radius,
             if (cell.state_ == CellState::Unloaded) {
                 cell.state_ = CellState::Queued;  // 进入优先级队列
             } else if (cell.state_ == CellState::Preloaded && cell.specs_ != nullptr) {
-                // 预加载命中：解析已完成，直接挂载（无需后台等待）
+                // 预加载命中：先执行后台准备的资产注册闭包，再挂载
+                if (cell.pending_assets_) {
+                    cell.pending_assets_(assets_);
+                    cell.pending_assets_ = {};
+                }
                 mount(index, *cell.specs_);
                 cell.specs_.reset();
                 cell.state_ = CellState::Loaded;
@@ -156,11 +161,17 @@ void SceneStreamer::submitPrepare(std::size_t index) {
     Cell* cell = cells_[index].get();
     cell->state_ = CellState::Preloading;
     auto specs = std::make_shared<std::vector<MountSpec>>();
+    auto prepared_assets = std::make_shared<std::function<void(asset::AssetManager&)>>();
     const std::string path = cell->scene_file_;
+    const AssetPrepareFn prepare = cell->prepare_;
 
-    // 后台：解析场景文件为实体模板（纯 CPU，不触碰 Scene/GPU）
+    // 后台：解析场景文件为实体模板（纯 CPU，不触碰 Scene/GPU），
+    // 并执行分块资产准备（同样纯 CPU，返回主线程注册闭包）
     loader_->submit(
-        [specs, path] {
+        [specs, path, prepare, prepared_assets] {
+            if (prepare) {
+                *prepared_assets = prepare();
+            }
             scene::Scene temp;
             scene::loadSceneFile(temp, path);
             temp.forEachEntity([&](life::Handle<scene::Entity>, const scene::Entity& entity) {
@@ -188,7 +199,7 @@ void SceneStreamer::submitPrepare(std::size_t index) {
                 specs->push_back(std::move(spec));
             });
         },
-        [this, index, specs, path](std::exception_ptr error) {
+        [this, index, specs, path, prepared_assets](std::exception_ptr error) {
             Cell& target = *cells_[index];
             if (error) {
                 OW_LOG_ERROR("场景分块加载失败（将重试）：{}", path);
@@ -196,7 +207,13 @@ void SceneStreamer::submitPrepare(std::size_t index) {
                 return;
             }
             target.specs_ = specs;
+            target.pending_assets_ = std::move(*prepared_assets);
             if (target.want_mount_) {
+                // 主线程：先注册分块资产，再解析实体引用并挂载
+                if (target.pending_assets_) {
+                    target.pending_assets_(assets_);
+                    target.pending_assets_ = {};
+                }
                 mount(index, *specs);
                 target.specs_.reset();
                 target.state_ = CellState::Loaded;
@@ -247,6 +264,7 @@ void SceneStreamer::unload(std::size_t index) noexcept {
     }
     cell.entities_.clear();
     cell.specs_.reset();
+    cell.pending_assets_ = {};  // 丢弃未注册的准备结果
     cell.want_mount_ = false;
     cell.state_ = CellState::Unloaded;
     // Pool 延迟回收：立即 collect 释放组件与资产引用（流送卸载的语义要求）
