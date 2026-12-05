@@ -995,13 +995,14 @@ public:
             push_range.size = desc.pushConstantSize_;
             push_stage_flags_ = push_range.stageFlags;
 
-            // set0 = 帧 UBO；set1..7 = 材质/环境/阴影/探针 cube 纹理槽位
-            const VkDescriptorSetLayout layouts[8] = {
-                set0_layout, set1_layout, set1_layout, set1_layout,
-                set1_layout, set1_layout, set1_layout, set1_layout};
+            // set0 = 帧 UBO；set1..10 = 材质/环境/阴影/探针/地形 splat 纹理槽位
+            const VkDescriptorSetLayout layouts[11] = {
+                set0_layout, set1_layout, set1_layout, set1_layout, set1_layout,
+                set1_layout, set1_layout, set1_layout, set1_layout, set1_layout,
+                set1_layout};
             VkPipelineLayoutCreateInfo layout_info{};
             layout_info.sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO;
-            layout_info.setLayoutCount = 8;
+            layout_info.setLayoutCount = 11;
             layout_info.pSetLayouts = layouts;
             if (desc.pushConstantSize_ > 0) {
                 layout_info.pushConstantRangeCount = 1;

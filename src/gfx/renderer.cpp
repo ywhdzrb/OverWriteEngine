@@ -884,10 +884,13 @@ Renderer::PushConstants Renderer::makePushConstants(const Material& material,
     push.params0_ = glm::vec4(material.specular_, material.shininess_, material.uv_scale_.x,
                               material.uv_scale_.y);
     // params1 的 z 槽按模型复用：PBR 存 ao，Toon 存边缘光强度
+    // w 槽：Toon 用 toon_steps；Lambert 地形用 splat 开关（1 = 三层混合）
+    const float params1_w = material.shading_ == ShadingModel::Toon
+                                ? material.toon_steps_
+                                : (material.terrain_splat_ ? 1.0f : 0.0f);
     push.params1_ = glm::vec4(
         material.metallic_, material.roughness_,
-        material.shading_ == ShadingModel::Toon ? material.rim_ : material.ao_,
-        material.toon_steps_);
+        material.shading_ == ShadingModel::Toon ? material.rim_ : material.ao_, params1_w);
     // y = PBR 反射强度（reflectivity，pbr.frag 使用）；z = LOD 过渡进度（<0 禁用，
     // 远级用 -1-fade 编码）；w = 探针 cube 采样标志（0/1），由 drawItem 覆盖
     push.params2_ = glm::vec4(material.alpha_cutoff_, material.reflectivity_, -3.0f,
@@ -906,6 +909,10 @@ void Renderer::bindMaterialTextures(rhi::CommandList& commands, const Material& 
     bindTexture(material.albedo_, white_texture_, rhi::TextureSlot::Albedo);
     bindTexture(material.normal_, normal_texture_, rhi::TextureSlot::Normal);
     bindTexture(material.metallic_roughness_, orm_texture_, rhi::TextureSlot::MetallicRoughness);
+    // 地形 splat 层（未启用时绑定白纹理，保持槽位有效）
+    bindTexture(material.layer1_, white_texture_, rhi::TextureSlot::Layer1);
+    bindTexture(material.layer2_, white_texture_, rhi::TextureSlot::Layer2);
+    bindTexture(material.splat_map_, white_texture_, rhi::TextureSlot::SplatMap);
     commands.bindTexture(environment_texture_->rhiTexture(), rhi::TextureSlot::Environment);
     commands.bindTexture(irradiance_texture_->rhiTexture(), rhi::TextureSlot::Irradiance);
     if (shadow_ready_ && shadow_target_ != nullptr) {

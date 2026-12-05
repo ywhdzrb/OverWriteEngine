@@ -22,6 +22,9 @@ layout(set = 0, binding = 0) uniform FrameUniforms {
 layout(set = 1, binding = 0) uniform sampler2D albedo_texture;
 layout(set = 5, binding = 0) uniform sampler2D irradiance_texture;
 layout(set = 6, binding = 0) uniform sampler2D shadow_texture;
+layout(set = 8, binding = 0) uniform sampler2D layer1_texture;
+layout(set = 9, binding = 0) uniform sampler2D layer2_texture;
+layout(set = 10, binding = 0) uniform sampler2D splat_texture;
 
 layout(push_constant) uniform PushConstants {
     mat4 model;
@@ -111,6 +114,15 @@ void main() {
         discard;
     }
     vec3 albedo = texel.rgb * pc.base_color.rgb * in_color;
+    // 地形 splat：params1.w > 0.5 时按权重图混合两层地表（R=层1、G=层2）
+    if (pc.params1.w > 0.5) {
+        const vec2 splat_uv = in_uv * pc.params0.zw;
+        const vec4 weights = texture(splat_texture, splat_uv);
+        const vec3 layer1 = texture(layer1_texture, splat_uv * 8.0).rgb;
+        const vec3 layer2 = texture(layer2_texture, splat_uv * 16.0).rgb;
+        albedo = mix(albedo, layer1, weights.r);
+        albedo = mix(albedo, layer2, weights.g);
+    }
 
     vec3 normal = normalize(in_normal);
     vec3 light_dir = normalize(frame.sun_direction.xyz);

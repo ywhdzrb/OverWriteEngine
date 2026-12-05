@@ -82,7 +82,10 @@ enum class TextureSlot : std::uint32_t {
     Environment = 3,
     Irradiance = 4,
     Shadow = 5,
-    Probe = 6,  // set7：探针 cube（samplerCube）
+    Probe = 6,     // set7：探针 cube（samplerCube）
+    Layer1 = 7,    // set8：地形 splat 层 1
+    Layer2 = 8,    // set9：地形 splat 层 2
+    SplatMap = 9,  // set10：地形 splat 权重图
 };
 
 // 清屏色（线性空间；sRGB 交换链显示时由后端编码）

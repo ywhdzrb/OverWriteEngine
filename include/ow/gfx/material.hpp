@@ -50,6 +50,13 @@ struct Material {
     // 顶点风摆强度（0 = 静止；树/草用，Lambert/Toon 生效，PBR 不参与）
     float wind_strength_ = 0.0f;
 
+    // 地形 splat：三层地表混合（Lambert）。splat_map 的 R/G 为 layer1/layer2 权重，
+    // 基础 albedo 作为底层。纹理为空时回退默认白纹理。
+    bool terrain_splat_ = false;
+    std::shared_ptr<Texture> layer1_;
+    std::shared_ptr<Texture> layer2_;
+    std::shared_ptr<Texture> splat_map_;
+
     // NPR（Toon）
     float rim_ = 0.6f;        // 边缘光强度
     float toon_steps_ = 3.0f;  // 光照色阶数量

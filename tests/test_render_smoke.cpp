@@ -939,6 +939,87 @@ int main() {
                         still_diff);
         }
 
+        // 地形 splat：splat 图左列权重 0（底层绿）、右列权重 1（层1红）
+        {
+            const auto make_solid_texture = [&](glm::u8vec4 color) {
+                std::vector<std::byte> texels(4 * 4 * 4);
+                for (std::size_t i = 0; i < texels.size(); i += 4) {
+                    texels[i + 0] = static_cast<std::byte>(color.r);
+                    texels[i + 1] = static_cast<std::byte>(color.g);
+                    texels[i + 2] = static_cast<std::byte>(color.b);
+                    texels[i + 3] = std::byte{255};
+                }
+                return ow::gfx::Texture::create(
+                    *device, std::span<const std::byte>(texels.data(), texels.size()), 4, 4);
+            };
+            const auto layer1_texture = make_solid_texture(glm::u8vec4(255, 0, 0, 255));
+            const auto layer2_texture = make_solid_texture(glm::u8vec4(0, 0, 255, 255));
+            // 8x8 权重图：左 4 列为 0、右 4 列为 255（减少线性过滤的边界插值）
+            std::vector<std::byte> splat_texels(8 * 8 * 4);
+            for (int y = 0; y < 8; ++y) {
+                for (int x = 0; x < 8; ++x) {
+                    const std::size_t offset = (static_cast<std::size_t>(y) * 8 + x) * 4;
+                    const std::uint8_t weight = x < 4 ? 0 : 255;
+                    splat_texels[offset + 0] = static_cast<std::byte>(weight);
+                    splat_texels[offset + 1] = std::byte{0};
+                    splat_texels[offset + 2] = std::byte{0};
+                    splat_texels[offset + 3] = std::byte{255};
+                }
+            }
+            const auto splat_texture = ow::gfx::Texture::create(
+                *device, std::span<const std::byte>(splat_texels.data(), splat_texels.size()),
+                8, 8);
+
+            const auto terrain_mesh = ow::gfx::Mesh::createPlane(*device, 20.0f);
+            const auto terrain_material = std::make_shared<ow::gfx::Material>();
+            terrain_material->base_color_ = glm::vec3(0.1f, 0.8f, 0.1f);
+            terrain_material->terrain_splat_ = true;
+            terrain_material->layer1_ = layer1_texture;
+            terrain_material->layer2_ = layer2_texture;
+            terrain_material->splat_map_ = splat_texture;
+            ow::scene::Scene terrain_scene;
+            {
+                const auto handle = terrain_scene.createEntity();
+                ow::scene::Entity* entity = terrain_scene.getEntity(handle);
+                entity->transform().position_ = glm::vec3(0.0f);
+                entity->transform().scale_ = glm::vec3(1.0f);
+                entity->add<ow::gfx::MeshComponent>(terrain_mesh, terrain_material, "ground",
+                                                    "ground");
+            }
+            ow::gfx::Camera terrain_camera;
+            terrain_camera.setPerspective(45.0f, 0.1f, 100.0f);
+            terrain_camera.setAspectRatio(1.0f);
+            terrain_camera.setPosition({0.0f, 6.0f, 8.0f});
+            terrain_camera.setTarget({0.0f, 0.0f, 0.0f});
+            device->beginFrame();
+            ow::rhi::RenderTarget* targets[] = {color_target.get()};
+            ow::rhi::RenderPassDesc pass{};
+            pass.color_targets_ = targets;
+            pass.depth_target_ = depth_target.get();
+            pass.clear_color_ = {.red_ = 0.05f, .green_ = 0.06f, .blue_ = 0.08f, .alpha_ = 1.0f};
+            device->commandList().beginPass(pass);
+            (void)renderer.render(device->commandList(), {256, 256}, terrain_scene,
+                                  terrain_camera);
+            device->commandList().endPass();
+            device->endFrame();
+            device->waitIdle();
+            device->readTexture(*color_target, pixels);
+            const auto terrain_pixel = [&](int x, int y) {
+                const std::size_t index = (static_cast<std::size_t>(y) * 256 + x) * 4;
+                return std::array<int, 3>{static_cast<int>(pixels[index]),
+                                          static_cast<int>(pixels[index + 1]),
+                                          static_cast<int>(pixels[index + 2])};
+            };
+            const auto left = terrain_pixel(40, 150);
+            const auto right = terrain_pixel(216, 150);
+            check(left[1] > left[0] + 40 && left[1] > left[2] + 40,
+                  "地形 splat 左半显示底层绿色");
+            check(right[0] > right[1] + 40 && right[0] > right[2] + 40,
+                  "地形 splat 右半显示层1红色");
+            std::printf("[OK] render_smoke 地形 splat：左(%d,%d,%d) 右(%d,%d,%d)\n", left[0],
+                        left[1], left[2], right[0], right[1], right[2]);
+        }
+
         // 透明实例：2 个重叠的半透明红色立方体，像素应为背景与物体色的混合
         {
             ow::scene::Scene transparent_scene;
