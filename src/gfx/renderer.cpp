@@ -217,11 +217,41 @@ RendererStats Renderer::render(rhi::CommandList& commands, rhi::Extent2D extent,
     // 实例化批次：共享网格+材质的不透明物体合并（逐实例矩阵走 binding 1）
     buildInstanceBatches();
 
-    // Toon 几何描边：先画挤出外壳（双面、写深度），随后所有不透明本体
+    // Toon 几何描边：先画挤出外壳（双面、不写深度），随后所有不透明本体
     // （实例化 + 逐物体）覆盖内部，只在轮廓处保留深色外壳
     if (toon_outline_pipeline_ != nullptr) {
+        // 实例化 Toon 组：复用 128B 实例变换（含法线矩阵）一次绘制
+        if (toon_outline_instanced_pipeline_ != nullptr) {
+            for (const InstanceGroup& group : instance_groups_) {
+                if (group.items_.empty()) {
+                    continue;
+                }
+                const DrawItem& first = opaque_items_[group.items_.front()];
+                if (first.material_->shading_ != ShadingModel::Toon) {
+                    continue;
+                }
+                commands.bindPipeline(*toon_outline_instanced_pipeline_);
+                commands.bindUniformBuffer(*frame_uniforms_[device_.frameSlot()]);
+                commands.bindVertexBuffer(first.mesh_->vertexBuffer());
+                commands.bindIndexBuffer(first.mesh_->indexBuffer());
+                commands.bindInstanceBuffer(
+                    *instance_buffers_[device_.frameSlot()],
+                    group.start_ * static_cast<std::uint32_t>(sizeof(InstanceTransform)));
+                PushConstants push = makePushConstants(*first.material_, glm::mat4(1.0f));
+                push.params2_.z = 0.04f;
+                commands.pushConstants(&push, static_cast<std::uint32_t>(sizeof(push)));
+                commands.drawIndexedInstanced(first.mesh_->indexCount(),
+                                              static_cast<std::uint32_t>(group.items_.size()));
+                ++stats.draw_calls_;
+            }
+        }
+        // 非实例化 Toon 物品（已实例化的跳过，避免重复描边）
         bool outline_bound = false;
-        for (const DrawItem& item : opaque_items_) {
+        for (std::size_t item_index = 0; item_index < opaque_items_.size(); ++item_index) {
+            if (item_index < item_in_batch_.size() && item_in_batch_[item_index]) {
+                continue;
+            }
+            const DrawItem& item = opaque_items_[item_index];
             if (item.material_->shading_ != ShadingModel::Toon) {
                 continue;
             }
@@ -1761,6 +1791,33 @@ void Renderer::createPipelines(rhi::Device& device, std::string_view shader_dir)
                 device.createPipeline(make_instanced_desc(false, fragment, true));
             set.transparent_culled_ =
                 device.createPipeline(make_instanced_desc(true, fragment, true));
+        }
+
+        // Toon 描边实例化：复用实例变换（model + 逆转置法线矩阵），
+        // 双面、不写深度（外壳先画，本体随后覆盖内部）
+        {
+            const std::vector<std::byte> outline_instanced_vertex = readBinaryFile(
+                std::format("{}/toon_outline_instanced.vert.spv", shader_dir));
+            const std::vector<std::byte> outline_fragment =
+                readBinaryFile(std::format("{}/toon_outline.frag.spv", shader_dir));
+            rhi::PipelineDesc desc{};
+            desc.vertexShader_ = outline_instanced_vertex;
+            desc.fragmentShader_ = outline_fragment;
+            desc.vertexLayout_ = {.stride_ = static_cast<std::uint32_t>(sizeof(Vertex)),
+                                  .attributes_ = instanced_attributes,
+                                  .instance_stride_ =
+                                      static_cast<std::uint32_t>(sizeof(InstanceTransform))};
+            desc.depthTest_ = true;
+            desc.depthWrite_ = false;
+            desc.cullBack_ = false;
+            desc.pushConstantSize_ = static_cast<std::uint32_t>(sizeof(PushConstants));
+            desc.uniformBuffer_ = true;
+            desc.texture_ = false;
+            desc.blend_ = false;
+            if (scene_format_.has_value()) {
+                desc.color_format_ = *scene_format_;
+            }
+            toon_outline_instanced_pipeline_ = device.createPipeline(desc);
         }
     }
 }

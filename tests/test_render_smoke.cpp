@@ -535,6 +535,71 @@ int main() {
                         body_left, dark_outline);
         }
 
+        // 多实例 Toon 描边：4 个同网格/材质的实例走实例化描边（1 draw），
+        // 每个轮廓都有暗边
+        {
+            const auto instanced_toon_material = std::make_shared<ow::gfx::Material>();
+            instanced_toon_material->shading_ = ow::gfx::ShadingModel::Toon;
+            instanced_toon_material->base_color_ = glm::vec3(0.9f, 0.9f, 0.9f);
+            ow::scene::Scene instanced_toon_scene;
+            for (int i = 0; i < 4; ++i) {
+                const auto handle = instanced_toon_scene.createEntity();
+                ow::scene::Entity* entity = instanced_toon_scene.getEntity(handle);
+                entity->transform().position_ =
+                    glm::vec3((static_cast<float>(i) - 1.5f) * 1.6f, 0.0f, 0.0f);
+                entity->add<ow::gfx::MeshComponent>(cube, instanced_toon_material, "cube",
+                                                    "red");
+            }
+            ow::gfx::Camera instanced_toon_camera;
+            instanced_toon_camera.setPerspective(45.0f, 0.1f, 100.0f);
+            instanced_toon_camera.setAspectRatio(1.0f);
+            instanced_toon_camera.setPosition({0.0f, 0.0f, 8.0f});
+            instanced_toon_camera.setTarget({0.0f, 0.0f, 0.0f});
+            device->beginFrame();
+            ow::rhi::RenderTarget* targets[] = {color_target.get()};
+            ow::rhi::RenderPassDesc pass{};
+            pass.color_targets_ = targets;
+            pass.depth_target_ = depth_target.get();
+            pass.clear_color_ = {.red_ = 0.05f, .green_ = 0.06f, .blue_ = 0.08f, .alpha_ = 1.0f};
+            device->commandList().beginPass(pass);
+            const ow::gfx::RendererStats instanced_toon_stats = renderer.render(
+                device->commandList(), {256, 256}, instanced_toon_scene, instanced_toon_camera);
+            device->commandList().endPass();
+            device->endFrame();
+            device->waitIdle();
+            device->readTexture(*color_target, pixels);
+            const auto outline_pixel = [&](int x, int y) {
+                const std::size_t index = (static_cast<std::size_t>(y) * 256 + x) * 4;
+                return static_cast<int>(pixels[index]);
+            };
+            int body_starts[4] = {};
+            int bodies = 0;
+            bool in_body = false;
+            for (int x = 0; x < 256 && bodies < 4; ++x) {
+                const bool bright = outline_pixel(x, 128) > 120;
+                if (bright && !in_body) {
+                    body_starts[bodies++] = x;
+                }
+                in_body = bright;
+            }
+
+            check(bodies == 4, "4 个 Toon 实例可见");
+            int outlined = 0;
+            for (int i = 0; i < bodies; ++i) {
+                for (int x = std::max(0, body_starts[i] - 4); x < body_starts[i]; ++x) {
+                    if (outline_pixel(x, 128) < 55) {
+                        ++outlined;
+                        break;
+                    }
+                }
+            }
+            check(outlined == bodies, "每个实例化 Toon 轮廓都有描边");
+            check(instanced_toon_stats.draw_calls_ == 2,
+                  "实例化 Toon 描边+本体共 2 draw calls");
+            std::printf("[OK] render_smoke 多实例 Toon 描边：%d 个轮廓，draw calls=%u\n",
+                        outlined, instanced_toon_stats.draw_calls_);
+        }
+
         // 透明实例：2 个重叠的半透明红色立方体，像素应为背景与物体色的混合
         {
             ow::scene::Scene transparent_scene;

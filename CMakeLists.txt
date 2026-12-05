@@ -168,7 +168,7 @@ target_link_libraries(ow_engine PRIVATE imgui)
 find_program(GLSLC_EXECUTABLE glslc REQUIRED)
 set(OW_SHADER_DIR ${CMAKE_BINARY_DIR}/shaders)
 set(OW_SHADER_OUTPUTS)
-foreach(shader_file shaders/object.vert shaders/object.frag shaders/skinned.vert shaders/skinned_shadow.vert shaders/skinned_instanced.vert shaders/instanced.vert shaders/shadow_debug.frag shaders/shadow_instanced.vert shaders/pbr.frag shaders/toon.frag shaders/toon_outline.vert shaders/toon_outline.frag
+foreach(shader_file shaders/object.vert shaders/object.frag shaders/skinned.vert shaders/skinned_shadow.vert shaders/skinned_instanced.vert shaders/instanced.vert shaders/shadow_debug.frag shaders/shadow_instanced.vert shaders/pbr.frag shaders/toon.frag shaders/toon_outline.vert shaders/toon_outline.frag shaders/toon_outline_instanced.vert
         shaders/fullscreen.vert shaders/post.frag shaders/sky.frag
         shaders/shadow.vert shaders/shadow.frag
         shaders/bright.frag shaders/blur.frag shaders/composite.frag)
