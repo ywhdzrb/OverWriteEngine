@@ -498,6 +498,49 @@ int main() {
                     mae_naive, compare_pixels.size());
         check(compare_pixels.size() > 500, "重投影对比像素数量充足");
         check(mae_reprojected < mae_naive * 0.85, "重投影历史比不对齐历史更接近当帧 GI");
+
+        // 6. 长时轨道 soak：持续移动相机 480 帧，验证时间累积不发散、无饱和
+        {
+            constexpr int kSoakFrames = 480;
+            double mean_sum = 0.0;
+            double mean_sq = 0.0;
+            int soak_samples = 0;
+            int saturated_pixels = 0;
+            int max_value = 0;
+            for (int i = 0; i < kSoakFrames; ++i) {
+                const float angle = 0.02f * static_cast<float>(i + 1);
+                camera.setPosition({std::sin(angle) * 4.5f, 2.4f, std::cos(angle) * 4.5f});
+                camera.setTarget({0.0f, 0.6f, 0.0f});
+                const FrameOutput output = renderFrame(gi_pass);
+                if (i < kSoakFrames - 100) {
+                    continue;
+                }
+                double frame_sum = 0.0;
+                for (std::uint32_t index = 0; index < kSize * kSize; ++index) {
+                    for (int c = 0; c < 3; ++c) {
+                        const int value = static_cast<int>(
+                            output.accumulated_[index * 4U + static_cast<std::size_t>(c)]);
+                        frame_sum += static_cast<double>(value);
+                        max_value = std::max(max_value, value);
+                        if (value >= 255) {
+                            ++saturated_pixels;
+                        }
+                    }
+                }
+                const double frame_mean = frame_sum / (static_cast<double>(kSize) * kSize * 3.0);
+                mean_sum += frame_mean;
+                mean_sq += frame_mean * frame_mean;
+                ++soak_samples;
+            }
+            const double mean = mean_sum / static_cast<double>(soak_samples);
+            const double variance = mean_sq / static_cast<double>(soak_samples) - mean * mean;
+            std::printf("[INFO] 轨道 soak：%d 帧，末段均值=%.3f 均值方差=%.5f 最大像素=%d 饱和=%d\n",
+                        kSoakFrames, mean, variance, max_value, saturated_pixels);
+            check(mean > 0.5 && mean < 40.0, "轨道 soak 期间 GI 均值保持有界");
+            check(variance < 1.0, "轨道 soak 末段帧间均值稳定");
+            check(saturated_pixels == 0 && max_value < 255, "轨道 soak 无饱和/发散像素");
+        }
+
         check(device->validationErrorCount() == 0, "无 Vulkan 验证错误");
 
         if (g_failures == 0) {
