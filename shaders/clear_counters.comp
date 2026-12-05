@@ -1,0 +1,9 @@
+#version 450
+// 多批次：每批开始前由 GPU 清零队列计数与溢出计数（host 清零会在提交前合并）
+layout(local_size_x = 1) in;
+layout(set = 0, binding = 0) buffer QueueCount { uint queue_count; };
+layout(set = 0, binding = 1) buffer OverflowCount { uint overflow_count; };
+void main() {
+    queue_count = 0u;
+    overflow_count = 0u;
+}
