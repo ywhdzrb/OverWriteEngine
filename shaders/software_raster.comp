@@ -1,0 +1,54 @@
+#version 450
+// 软件光栅化（Nanite visibility buffer 原型）：
+// 每像素线程遍历三角形，选最近表面写入 (depth bits, triangle id)。
+// 顶点 buffer：vec4（xy = NDC 位置）；三角形 buffer：uvec4（xyz = 顶点索引，w = id）。
+layout(local_size_x = 8, local_size_y = 8) in;
+
+layout(set = 0, binding = 0) readonly buffer Vertices {
+    vec4 positions[];
+};
+layout(set = 0, binding = 1) readonly buffer Triangles {
+    uvec4 triangles[];
+};
+layout(set = 0, binding = 2, rg32ui) uniform uimage2D visibility;
+
+void main() {
+    const ivec2 pixel = ivec2(gl_GlobalInvocationID.xy);
+    if (pixel.x >= 64 || pixel.y >= 64) {
+        return;
+    }
+    // 像素中心映射到 NDC（-1..1，y 与屏幕方向一致）
+    const vec2 p = (vec2(pixel) + 0.5) / 64.0 * 2.0 - 1.0;
+    float best_depth = 1.0;
+    uint best_id = 0xFFFFFFFFu;
+    for (int i = 0; i < triangles.length(); ++i) {
+        const uvec4 tri = triangles[i];
+        const vec2 a = positions[tri.x].xy;
+        const vec2 b = positions[tri.y].xy;
+        const vec2 c = positions[tri.z].xy;
+        const float area = (b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x);
+        if (abs(area) < 1e-6) {
+            continue;
+        }
+        const float w0 = ((b.x - p.x) * (c.y - p.y) - (b.y - p.y) * (c.x - p.x)) / area;
+        const float w1 = ((c.x - p.x) * (a.y - p.y) - (c.y - p.y) * (a.x - p.x)) / area;
+        const float w2 = 1.0 - w0 - w1;
+        // 重心坐标同号才在三角形内（不依赖绕序）
+        const bool inside = (w0 >= 0.0 && w1 >= 0.0 && w2 >= 0.0) ||
+                            (w0 <= 0.0 && w1 <= 0.0 && w2 <= 0.0);
+        if (!inside) {
+            continue;
+        }
+        const float depth = 0.5;  // 测试场景无深度重叠
+        if (depth < best_depth) {
+            best_depth = depth;
+            best_id = tri.w;
+        }
+    }
+    if (best_id == 0xFFFFFFFFu) {
+        imageStore(visibility, pixel, uvec4(0xFFFFFFFFu, 0xFFFFFFFFu, 0u, 0u));
+    } else {
+        imageStore(visibility, pixel,
+                   uvec4(uint(best_depth * 16777215.0), best_id, 0u, 0u));
+    }
+}

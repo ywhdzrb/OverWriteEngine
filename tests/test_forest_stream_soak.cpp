@@ -349,8 +349,10 @@ int main() {
         // 固定 64MB 只适用于 10 万档，百万档缓存本身即 ~160MB
         const double rss_budget_mb =
             64.0 + static_cast<double>(entity_count) * 200.0 / (1024.0 * 1024.0);
+        // 先转 double 再相减：size_t 下溢会把 RSS 回落算成巨大增长
         const double rss_growth_mb =
-            static_cast<double>(rss_at_end - rss_after_warmup) / (1024.0 * 1024.0);
+            (static_cast<double>(rss_at_end) - static_cast<double>(rss_after_warmup)) /
+            (1024.0 * 1024.0);
         check(rss_growth_mb < rss_budget_mb,
               "RSS 增长在实体数缩放预算内（缓存项约 168B/实体）");
         check(gpu_at_end <= gpu_after_warmup + 1024u * 1024u, "GPU 显式分配无增长");
