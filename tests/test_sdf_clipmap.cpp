@@ -292,6 +292,55 @@ int main() {
                   "稀疏钳制结果与全量重建逐位一致");
         }
 
+        // ===== 3d. 跨格增量：实例集合变化（新增盒子）仍复用重叠区 =====
+        {
+            const GeometryData cross_plane = makePlane(200.0f);
+            const GeometryData cross_box = makeBox(0.6f);
+            const GeometryData cross_box2 = makeBox(0.6f);
+            const std::array<gfx::SdfMeshInstance, 2> old_instances = {{
+                {cross_plane.vertices_, cross_plane.indices_, glm::mat4(1.0f),
+                 glm::vec3(0.4f)},
+                {cross_box.vertices_, cross_box.indices_,
+                 glm::translate(glm::mat4(1.0f), {0.0f, 0.6f, 0.0f}),
+                 glm::vec3(0.9f, 0.1f, 0.1f)},
+            }};
+            // 新实例在索引 1 插入一个盒子，原 box1 后移一位（验证索引重映射）
+            const std::array<gfx::SdfMeshInstance, 3> new_instances = {{
+                {cross_plane.vertices_, cross_plane.indices_, glm::mat4(1.0f),
+                 glm::vec3(0.4f)},
+                {cross_box2.vertices_, cross_box2.indices_,
+                 glm::translate(glm::mat4(1.0f), {2.5f, 0.6f, 2.5f}),
+                 glm::vec3(0.1f, 0.8f, 0.1f)},
+                {cross_box.vertices_, cross_box.indices_,
+                 glm::translate(glm::mat4(1.0f), {0.0f, 0.6f, 0.0f}),
+                 glm::vec3(0.9f, 0.1f, 0.1f)},
+            }};
+            constexpr std::uint32_t kCrossRes = 32;
+            const glm::vec3 old_min{-8.0f};
+            const glm::vec3 old_max{8.0f};
+            const glm::vec3 new_min{-4.0f, -8.0f, -8.0f};
+            const glm::vec3 new_max{12.0f, 8.0f, 8.0f};
+            const gfx::SdfVolume old_volume =
+                gfx::buildSceneSdf(old_instances, old_min, old_max, kCrossRes);
+            const gfx::SdfVolume full_volume =
+                gfx::buildSceneSdf(new_instances, new_min, new_max, kCrossRes);
+            std::size_t reused = 0;
+            std::size_t skipped = 0;
+            const gfx::SdfVolume delta_volume = gfx::buildSceneSdfWithDeltaReuse(
+                old_volume, old_instances, new_instances, new_min, new_max, kCrossRes,
+                &reused, &skipped);
+            const std::size_t total =
+                static_cast<std::size_t>(kCrossRes) * kCrossRes * kCrossRes;
+            const std::size_t rebuilt = total - reused - skipped;
+            std::printf("[INFO] 跨格增量：复用 %zu，重算 %zu，跳过 %zu（总 %zu）\n", reused,
+                        rebuilt, skipped, total);
+            check(samePixels(delta_volume, full_volume), "跨格增量结果与全量重建逐位一致");
+            check(delta_volume.nearest_ == full_volume.nearest_,
+                  "跨格增量最近实例索引（含重映射）一致");
+            check(reused > total / 2U, "跨格重叠区显著复用");
+            check(rebuilt < total / 3U, "受实例变化影响的重算体素有限");
+        }
+
         // ===== 4. 连续流送 + 内存有界 =====
         const std::size_t expected_pixels =
             static_cast<std::size_t>(kResolution) * kResolution * kResolution * 4U;

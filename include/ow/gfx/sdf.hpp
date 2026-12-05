@@ -113,6 +113,16 @@ struct SdfDirtyRegion {
                                                std::size_t* skipped_voxels = nullptr,
                                                float max_distance = 0.0f);
 
+// 跨格增量：允许实例集合变化（添加/删除/变换）。重叠区中"最近实例未变化"
+// 的体素直接复用（索引按身份重映射）；受新增/变化实例影响、或原最近实例
+// 消失的体素重算。结果与全量重建逐位一致。
+[[nodiscard]] SdfVolume buildSceneSdfWithDeltaReuse(
+    const SdfVolume& previous, std::span<const SdfMeshInstance> previous_instances,
+    std::span<const SdfMeshInstance> current_instances, const glm::vec3& bounds_min,
+    const glm::vec3& bounds_max, std::uint32_t resolution,
+    std::size_t* reused_voxels = nullptr, std::size_t* skipped_voxels = nullptr,
+    float max_distance = 0.0f);
+
 // 从场景收集 SDF 实例：所有可见实体中带 MeshComponent 的常驻网格。
 // 返回的 spans 指向 Mesh 的 CPU 副本，mesh_holder_ 持有网格保证生命周期。
 [[nodiscard]] std::vector<SdfMeshInstance> collectSceneSdfInstances(const scene::Scene& scene);

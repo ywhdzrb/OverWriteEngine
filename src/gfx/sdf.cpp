@@ -543,6 +543,209 @@ SdfVolume buildSceneSdfWithReuse(const SdfVolume& previous,
     return volume;
 }
 
+namespace {
+
+bool sameInstanceIdentity(const SdfMeshInstance& a, const SdfMeshInstance& b) {
+    if (a.vertices_.data() != b.vertices_.data() || a.vertices_.size() != b.vertices_.size() ||
+        a.indices_.data() != b.indices_.data() || a.indices_.size() != b.indices_.size() ||
+        a.mesh_holder_.get() != b.mesh_holder_.get()) {
+        return false;
+    }
+    if (a.mesh_holder_ != nullptr && b.mesh_holder_ != nullptr &&
+        a.mesh_holder_->revision() != b.mesh_holder_->revision()) {
+        return false;
+    }
+    for (int column = 0; column < 4; ++column) {
+        for (int row = 0; row < 4; ++row) {
+            if (a.transform_[column][row] != b.transform_[column][row]) {
+                return false;
+            }
+        }
+    }
+    return a.albedo_ == b.albedo_;
+}
+
+} // namespace
+
+SdfVolume buildSceneSdfWithDeltaReuse(const SdfVolume& previous,
+                                      std::span<const SdfMeshInstance> previous_instances,
+                                      std::span<const SdfMeshInstance> current_instances,
+                                      const glm::vec3& bounds_min, const glm::vec3& bounds_max,
+                                      std::uint32_t resolution, std::size_t* reused_voxels,
+                                      std::size_t* skipped_voxels, float max_distance) {
+    if (reused_voxels != nullptr) {
+        *reused_voxels = 0;
+    }
+    if (skipped_voxels != nullptr) {
+        *skipped_voxels = 0;
+    }
+    validateVolumeExtent(bounds_min, bounds_max, resolution);
+    const std::size_t voxel_count =
+        static_cast<std::size_t>(resolution) * resolution * resolution;
+    const glm::vec3 extent = bounds_max - bounds_min;
+    const glm::vec3 voxel = extent / static_cast<float>(resolution);
+    const glm::vec3 diagonal = glm::vec3(glm::length(extent));
+    const float field_limit = max_distance > 0.0f
+                                  ? std::min(max_distance, glm::length(extent))
+                                  : glm::length(extent);
+
+    bool reusable = previous.resolution_ == resolution &&
+                    previous.nearest_.size() == voxel_count &&
+                    previous.pixels_.size() == voxel_count * 4U;
+    if (reusable) {
+        const glm::vec3 previous_voxel =
+            (previous.bounds_max_ - previous.bounds_min_) / static_cast<float>(resolution);
+        reusable = glm::length(previous_voxel - voxel) < 1e-5f;
+    }
+    glm::ivec3 shift{0};
+    if (reusable) {
+        const glm::vec3 offset_voxels = (bounds_min - previous.bounds_min_) / voxel;
+        const glm::vec3 rounded = glm::round(offset_voxels);
+        reusable = glm::length(offset_voxels - rounded) < 1e-3f;
+        shift = glm::ivec3(rounded);
+    }
+    if (!reusable) {
+        return buildSceneSdf(current_instances, bounds_min, bounds_max, resolution,
+                             max_distance);
+    }
+
+    // 身份匹配：旧实例 → 新实例（同指针/尺寸/变换/反色/修订号）
+    std::vector<std::int32_t> match(previous_instances.size(), -1);
+    std::vector<std::uint8_t> used(current_instances.size(), 0U);
+    for (std::size_t p = 0; p < previous_instances.size(); ++p) {
+        for (std::size_t c = 0; c < current_instances.size(); ++c) {
+            if (used[c] == 0U && sameInstanceIdentity(previous_instances[p], current_instances[c])) {
+                match[p] = static_cast<std::int32_t>(c);
+                used[c] = 1U;
+                break;
+            }
+        }
+    }
+    std::vector<std::uint16_t> remap(previous_instances.size(), 0xFFFFU);
+    for (std::size_t p = 0; p < match.size(); ++p) {
+        if (match[p] >= 0) {
+            remap[p] = static_cast<std::uint16_t>(match[p]);
+        }
+    }
+
+    const std::vector<PreparedInstance> prepared = prepareSceneInstances(current_instances);
+    const glm::vec3 grid_origin = bounds_min / voxel;
+    const int resolution_i = static_cast<int>(resolution);
+
+    // 脏标记：重叠体素的旧最近实例消失/变化；或受新增/变化实例影响
+    std::vector<std::uint8_t> dirty(voxel_count, 0U);
+    for (std::uint32_t z = 0; z < resolution; ++z) {
+        for (std::uint32_t y = 0; y < resolution; ++y) {
+            for (std::uint32_t x = 0; x < resolution; ++x) {
+                const glm::ivec3 source{x + shift.x, y + shift.y, z + shift.z};
+                if (source.x < 0 || source.x >= resolution_i || source.y < 0 ||
+                    source.y >= resolution_i || source.z < 0 || source.z >= resolution_i) {
+                    continue;
+                }
+                const std::size_t source_index =
+                    (static_cast<std::size_t>(source.z) * resolution + source.y) *
+                        resolution +
+                    source.x;
+                const std::uint16_t previous_nearest = previous.nearest_[source_index];
+                if (previous_nearest != 0xFFFFU &&
+                    (previous_nearest >= match.size() || match[previous_nearest] < 0)) {
+                    const std::size_t voxel_index =
+                        (static_cast<std::size_t>(z) * resolution + y) * resolution + x;
+                    dirty[voxel_index] = 1U;
+                }
+            }
+        }
+    }
+    for (std::size_t c = 0; c < current_instances.size(); ++c) {
+        if (used[c] != 0U) {
+            continue;
+        }
+        const PreparedInstance& instance = prepared[c];
+        for (std::uint32_t z = 0; z < resolution; ++z) {
+            for (std::uint32_t y = 0; y < resolution; ++y) {
+                for (std::uint32_t x = 0; x < resolution; ++x) {
+                    const std::size_t voxel_index =
+                        (static_cast<std::size_t>(z) * resolution + y) * resolution + x;
+                    if (dirty[voxel_index] != 0U) {
+                        continue;
+                    }
+                    const glm::ivec3 source{x + shift.x, y + shift.y, z + shift.z};
+                    if (source.x < 0 || source.x >= resolution_i || source.y < 0 ||
+                        source.y >= resolution_i || source.z < 0 || source.z >= resolution_i) {
+                        continue;
+                    }
+                    const std::size_t source_index =
+                        (static_cast<std::size_t>(source.z) * resolution + source.y) *
+                            resolution +
+                        source.x;
+                    const glm::vec3 p =
+                        (grid_origin + glm::vec3(x, y, z) + 0.5f) * voxel;
+                    if (pointAabbDistance(p, instance.min_, instance.max_) <=
+                        previous.pixels_[source_index * 4U] + voxel.x * 0.01f) {
+                        dirty[voxel_index] = 1U;
+                    }
+                }
+            }
+        }
+    }
+
+    SdfVolume volume;
+    volume.resolution_ = resolution;
+    volume.bounds_min_ = bounds_min;
+    volume.bounds_max_ = bounds_max;
+    volume.pixels_.assign(voxel_count * 4U, 0.0f);
+    volume.nearest_.assign(voxel_count, 0xFFFFU);
+    volume.instance_count_ = static_cast<std::uint32_t>(current_instances.size());
+    std::size_t reused = 0;
+    std::size_t skipped = 0;
+    for (std::uint32_t z = 0; z < resolution; ++z) {
+        for (std::uint32_t y = 0; y < resolution; ++y) {
+            for (std::uint32_t x = 0; x < resolution; ++x) {
+                const std::size_t voxel_index =
+                    (static_cast<std::size_t>(z) * resolution + y) * resolution + x;
+                const glm::ivec3 source{x + shift.x, y + shift.y, z + shift.z};
+                const bool in_overlap =
+                    source.x >= 0 && source.x < resolution_i && source.y >= 0 &&
+                    source.y < resolution_i && source.z >= 0 && source.z < resolution_i;
+                if (in_overlap && dirty[voxel_index] == 0U) {
+                    const std::size_t source_index =
+                        (static_cast<std::size_t>(source.z) * resolution + source.y) *
+                            resolution +
+                        source.x;
+                    std::memcpy(&volume.pixels_[voxel_index * 4U],
+                                &previous.pixels_[source_index * 4U], 4U * sizeof(float));
+                    const std::uint16_t nearest = previous.nearest_[source_index];
+                    volume.nearest_[voxel_index] =
+                        nearest != 0xFFFFU && nearest < remap.size() ? remap[nearest] : 0xFFFFU;
+                    ++reused;
+                    continue;
+                }
+                const glm::vec3 p =
+                    (grid_origin + glm::vec3(x, y, z) + 0.5f) * voxel;
+                const VoxelSample sample = sampleSceneVoxel(prepared, p, field_limit);
+                if (!sample.triangle_tested_) {
+                    ++skipped;
+                }
+                volume.pixels_[voxel_index * 4U] = sample.distance_;
+                volume.pixels_[voxel_index * 4U + 1U] = sample.albedo_.x;
+                volume.pixels_[voxel_index * 4U + 2U] = sample.albedo_.y;
+                volume.pixels_[voxel_index * 4U + 3U] = sample.albedo_.z;
+                volume.nearest_[voxel_index] =
+                    sample.instance_ == 0xFFFFFFFFu
+                        ? 0xFFFFU
+                        : static_cast<std::uint16_t>(sample.instance_);
+            }
+        }
+    }
+    if (reused_voxels != nullptr) {
+        *reused_voxels = reused;
+    }
+    if (skipped_voxels != nullptr) {
+        *skipped_voxels = skipped;
+    }
+    return volume;
+}
+
 std::vector<SdfMeshInstance> collectSceneSdfInstances(const scene::Scene& scene) {
     std::vector<SdfMeshInstance> instances;
     scene.forEachEntity([&](life::Handle<scene::Entity>, const scene::Entity& entity) {
