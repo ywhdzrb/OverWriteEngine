@@ -410,6 +410,14 @@ if(BUILD_TESTING)
     target_compile_options(test_hot_reload PRIVATE ${OW_WARNINGS})
     add_test(NAME test_hot_reload COMMAND test_hot_reload)
 
+    add_executable(test_gpu_soak tests/test_gpu_soak.cpp)
+    target_link_libraries(test_gpu_soak PRIVATE ow_engine)
+    target_compile_options(test_gpu_soak PRIVATE ${OW_WARNINGS})
+    target_compile_definitions(test_gpu_soak PRIVATE
+        OW_SHADER_DIR="${OW_SHADER_DIR}"
+    )
+    add_test(NAME test_gpu_soak COMMAND test_gpu_soak)
+
     add_executable(test_scene_stress tests/test_scene_stress.cpp)
     target_link_libraries(test_scene_stress PRIVATE ow_engine)
     target_compile_options(test_scene_stress PRIVATE ${OW_WARNINGS})
