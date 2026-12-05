@@ -16,6 +16,7 @@
 #include <cstdint>
 #include <cstring>
 #include <format>
+#include <filesystem>
 #include <fstream>
 #include <memory>
 #include <vector>
@@ -83,7 +84,9 @@ void decomposeTrs(const glm::mat4& matrix, glm::vec3& translation, glm::quat& ro
     rotation = glm::normalize(glm::quat_cast(basis));
 }
 
-// 从 ufbx 纹理提取 RGBA8 像素：优先内嵌 content，其次 texture_files 缓存，最后读绝对路径。
+// 从 ufbx 纹理提取 RGBA8 像素：优先内嵌 content，其次 texture_files 缓存，
+// 最后按候选路径读外部文件（file.filename 是 ufbx 按 FBX 所在目录解析后的路径，
+// 手工/第三方 FBX 可能只写相对名，需要与模型目录拼接后再尝试）。
 std::shared_ptr<ModelImage> extractTexture(const ufbx_scene* scene,
                                            const ufbx_texture* texture,
                                            std::string_view model_path) {
@@ -103,32 +106,54 @@ std::shared_ptr<ModelImage> extractTexture(const ufbx_scene* scene,
         if (file.content.data != nullptr && file.content.size > 0) {
             data = static_cast<const unsigned char*>(file.content.data);
             size = file.content.size;
-        } else if (file.absolute_filename.data != nullptr) {
-            const std::string file_path(file.absolute_filename.data,
-                                        file.absolute_filename.length);
-            std::ifstream input(file_path, std::ios::binary | std::ios::ate);
-            if (input.is_open()) {
-                const auto length = static_cast<std::size_t>(input.tellg());
-                input.seekg(0);
-                file_data.resize(length);
-                input.read(reinterpret_cast<char*>(file_data.data()),
-                           static_cast<std::streamsize>(length));
-                data = file_data.data();
-                size = file_data.size();
-            }
         }
-    } else if (texture->absolute_filename.data != nullptr) {
-        const std::string file_path(texture->absolute_filename.data,
-                                    texture->absolute_filename.length);
-        std::ifstream input(file_path, std::ios::binary | std::ios::ate);
-        if (input.is_open()) {
+    }
+
+    if (data == nullptr) {
+        // 收集候选路径：ufbx 解析后的路径优先，其次原始字段，最后相对模型目录拼接
+        std::vector<std::string> candidates;
+        const auto push = [&candidates](const ufbx_string& value) {
+            if (value.data != nullptr && value.length > 0) {
+                candidates.emplace_back(value.data, value.length);
+            }
+        };
+        if (texture->file_index != UFBX_NO_INDEX &&
+            texture->file_index < scene->texture_files.count) {
+            const ufbx_texture_file& file = scene->texture_files.data[texture->file_index];
+            push(file.filename);
+            push(file.absolute_filename);
+            push(file.relative_filename);
+        }
+        push(texture->filename);
+        push(texture->absolute_filename);
+        push(texture->relative_filename);
+
+        const std::filesystem::path model_dir =
+            std::filesystem::path(std::string(model_path)).parent_path();
+        const std::size_t original_count = candidates.size();
+        for (std::size_t i = 0; i < original_count; ++i) {
+            const std::filesystem::path candidate(candidates[i]);
+            if (candidate.is_absolute()) {
+                continue;
+            }
+            candidates.push_back((model_dir / candidate).string());
+        }
+
+        for (const std::string& file_path : candidates) {
+            std::ifstream input(file_path, std::ios::binary | std::ios::ate);
+            if (!input.is_open()) {
+                continue;
+            }
             const auto length = static_cast<std::size_t>(input.tellg());
             input.seekg(0);
             file_data.resize(length);
             input.read(reinterpret_cast<char*>(file_data.data()),
                        static_cast<std::streamsize>(length));
-            data = file_data.data();
-            size = file_data.size();
+            if (input.good() || input.eof()) {
+                data = file_data.data();
+                size = file_data.size();
+                break;
+            }
         }
     }
     if (data == nullptr || size == 0) {

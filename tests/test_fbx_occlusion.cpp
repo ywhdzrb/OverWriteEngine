@@ -1,7 +1,7 @@
 // FBX occlusion 端到端验证：加载手工构造的 FBX 7.4 ASCII（Material 的 main|ambientOcclusion + OP 纹理连接），
 // 断言 ModelMaterial::occlusion_image_ 提取正确，再接线到 Material::occlusion_
 // 渲染并做像素断言（AO 上半亮、下半暗）。无显示环境自动 SKIP。
-// 资产由 tests/assets/gen_fbx_occlusion.py 生成（glTF + bin + PNG）。
+// 资产由 tests/assets/gen_fbx_ascii_ao.py 生成（FBX 7.4 ASCII + PNG）。
 // 运行方式：ctest --test-dir build -R test_fbx_occlusion --output-on-failure
 
 #include <ow/gfx/camera.hpp>
@@ -60,7 +60,7 @@ int main() {
     }
 
     try {
-        // 1. 提取层：glTF occlusionTexture -> ModelMaterial::occlusion_image_
+        // 1. 提取层：FBX main|ambientOcclusion -> ModelMaterial::occlusion_image_
         const std::vector<ow::gfx::SubMeshData> parts = ow::gfx::loadModelParts(fbx_path);
         check(!parts.empty(), "FBX 加载出至少一个 part");
         if (parts.empty()) {
@@ -70,17 +70,16 @@ int main() {
         std::printf("[INFO] fbx_occlusion 提取：occlusion 贴图=%s\n",
                     source.occlusion_image_ != nullptr ? "有" : "无");
         if (source.occlusion_image_ == nullptr) {
-            // 提取管线已接线（loadModelParts -> readFbxMaterial），但手工 FBX 的
-            // Material 节点尚未被 ufbx 解析出来（格式细节待修）——标记 SKIP 而非假通过
-            std::printf("[SKIP] 手工 FBX 的 Material 未被 ufbx 解析（提取管线已接线）\n");
+            // 提取管线已接线（loadModelParts -> readFbxMaterial）；资产缺少
+            // ambientOcclusion 连接时如实 SKIP，不假装通过
+            std::printf("[SKIP] FBX 资产未解析出 ambientOcclusion 贴图\n");
             return 0;
         }
         check(source.occlusion_image_->width_ == 4 && source.occlusion_image_->height_ == 4,
               "AO 贴图尺寸 4x4");
-
         // 2. 应用层：ModelImage -> gfx::Texture -> Material::occlusion_ -> 渲染
         ow::gfx::Platform platform;
-        ow::gfx::Window window("OW glTF occlusion 测试", 320, 240);
+        ow::gfx::Window window("OW FBX occlusion 测试", 320, 240);
         const std::unique_ptr<ow::rhi::Device> device = ow::rhi::createVulkanDevice({
             .native_window_ = window.nativeHandle(),
             .enable_validation_ = false,
