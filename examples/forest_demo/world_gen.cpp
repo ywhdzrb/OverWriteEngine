@@ -381,12 +381,23 @@ WorldGeometry buildWorldGeometry(int terrain_segments) {
         // 远距离 LOD：同一变换的低模网格
         trunk_lod_batcher.add(makeTrunkMeshLow(trunk_variant), trunk_transform);
         crown_lod_batcher.add(makeCrownMeshLow(crown_variant), crown_transform);
+        world.trees.push_back(TreeInstance{trunk_transform, crown_transform, trunk_variant,
+                                           crown_variant});
         ++world.tree_count;
     }
     world.trunks = trunk_batcher.take();
     world.crowns = crown_batcher.take();
     world.trunks_lod = trunk_lod_batcher.take();
     world.crowns_lod = crown_lod_batcher.take();
+    // 逐树 LOD：变体网格（高模/低模）输出给 demo 创建每树实体
+    world.trunk_variants = trunk_variants;
+    world.crown_variants = crown_variants;
+    for (int i = 0; i < 3; ++i) {
+        world.trunk_variants_lod.push_back(makeTrunkMeshLow(i));
+    }
+    for (int i = 0; i < 5; ++i) {
+        world.crown_variants_lod.push_back(makeCrownMeshLow(i));
+    }
 
     // ===== 岩石 =====
     std::vector<ow::gfx::MeshData> rock_variants;

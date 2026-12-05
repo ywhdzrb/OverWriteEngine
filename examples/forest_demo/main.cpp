@@ -202,6 +202,22 @@ int main(int argc, char** argv) {
     const auto crown_mesh = upload(geometry.crowns);
     const auto trunk_lod_mesh = upload(geometry.trunks_lod);
     const auto crown_lod_mesh = upload(geometry.crowns_lod);
+    std::vector<std::shared_ptr<ow::gfx::Mesh>> trunk_variants;
+    std::vector<std::shared_ptr<ow::gfx::Mesh>> crown_variants;
+    std::vector<std::shared_ptr<ow::gfx::Mesh>> trunk_variants_lod;
+    std::vector<std::shared_ptr<ow::gfx::Mesh>> crown_variants_lod;
+    for (const auto& data : geometry.trunk_variants) {
+        trunk_variants.push_back(upload(data));
+    }
+    for (const auto& data : geometry.crown_variants) {
+        crown_variants.push_back(upload(data));
+    }
+    for (const auto& data : geometry.trunk_variants_lod) {
+        trunk_variants_lod.push_back(upload(data));
+    }
+    for (const auto& data : geometry.crown_variants_lod) {
+        crown_variants_lod.push_back(upload(data));
+    }
     const auto rock_mesh = upload(geometry.rocks);
     const auto grass_mesh = upload(geometry.grass);
     const auto water_mesh = upload(geometry.water);
@@ -270,14 +286,39 @@ int main(int argc, char** argv) {
     };
 
     add_entity(terrain_mesh, terrain_material, {0.0f, 0.0f, 0.0f}, glm::vec3(1.0f));
-    const auto tree_near_trunk =
-        add_entity(trunk_mesh, trunk_material, {0.0f, 0.0f, 0.0f}, glm::vec3(1.0f));
-    const auto tree_near_crown =
-        add_entity(crown_mesh, crown_material, {0.0f, 0.0f, 0.0f}, glm::vec3(1.0f));
-    const auto tree_far_trunk =
-        add_entity(trunk_lod_mesh, trunk_material, {0.0f, 0.0f, 0.0f}, glm::vec3(1.0f));
-    const auto tree_far_crown =
-        add_entity(crown_lod_mesh, crown_material, {0.0f, 0.0f, 0.0f}, glm::vec3(1.0f));
+    // 逐树 LOD：每棵树独立实体 + MeshComponent LOD 链（高/低模按距离切换）
+    const auto add_tree_entity = [&](const glm::mat4& transform,
+                                     const std::shared_ptr<ow::gfx::Mesh>& high_mesh,
+                                     const std::shared_ptr<ow::gfx::Mesh>& low_mesh,
+                                     const std::shared_ptr<ow::gfx::Material>& material) {
+        const auto handle = scene.createEntity();
+        auto* entity = scene.getEntity(handle);
+        entity->setStatic(true);  // 静态树进空间网格
+        const glm::vec3 column0 = glm::vec3(transform[0]);
+        const glm::vec3 column1 = glm::vec3(transform[1]);
+        const glm::vec3 column2 = glm::vec3(transform[2]);
+        const glm::vec3 scale{glm::length(column0), glm::length(column1),
+                              glm::length(column2)};
+        const glm::mat3 basis{column0 / std::max(scale.x, 1e-5f),
+                              column1 / std::max(scale.y, 1e-5f),
+                              column2 / std::max(scale.z, 1e-5f)};
+        entity->transform().position_ = glm::vec3(transform[3]);
+        entity->transform().rotation_ = glm::quat_cast(basis);
+        entity->transform().scale_ = scale;
+        auto& component =
+            entity->add<ow::gfx::MeshComponent>(high_mesh, material, "world", "world");
+        component.lod_meshes_ = {high_mesh, low_mesh};
+        component.lod_max_distances_ = {60.0f, 1.0e9f};
+        return handle;
+    };
+    for (const auto& tree : geometry.trees) {
+        const auto trunk_index = static_cast<std::size_t>(tree.trunk_variant_);
+        const auto crown_index = static_cast<std::size_t>(tree.crown_variant_);
+        add_tree_entity(tree.trunk_transform_, trunk_variants[trunk_index],
+                        trunk_variants_lod[trunk_index], trunk_material);
+        add_tree_entity(tree.crown_transform_, crown_variants[crown_index],
+                        crown_variants_lod[crown_index], crown_material);
+    }
     add_entity(rock_mesh, rock_material, {0.0f, 0.0f, 0.0f}, glm::vec3(1.0f));
     add_entity(grass_mesh, grass_material, {0.0f, 0.0f, 0.0f}, glm::vec3(1.0f));
     add_entity(water_mesh, water_material,
@@ -430,20 +471,7 @@ int main(int argc, char** argv) {
             camera_position = {std::sin(orbit) * 118.0f, 31.0f + std::sin(orbit * 1.7f) * 5.0f,
                                86.0f + std::cos(orbit) * 52.0f};
             camera_target = {20.0f + std::sin(orbit * 0.6f) * 30.0f, 9.0f, -35.0f};
-            // 树木 LOD：相机距谷地中心 < 60 用高模，否则用低模合并批次
-            const bool trees_near = glm::length(camera_position - glm::vec3(0.0f)) < 60.0f;
-            if (auto* entity = scene.getEntity(tree_near_trunk)) {
-                entity->setVisible(trees_near);
-            }
-            if (auto* entity = scene.getEntity(tree_near_crown)) {
-                entity->setVisible(trees_near);
-            }
-            if (auto* entity = scene.getEntity(tree_far_trunk)) {
-                entity->setVisible(!trees_near);
-            }
-            if (auto* entity = scene.getEntity(tree_far_crown)) {
-                entity->setVisible(!trees_near);
-            }
+            // 树木 LOD 由每棵树的 MeshComponent LOD 链按相机距离自动切换
         }
         camera.setPosition(camera_position);
         camera.setTarget(camera_target);

@@ -5,10 +5,21 @@
 #pragma once
 
 #include <cstddef>
+#include <vector>
+
+#include <glm/glm.hpp>
 
 #include "ow/gfx/mesh_loader.hpp"
 
 namespace forest_demo {
+
+// 单棵树的实例：树干/树冠变换 + 变体索引（逐树 LOD 实体用）
+struct TreeInstance {
+    glm::mat4 trunk_transform_{1.0f};
+    glm::mat4 crown_transform_{1.0f};
+    int trunk_variant_ = 0;
+    int crown_variant_ = 0;
+};
 
 struct WorldGeometry {
     ow::gfx::MeshData terrain;
@@ -20,6 +31,12 @@ struct WorldGeometry {
     ow::gfx::MeshData rocks;
     ow::gfx::MeshData grass;
     ow::gfx::MeshData water;
+    // 逐树实例与变体网格（高模/低模），森林 demo 用 MeshComponent LOD 链
+    std::vector<TreeInstance> trees;
+    std::vector<ow::gfx::MeshData> trunk_variants;
+    std::vector<ow::gfx::MeshData> crown_variants;
+    std::vector<ow::gfx::MeshData> trunk_variants_lod;
+    std::vector<ow::gfx::MeshData> crown_variants_lod;
     std::size_t terrain_vertices = 0;
     std::size_t tree_count = 0;
     std::size_t rock_count = 0;
