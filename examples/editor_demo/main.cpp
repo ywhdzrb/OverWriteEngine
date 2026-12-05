@@ -5,6 +5,8 @@
 
 #include <ow/asset/asset_manager.hpp>
 #include <ow/debug/overlay.hpp>
+#include <ow/editor/gizmo_math.hpp>
+#include <ow/editor/undo_stack.hpp>
 #include <ow/gfx/camera.hpp>
 #include <ow/gfx/material.hpp>
 #include <ow/gfx/mesh.hpp>
@@ -23,6 +25,7 @@
 #include <imgui.h>
 
 #include <glm/glm.hpp>
+#include <glm/gtc/matrix_transform.hpp>
 #include <glm/gtc/quaternion.hpp>
 
 #include <algorithm>
@@ -187,6 +190,60 @@ int main(int argc, char** argv) {
                 std::fprintf(stderr, "[FAIL] 加载未覆盖运行时修改\n");
                 ++failures;
             }
+
+            // gizmo 拖拽数学 + 保存回归：模拟平面拖拽后保存/加载，位置保持
+            ow::life::Handle<ow::scene::Entity> target_handle{};
+            glm::vec3 moved_position(0.0f);
+            bool dragged = false;
+            scene.forEachEntity([&](ow::life::Handle<ow::scene::Entity> handle,
+                                    ow::scene::Entity& entity) {
+                if (dragged) {
+                    return;
+                }
+                const auto* mesh = entity.get<ow::gfx::MeshComponent>();
+                if (mesh == nullptr || mesh->asset_name_ != "cube") {
+                    return;
+                }
+                const glm::vec3 before = entity.transform().position_;
+                const glm::mat4 inverse_vp =
+                    glm::inverse(camera.projectionMatrix() * camera.viewMatrix());
+                const ow::editor::Ray start_ray =
+                    ow::editor::screenRay(inverse_vp, 0.0f, 0.0f);
+                const ow::editor::Ray current_ray =
+                    ow::editor::screenRay(inverse_vp, 0.1f, 0.1f);
+                const glm::vec3 normal = glm::normalize(camera.target() - camera.position());
+                glm::vec3 hit_start(0.0f);
+                glm::vec3 hit_current(0.0f);
+                if (ow::editor::rayPlaneIntersection(start_ray, normal, before, hit_start) &&
+                    ow::editor::rayPlaneIntersection(current_ray, normal, before,
+                                                     hit_current)) {
+                    entity.transform().position_ = before + (hit_current - hit_start);
+                    moved_position = entity.transform().position_;
+                    target_handle = handle;
+                    dragged = true;
+                }
+            });
+            if (!dragged) {
+                std::fprintf(stderr, "[FAIL] gizmo 拖拽模拟失败（无可用 cube）\n");
+                ++failures;
+            } else {
+                ow::scene::saveSceneFile(scene, kScenePath);
+                ow::scene::loadSceneFile(scene, kScenePath);
+                ow::gfx::resolveSceneAssets(scene, assets);
+                bool persisted = false;
+                scene.forEachEntity([&](ow::life::Handle<ow::scene::Entity>,
+                                        const ow::scene::Entity& entity) {
+                    const auto* mesh = entity.get<ow::gfx::MeshComponent>();
+                    if (mesh != nullptr && mesh->asset_name_ == "cube" &&
+                        glm::length(entity.transform().position_ - moved_position) < 1e-3f) {
+                        persisted = true;
+                    }
+                });
+                if (!persisted) {
+                    std::fprintf(stderr, "[FAIL] 拖拽结果未持久化\n");
+                    ++failures;
+                }
+            }
         } catch (const std::exception& error) {
             std::fprintf(stderr, "[FAIL] 场景自检异常：%s\n", error.what());
             ++failures;
@@ -207,6 +264,26 @@ int main(int argc, char** argv) {
 
     std::optional<ow::life::Handle<ow::scene::Entity>> selected;
     std::string status = "就绪";
+    ow::editor::UndoStack undo_stack;
+    bool gizmo_dragging = false;
+    glm::vec3 gizmo_start_position_{0.0f};
+    glm::vec3 gizmo_plane_point_{0.0f};
+    glm::vec3 gizmo_plane_normal_{0.0f, 0.0f, 1.0f};
+    glm::vec3 gizmo_start_hit_{0.0f};
+
+    const auto mouseRay = [&]() {
+        const float width = static_cast<float>(window.logicalWidth());
+        const float height = static_cast<float>(window.logicalHeight());
+        if (width <= 0.0f || height <= 0.0f) {
+            return ow::editor::Ray{};
+        }
+        const float ndc_x = input.mousePosition().x / width * 2.0f - 1.0f;
+        // GLM 投影为 OpenGL NDC（y 向上），鼠标为 y 向下 → 翻转
+        const float ndc_y = 1.0f - input.mousePosition().y / height * 2.0f;
+        const glm::mat4 inverse_vp =
+            glm::inverse(camera.projectionMatrix() * camera.viewMatrix());
+        return ow::editor::screenRay(inverse_vp, ndc_x, ndc_y);
+    };
 
     const auto save_scene = [&] {
         try {
@@ -237,7 +314,8 @@ int main(int argc, char** argv) {
         overlay->setVisible(true);
         overlay->setPanel([&]() {
             ImGui::Begin("场景编辑器");
-            ImGui::Text("实体：%zu | F5 保存 / F9 加载", scene.entityCount());
+            ImGui::Text("实体：%zu | F5 保存 / F9 加载 | 拖拽移动 | Ctrl+Z 撤销", 
+                        scene.entityCount());
             ImGui::Separator();
             ImGui::BeginChild("实体列表", ImVec2(240.0f, 300.0f), true);
             scene.forEachEntity([&](ow::life::Handle<ow::scene::Entity> handle,
@@ -280,6 +358,9 @@ int main(int argc, char** argv) {
             }
             ImGui::EndGroup();
             ImGui::Separator();
+            ImGui::Text("撤销：%zu（%s）| 重做：%zu（%s）", undo_stack.undoCount(),
+                        undo_stack.undoName().c_str(), undo_stack.redoCount(),
+                        undo_stack.redoName().c_str());
             if (ImGui::Button("添加立方体")) {
                 const auto handle = scene.createEntity();
                 ow::scene::Entity* entity = scene.getEntity(handle);
@@ -330,6 +411,71 @@ int main(int argc, char** argv) {
                 }
                 if (input.keyPressed(ow::input::Key::F9)) {
                     load_scene();
+                }
+                if (input.keyDown(ow::input::Key::LeftCtrl)) {
+                    if (input.keyPressed(ow::input::Key::Z)) {
+                        if (input.keyDown(ow::input::Key::LeftShift)) {
+                            status = "已重做：\"" + undo_stack.redoName() + "\"";
+                            undo_stack.redo();
+                        } else {
+                            status = "已撤销：\"" + undo_stack.undoName() + "\"";
+                            undo_stack.undo();
+                        }
+                    }
+                }
+            }
+            if (!overlay->wantsMouse()) {
+                // 鼠标平面拖拽：过物体中心、法线为相机朝向
+                if (selected.has_value() && input.mouseButtonPressed(ow::input::MouseButton::Left)) {
+                    if (ow::scene::Entity* entity = scene.getEntity(*selected)) {
+                        const ow::editor::Ray ray = mouseRay();
+                        gizmo_plane_normal_ =
+                            glm::normalize(camera.target() - camera.position());
+                        gizmo_plane_point_ = entity->transform().position_;
+                        glm::vec3 hit(0.0f);
+                        if (ow::editor::rayPlaneIntersection(ray, gizmo_plane_normal_,
+                                                             gizmo_plane_point_, hit)) {
+                            gizmo_dragging = true;
+                            gizmo_start_hit_ = hit;
+                            gizmo_start_position_ = entity->transform().position_;
+                        }
+                    }
+                }
+                if (gizmo_dragging && input.mouseButtonDown(ow::input::MouseButton::Left)) {
+                    if (ow::scene::Entity* entity = scene.getEntity(*selected)) {
+                        const ow::editor::Ray ray = mouseRay();
+                        glm::vec3 hit(0.0f);
+                        if (ow::editor::rayPlaneIntersection(ray, gizmo_plane_normal_,
+                                                             gizmo_plane_point_, hit)) {
+                            entity->transform().position_ =
+                                gizmo_start_position_ + (hit - gizmo_start_hit_);
+                        }
+                    }
+                }
+                if (gizmo_dragging &&
+                    input.mouseButtonReleased(ow::input::MouseButton::Left)) {
+                    gizmo_dragging = false;
+                    if (selected.has_value()) {
+                        if (ow::scene::Entity* entity = scene.getEntity(*selected)) {
+                            const glm::vec3 final_position = entity->transform().position_;
+                            const glm::vec3 start_position = gizmo_start_position_;
+                            if (glm::length(final_position - start_position) > 1e-5f) {
+                                const auto handle = *selected;
+                                undo_stack.push(
+                                    "移动实体",
+                                    [&scene, handle, start_position] {
+                                        if (auto* target = scene.getEntity(handle)) {
+                                            target->transform().position_ = start_position;
+                                        }
+                                    },
+                                    [&scene, handle, final_position] {
+                                        if (auto* target = scene.getEntity(handle)) {
+                                            target->transform().position_ = final_position;
+                                        }
+                                    });
+                            }
+                        }
+                    }
                 }
             }
         }

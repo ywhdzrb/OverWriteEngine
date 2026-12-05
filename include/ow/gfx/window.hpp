@@ -57,6 +57,9 @@ public:
     // 绘制用像素尺寸（高 DPI 下与逻辑尺寸不同）；最小化时可能为 0
     [[nodiscard]] int pixelWidth() const noexcept;
     [[nodiscard]] int pixelHeight() const noexcept;
+    // 逻辑尺寸（鼠标坐标使用）；最小化时可能为 0
+    [[nodiscard]] int logicalWidth() const noexcept;
+    [[nodiscard]] int logicalHeight() const noexcept;
 
     // 相对鼠标模式（FPS 视角/拖拽捕捉）：隐藏光标，位移改为相对增量
     void setRelativeMouseMode(bool enabled) noexcept;

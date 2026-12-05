@@ -3,3 +3,6 @@ build/
 
 # 编辑器生成物
 .vscode/
+
+# 编辑器运行时场景
+editor_scene.json

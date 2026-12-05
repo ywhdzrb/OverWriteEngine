@@ -117,6 +117,8 @@ add_library(ow_engine STATIC
     src/gfx/mesh_batcher.cpp
     src/gfx/render_batch.cpp
     src/gfx/scene_streaming.cpp
+    src/editor/gizmo_math.cpp
+    src/editor/undo_stack.cpp
     src/gfx/frustum.cpp
     src/gfx/shadow_cascade.cpp
     src/gfx/renderer.cpp
@@ -411,6 +413,11 @@ if(BUILD_TESTING)
     target_link_libraries(test_streaming PRIVATE ow_engine)
     target_compile_options(test_streaming PRIVATE ${OW_WARNINGS})
     add_test(NAME test_streaming COMMAND test_streaming)
+
+    add_executable(test_editor tests/test_editor.cpp)
+    target_link_libraries(test_editor PRIVATE ow_engine)
+    target_compile_options(test_editor PRIVATE ${OW_WARNINGS})
+    add_test(NAME test_editor COMMAND test_editor)
 
     add_executable(test_async_assets tests/test_async_assets.cpp)
     target_link_libraries(test_async_assets PRIVATE ow_engine)

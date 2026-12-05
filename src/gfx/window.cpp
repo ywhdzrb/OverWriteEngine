@@ -98,6 +98,24 @@ void Window::requestClose() noexcept {
     close_requested_ = true;
 }
 
+int Window::logicalWidth() const noexcept {
+    int width = 0;
+    int height = 0;
+    if (!SDL_GetWindowSize(handle_, &width, &height)) {
+        return 0;
+    }
+    return width;
+}
+
+int Window::logicalHeight() const noexcept {
+    int width = 0;
+    int height = 0;
+    if (!SDL_GetWindowSize(handle_, &width, &height)) {
+        return 0;
+    }
+    return height;
+}
+
 int Window::pixelWidth() const noexcept {
     int width = 0;
     int height = 0;
