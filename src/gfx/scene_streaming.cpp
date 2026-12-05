@@ -124,6 +124,9 @@ void SceneStreamer::update(const glm::vec3& camera_position, float load_radius,
             cell.pending_assets_ || !cell.want_mount_) {
             continue;
         }
+        if (std::chrono::steady_clock::now() >= asset_deadline) {
+            break;  // 本帧预算已用完：挂载延后到下一帧
+        }
         if (distanceTo(cell, camera_position) <= load_radius + cell.radius_) {
             mount(index, *cell.specs_);
             OW_LOG_INFO("场景分块已挂载：{}（{} 实体）", cell.scene_file_,

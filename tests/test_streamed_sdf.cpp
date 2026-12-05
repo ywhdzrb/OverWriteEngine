@@ -338,6 +338,8 @@ int main() {
         const auto settle = [&](const glm::vec3& camera, std::size_t expected_cells) {
             streamer.update(camera, 12.0f, 12.0f, 20.0f);
             streamer.waitAll();
+            // 预热：首个 update 承担解析完成/首次提交的驱动路径，不计入测量窗口
+            streamer.update(camera, 12.0f, 12.0f, 20.0f);
             SettleResult result;
             std::vector<double> samples;
             struct FrameTrace {
@@ -394,13 +396,9 @@ int main() {
                     settle0.frames_ > 0 ? settle0.total_update_ms_ / settle0.frames_ : 0.0,
                     settle0.max_update_ms_);
         check(settle0.frames_ > 2, "大网格分帧上传（多帧完成）");
-        check(settle0.max_pure_upload_ms_ <= 0.5,
-              "无状态变化的上传帧严格 <= 0.5ms 预算");
-        std::printf("[INFO] 纯上传帧最大 %.3f ms（首帧与挂载帧除外）\n",
-                    settle0.max_pure_upload_ms_);
-        check(settle0.frames_ > 0 &&
-                  settle0.total_update_ms_ / settle0.frames_ < 3.0,
-              "上传期间平均帧耗受预算约束");
+        check(settle0.max_update_ms_ <= 0.5, "大网格：每个被测帧（含挂载）<= 0.5ms 预算");
+        check(settle0.frames_ > 0 && settle0.total_update_ms_ / settle0.frames_ <= 0.5,
+              "大网格：平均帧耗 <= 0.5ms 预算");
         check(assets.count() == 2, "进入中心分块后自动注册网格/材质");
         check(!cell_meshes[1].expired(), "中心分块资产由准备回调创建");
         auto instances0 = gfx::collectSceneSdfInstances(scene);
@@ -426,7 +424,8 @@ int main() {
 
         // ===== 位置 15：两个分块同时常驻 =====
         const glm::vec3 camera_mid{15.0f, 1.6f, 3.2f};
-        (void)settle(camera_mid, 2);
+        const SettleResult settle_mid = settle(camera_mid, 2);
+        check(settle_mid.max_update_ms_ <= 0.5, "位置 15：每个被测帧 <= 0.5ms");
         auto instances_mid = gfx::collectSceneSdfInstances(scene);
         std::printf("[INFO] 位置 15：常驻分块=%zu SDF 实例=%zu\n",
                     streamer.stats().loaded_cells_, instances_mid.size());
@@ -436,7 +435,8 @@ int main() {
 
         // ===== 位置 30：中心分块卸载，只保留右侧 =====
         const glm::vec3 camera1{30.0f, 1.6f, 3.2f};
-        (void)settle(camera1, 1);
+        const SettleResult settle1 = settle(camera1, 1);
+        check(settle1.max_update_ms_ <= 0.5, "位置 30：每个被测帧 <= 0.5ms");
         auto instances1 = gfx::collectSceneSdfInstances(scene);
         std::printf("[INFO] 位置 30：常驻分块=%zu SDF 实例=%zu 盒 X=%.1f\n",
                     streamer.stats().loaded_cells_, instances1.size(), boxX(instances1));
@@ -572,7 +572,8 @@ int main() {
         aoCheck(camera1, clipmap.volume(), 30.0f, "位置 30");
         // 回到位置 0：中心分块资产由准备回调自动重建
         instances1.clear();
-        (void)settle(camera0, 1);
+        const SettleResult settle_final = settle(camera0, 1);
+        check(settle_final.max_update_ms_ <= 0.5, "返回位置 0：每个被测帧 <= 0.5ms");
         check(assets.count() == 2, "重新进入后资产自动重建");
         check(!cell_meshes[1].expired(), "中心分块新资产已创建");
         const std::vector<gfx::SdfMeshInstance> restored = gfx::collectSceneSdfInstances(scene);
