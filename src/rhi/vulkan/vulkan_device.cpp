@@ -238,7 +238,9 @@ void transitionImageLayout(VkCommandBuffer commands, VkImage image, VkImageAspec
 class VulkanBuffer final : public Buffer {
 public:
     VulkanBuffer(Context& context, const BufferDesc& desc) : context_(context) {
-        if (desc.data_.empty()) {
+        const VkDeviceSize requested_size =
+            desc.data_.empty() ? static_cast<VkDeviceSize>(desc.size_) : desc.data_.size();
+        if (requested_size == 0) {
             throw std::runtime_error("缓冲数据不能为空");
         }
         VkBufferUsageFlags usage = VK_BUFFER_USAGE_VERTEX_BUFFER_BIT;
@@ -259,7 +261,7 @@ public:
                 usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT;
                 break;
         }
-        size_ = static_cast<VkDeviceSize>(desc.data_.size());
+        size_ = requested_size;
 
         if (desc.dynamic_) {
             // 动态缓冲：主机可见 + 持久映射，update() 直接写入
@@ -270,7 +272,9 @@ public:
                 requireSuccess(
                     vkMapMemory(context_.device(), buffer_.memory_, 0, size_, 0, &mapped_),
                     "动态缓冲映射");
-                std::memcpy(mapped_, desc.data_.data(), static_cast<std::size_t>(size_));
+                if (!desc.data_.empty()) {
+                    std::memcpy(mapped_, desc.data_.data(), static_cast<std::size_t>(size_));
+                }
             } catch (...) {
                 destroy();
                 throw;

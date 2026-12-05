@@ -160,6 +160,12 @@ std::string cellMatName(float x) {
     return "cell_mat_" + std::to_string(static_cast<int>(x));
 }
 
+struct StreamedUploadState {
+    std::shared_ptr<ow::gfx::Mesh> mesh_;
+    std::uint32_t vertex_offset_ = 0;
+    std::uint32_t index_offset_ = 0;
+};
+
 // 找到红色盒子的实例并返回其世界 X（没有则 NaN）
 float boxX(const std::vector<ow::gfx::SdfMeshInstance>& instances) {
     for (const auto& instance : instances) {
@@ -214,7 +220,7 @@ int main() {
             return [&, index, x]() {
                 GeometryData data = box;
                 return [&, index, x, data = std::move(data)](
-                           asset::AssetManager& registry) {
+                           asset::AssetManager& registry) -> bool {
                     auto mesh = std::make_shared<gfx::Mesh>(*device, data.vertices_,
                                                             data.indices_);
                     auto material = std::make_shared<gfx::Material>();
@@ -223,6 +229,7 @@ int main() {
                     registry.add<gfx::Material>(cellMatName(x), material);
                     cell_meshes[index] = mesh;
                     cell_materials[index] = material;
+                    return true;
                 };
             };
         };
@@ -238,11 +245,66 @@ int main() {
 
         TaskScheduler scheduler(2);
         gfx::SceneStreamer streamer(scheduler, scene, assets);
+        // 中心分块用 20 万顶点的大网格：后台准备 CPU 数据，主线程分帧上传
+        const auto makeLargePrepare = [&](std::size_t index, float x)
+            -> gfx::SceneStreamer::AssetPrepareFn {
+            return [&, index, x]() {
+                auto vertices = std::make_shared<std::vector<gfx::Vertex>>(box.vertices_);
+                vertices->resize(100000);  // 未引用顶点仅扩大上传量，不影响 SDF 三角形数
+                auto indices = std::make_shared<std::vector<std::uint32_t>>(box.indices_);
+                auto state = std::make_shared<StreamedUploadState>();
+                return [&, index, x, vertices, indices, state](
+                           asset::AssetManager& registry) -> bool {
+                    if (state->mesh_ == nullptr) {
+                        state->mesh_ = gfx::Mesh::createStreamed(
+                            *device, static_cast<std::uint32_t>(vertices->size()),
+                            static_cast<std::uint32_t>(indices->size()));
+                    }
+                    if (state->vertex_offset_ < vertices->size()) {
+                        const std::uint32_t remaining =
+                            static_cast<std::uint32_t>(vertices->size()) -
+                            state->vertex_offset_;
+                        const std::uint32_t count = std::min<std::uint32_t>(8192, remaining);
+                        state->mesh_->uploadVertexRange(
+                            state->vertex_offset_,
+                            std::span<const gfx::Vertex>(
+                                vertices->data() + state->vertex_offset_, count));
+                        state->vertex_offset_ += count;
+                        return false;
+                    }
+                    if (state->index_offset_ < indices->size()) {
+                        state->mesh_->uploadIndexRange(
+                            state->index_offset_,
+                            std::span<const std::uint32_t>(
+                                indices->data() + state->index_offset_,
+                                static_cast<std::uint32_t>(indices->size() -
+                                                           state->index_offset_)));
+                        state->index_offset_ =
+                            static_cast<std::uint32_t>(indices->size());
+                        return false;
+                    }
+                    state->mesh_->finalizeStreamed(
+                        static_cast<std::uint32_t>(vertices->size()),
+                        static_cast<std::uint32_t>(indices->size()));
+                    auto material = std::make_shared<gfx::Material>();
+                    material->base_color_ = glm::vec3(0.85f, 0.1f, 0.1f);
+                    registry.add<gfx::Mesh>(cellMeshName(x), state->mesh_);
+                    registry.add<gfx::Material>(cellMatName(x), material);
+                    cell_meshes[index] = state->mesh_;
+                    cell_materials[index] = material;
+                    return true;
+                };
+            };
+        };
+
+        streamer.setAssetUploadBudgetMs(0.5f);
         std::size_t cell_index = 0;
         for (const float x : {-30.0f, 0.0f, 30.0f}) {
+            const gfx::SceneStreamer::AssetPrepareFn prepare =
+                x == 0.0f ? makeLargePrepare(cell_index, x)
+                          : makePrepare(cell_index, x);
             streamer.addCell({x, 0.0f, 0.0f}, 8.0f, cellPath(x),
-                             {cellMeshName(x), cellMatName(x)},
-                             makePrepare(cell_index, x));
+                             {cellMeshName(x), cellMatName(x)}, prepare);
             ++cell_index;
         }
         gfx::SceneSdfClipmap clipmap(scheduler, {
@@ -253,16 +315,40 @@ int main() {
 
         // 注意：SceneStreamer 的距离判定含分块半径（radius 8），
         // 因此卸载阈值取 20：相机在 30 时中心分块 30.2 > 20+8，才会卸载。
-        const auto settle = [&](const glm::vec3& camera) {
+        struct SettleResult {
+            double max_update_ms_ = 0.0;
+            double total_update_ms_ = 0.0;
+            int frames_ = 0;
+        };
+        const auto settle = [&](const glm::vec3& camera, std::size_t expected_cells) {
             streamer.update(camera, 12.0f, 12.0f, 20.0f);
             streamer.waitAll();
-            streamer.update(camera, 12.0f, 12.0f, 20.0f);
+            SettleResult result;
+            while (streamer.stats().loaded_cells_ < expected_cells && result.frames_ < 300) {
+                const auto start = std::chrono::steady_clock::now();
+                streamer.update(camera, 12.0f, 12.0f, 20.0f);
+                const double ms = std::chrono::duration<double, std::milli>(
+                                       std::chrono::steady_clock::now() - start)
+                                       .count();
+                result.max_update_ms_ = std::max(result.max_update_ms_, ms);
+                result.total_update_ms_ += ms;
+                ++result.frames_;
+            }
+            return result;
         };
 
 
         // ===== 位置 0：只加载中心分块 =====
         const glm::vec3 camera0{0.0f, 1.6f, 3.2f};
-        settle(camera0);
+        const SettleResult settle0 = settle(camera0, 1);
+        std::printf("[INFO] 大网格上传：%d 帧，单帧最大 %.2f ms，平均 %.2f ms\n",
+                    settle0.frames_, settle0.max_update_ms_,
+                    settle0.frames_ > 0 ? settle0.total_update_ms_ / settle0.frames_ : 0.0);
+        check(settle0.frames_ > 2, "大网格分帧上传（多帧完成）");
+        check(settle0.max_update_ms_ < 15.0, "单帧注册/上传时间有界（含一次容量分配）");
+        check(settle0.frames_ > 0 &&
+                  settle0.total_update_ms_ / settle0.frames_ < 3.0,
+              "上传期间平均帧耗受预算约束");
         check(assets.count() == 2, "进入中心分块后自动注册网格/材质");
         check(!cell_meshes[1].expired(), "中心分块资产由准备回调创建");
         auto instances0 = gfx::collectSceneSdfInstances(scene);
@@ -288,7 +374,7 @@ int main() {
 
         // ===== 位置 15：两个分块同时常驻 =====
         const glm::vec3 camera_mid{15.0f, 1.6f, 3.2f};
-        settle(camera_mid);
+        (void)settle(camera_mid, 2);
         auto instances_mid = gfx::collectSceneSdfInstances(scene);
         std::printf("[INFO] 位置 15：常驻分块=%zu SDF 实例=%zu\n",
                     streamer.stats().loaded_cells_, instances_mid.size());
@@ -298,7 +384,7 @@ int main() {
 
         // ===== 位置 30：中心分块卸载，只保留右侧 =====
         const glm::vec3 camera1{30.0f, 1.6f, 3.2f};
-        settle(camera1);
+        (void)settle(camera1, 1);
         auto instances1 = gfx::collectSceneSdfInstances(scene);
         std::printf("[INFO] 位置 30：常驻分块=%zu SDF 实例=%zu 盒 X=%.1f\n",
                     streamer.stats().loaded_cells_, instances1.size(), boxX(instances1));
@@ -434,7 +520,7 @@ int main() {
         aoCheck(camera1, clipmap.volume(), 30.0f, "位置 30");
         // 回到位置 0：中心分块资产由准备回调自动重建
         instances1.clear();
-        settle(camera0);
+        (void)settle(camera0, 1);
         check(assets.count() == 2, "重新进入后资产自动重建");
         check(!cell_meshes[1].expired(), "中心分块新资产已创建");
         const std::vector<gfx::SdfMeshInstance> restored = gfx::collectSceneSdfInstances(scene);

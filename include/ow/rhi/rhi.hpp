@@ -61,6 +61,8 @@ enum class BufferUsage { Vertex, Index, Uniform, Indirect, Storage };
 struct BufferDesc {
     BufferUsage usage_ = BufferUsage::Vertex;
     std::span<const std::byte> data_{};
+    // data_ 为空时按该字节数分配未初始化缓冲（流式分块上传用）
+    std::uint32_t size_ = 0;
     // 动态缓冲：内容每帧可变（后端使用主机可见内存 + 持久映射）；
     // 适用于每帧更新的几何（水面/粒子等）与 uniform 缓冲
     bool dynamic_ = false;

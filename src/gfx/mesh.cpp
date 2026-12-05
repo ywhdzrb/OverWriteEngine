@@ -287,6 +287,61 @@ std::shared_ptr<Mesh> Mesh::createDynamicGeometry(rhi::Device& device,
     return mesh;
 }
 
+Mesh::Mesh(rhi::Device& device, std::uint32_t max_vertex_count,
+           std::uint32_t max_index_count, StreamedTag) {
+    if (max_vertex_count == 0 || max_index_count == 0) {
+        throw std::runtime_error("流式网格容量不能为零");
+    }
+    rhi::BufferDesc vertex_desc{};
+    vertex_desc.usage_ = rhi::BufferUsage::Vertex;
+    vertex_desc.size_ = max_vertex_count * static_cast<std::uint32_t>(sizeof(Vertex));
+    vertex_desc.dynamic_ = true;
+    vertex_buffer_ = device.createBuffer(vertex_desc);
+    rhi::BufferDesc index_desc{};
+    index_desc.usage_ = rhi::BufferUsage::Index;
+    index_desc.size_ = max_index_count * static_cast<std::uint32_t>(sizeof(std::uint32_t));
+    index_desc.dynamic_ = true;
+    index_buffer_ = device.createBuffer(index_desc);
+    vertex_capacity_ = max_vertex_count;
+    index_capacity_ = max_index_count;
+    dynamic_ = true;
+    cpu_vertices_.resize(max_vertex_count);
+    cpu_indices_.resize(max_index_count);
+}
+
+std::shared_ptr<Mesh> Mesh::createStreamed(rhi::Device& device, std::uint32_t max_vertex_count,
+                                           std::uint32_t max_index_count) {
+    return std::shared_ptr<Mesh>(new Mesh(device, max_vertex_count, max_index_count,
+                                          StreamedTag{}));
+}
+
+void Mesh::uploadVertexRange(std::uint32_t offset, std::span<const Vertex> vertices) {
+    if (!dynamic_ || offset + vertices.size() > vertex_capacity_) {
+        throw std::runtime_error("流式顶点上传越界或非动态网格");
+    }
+    vertex_buffer_->updateRange(std::as_bytes(vertices),
+                                offset * static_cast<std::uint32_t>(sizeof(Vertex)));
+    std::copy(vertices.begin(), vertices.end(), cpu_vertices_.begin() + offset);
+}
+
+void Mesh::uploadIndexRange(std::uint32_t offset, std::span<const std::uint32_t> indices) {
+    if (!dynamic_ || offset + indices.size() > index_capacity_) {
+        throw std::runtime_error("流式索引上传越界或非动态网格");
+    }
+    index_buffer_->updateRange(std::as_bytes(indices),
+                               offset * static_cast<std::uint32_t>(sizeof(std::uint32_t)));
+    std::copy(indices.begin(), indices.end(), cpu_indices_.begin() + offset);
+}
+
+void Mesh::finalizeStreamed(std::uint32_t vertex_count, std::uint32_t index_count) {
+    if (vertex_count > vertex_capacity_ || index_count > index_capacity_) {
+        throw std::runtime_error("流式网格 finalize 超出容量");
+    }
+    vertex_count_ = vertex_count;
+    index_count_ = index_count;
+    recomputeBounds(std::span<const Vertex>(cpu_vertices_.data(), vertex_count_));
+}
+
 void Mesh::updateGeometry(std::span<const Vertex> vertices,
                           std::span<const std::uint32_t> indices) {
     if (!dynamic_) {

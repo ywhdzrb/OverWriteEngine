@@ -2,6 +2,8 @@
 
 #include "ow/gfx/scene_streaming.hpp"
 
+#include <chrono>
+
 #include <algorithm>
 #include <cmath>
 #include <exception>
@@ -74,12 +76,9 @@ void SceneStreamer::update(const glm::vec3& camera_position, float load_radius,
             cell.want_mount_ = true;
             if (cell.state_ == CellState::Unloaded) {
                 cell.state_ = CellState::Queued;  // 进入优先级队列
-            } else if (cell.state_ == CellState::Preloaded && cell.specs_ != nullptr) {
-                // 预加载命中：先执行后台准备的资产注册闭包，再挂载
-                if (cell.pending_assets_) {
-                    cell.pending_assets_(assets_);
-                    cell.pending_assets_ = {};
-                }
+            } else if (cell.state_ == CellState::Preloaded && cell.specs_ != nullptr &&
+                       !cell.pending_assets_) {
+                // 预加载命中且资产已就绪：直接挂载
                 mount(index, *cell.specs_);
                 cell.specs_.reset();
                 cell.state_ = CellState::Loaded;
@@ -102,6 +101,36 @@ void SceneStreamer::update(const glm::vec3& camera_position, float load_radius,
         }
     }
     std::sort(queued.begin(), queued.end());
+
+    // 分帧资产上传：在时间预算内推进各分块的 pending step
+    const auto asset_deadline =
+        std::chrono::steady_clock::now() +
+        std::chrono::microseconds(static_cast<long long>(asset_budget_ms_ * 1000.0f));
+    for (auto& cell : cells_) {
+        if (!cell->pending_assets_) {
+            continue;
+        }
+        if (std::chrono::steady_clock::now() >= asset_deadline) {
+            break;
+        }
+        if (cell->pending_assets_(assets_)) {
+            cell->pending_assets_ = {};
+        }
+    }
+    // 资产就绪且在加载半径内的预加载块：本帧挂载
+    for (std::size_t index = 0; index < cells_.size(); ++index) {
+        Cell& cell = *cells_[index];
+        if (cell.state_ != CellState::Preloaded || cell.specs_ == nullptr ||
+            cell.pending_assets_ || !cell.want_mount_) {
+            continue;
+        }
+        if (distanceTo(cell, camera_position) <= load_radius + cell.radius_) {
+            mount(index, *cell.specs_);
+            OW_LOG_INFO("场景分块已挂载：{}（{} 实体）", cell.scene_file_,
+                        cell.entities_.size());
+        }
+    }
+
     // 自适应预算：队列越长单帧提交越多（上限 4）；在途任务接近上限时暂停，
     // 相机跳变后大面积待加载也能在少量帧内完成，同时不压垮后台队列
     std::size_t submit_count = 0;
@@ -161,7 +190,7 @@ void SceneStreamer::submitPrepare(std::size_t index) {
     Cell* cell = cells_[index].get();
     cell->state_ = CellState::Preloading;
     auto specs = std::make_shared<std::vector<MountSpec>>();
-    auto prepared_assets = std::make_shared<std::function<void(asset::AssetManager&)>>();
+    auto prepared_assets = std::make_shared<std::function<bool(asset::AssetManager&)>>();
     const std::string path = cell->scene_file_;
     const AssetPrepareFn prepare = cell->prepare_;
 
@@ -208,20 +237,9 @@ void SceneStreamer::submitPrepare(std::size_t index) {
             }
             target.specs_ = specs;
             target.pending_assets_ = std::move(*prepared_assets);
-            if (target.want_mount_) {
-                // 主线程：先注册分块资产，再解析实体引用并挂载
-                if (target.pending_assets_) {
-                    target.pending_assets_(assets_);
-                    target.pending_assets_ = {};
-                }
-                mount(index, *specs);
-                target.specs_.reset();
-                target.state_ = CellState::Loaded;
-                OW_LOG_INFO("场景分块已挂载：{}（{} 实体）", path, target.entities_.size());
-            } else {
-                target.state_ = CellState::Preloaded;
-                OW_LOG_INFO("场景分块预加载完成：{}（{} 实体）", path, specs->size());
-            }
+            target.state_ = CellState::Preloaded;
+            OW_LOG_INFO("场景分块解析完成：{}（{} 实体，资产{}）", path, specs->size(),
+                        target.pending_assets_ ? "待上传" : "就绪");
         });
 }
 

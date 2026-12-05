@@ -75,6 +75,13 @@ public:
     // updateGeometry 刷新的数量即绘制数量（Renderer 读取 indexCount）。
     [[nodiscard]] static std::shared_ptr<Mesh> createDynamicGeometry(
         rhi::Device& device, std::uint32_t max_vertex_count, std::uint32_t max_index_count);
+    // 流式网格：预分配容量（主机可见动态缓冲），分帧上传；finalize 前不参与绘制/SDF。
+    [[nodiscard]] static std::shared_ptr<Mesh> createStreamed(rhi::Device& device,
+                                                              std::uint32_t max_vertex_count,
+                                                              std::uint32_t max_index_count);
+    void uploadVertexRange(std::uint32_t offset, std::span<const Vertex> vertices);
+    void uploadIndexRange(std::uint32_t offset, std::span<const std::uint32_t> indices);
+    void finalizeStreamed(std::uint32_t vertex_count, std::uint32_t index_count);
     // 更新动态几何内容（数量不超过创建容量）
     void updateGeometry(std::span<const Vertex> vertices, std::span<const std::uint32_t> indices);
 
@@ -95,6 +102,9 @@ public:
     }
 
 private:
+    struct StreamedTag {};
+    Mesh(rhi::Device& device, std::uint32_t max_vertex_count, std::uint32_t max_index_count,
+         StreamedTag);
     std::unique_ptr<rhi::Buffer> vertex_buffer_;
     std::unique_ptr<rhi::Buffer> index_buffer_;
     std::uint32_t index_count_ = 0;
