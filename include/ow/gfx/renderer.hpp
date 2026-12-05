@@ -243,6 +243,7 @@ private:
     // Toon 几何描边（inverted hull，双面挤出外壳）：逐物体与实例化两条管线
     std::unique_ptr<rhi::Pipeline> toon_outline_pipeline_;
     std::unique_ptr<rhi::Pipeline> toon_outline_instanced_pipeline_;
+    std::unique_ptr<rhi::Pipeline> skinned_toon_outline_pipeline_;
     std::unique_ptr<rhi::Pipeline> sky_pipeline_;
     std::vector<std::unique_ptr<rhi::Buffer>> skinned_joint_buffers_;
     std::unique_ptr<rhi::Pipeline> skinned_pipeline_;

@@ -878,6 +878,36 @@ void Renderer::drawSkinnedItems(rhi::CommandList& commands, RendererStats& stats
         std::uint32_t slot_ = 0;
         std::vector<const SkinnedDrawItem*> items_;
     };
+    // Toon 蒙皮描边：先画挤出外壳（双面、不写深度），蒙皮本体随后覆盖内部
+    if (skinned_toon_outline_pipeline_ != nullptr) {
+        bool outline_bound = false;
+        for (const SkinnedDrawItem& item : skinned_items_) {
+            if (!item.ready_ || item.transparent_) {
+                continue;
+            }
+            const Material& material = item.component_->material_ != nullptr
+                                           ? *item.component_->material_
+                                           : default_material_;
+            if (material.shading_ != ShadingModel::Toon) {
+                continue;
+            }
+            if (!outline_bound) {
+                commands.bindPipeline(*skinned_toon_outline_pipeline_);
+                commands.bindUniformBuffer(*frame_uniforms_[device_.frameSlot()]);
+                outline_bound = true;
+            }
+            commands.bindVertexBuffer(item.component_->mesh_->vertexBuffer());
+            commands.bindIndexBuffer(item.component_->mesh_->indexBuffer());
+            commands.bindJointBuffer(*skinned_joint_buffers_[device_.frameSlot()],
+                                     item.slot_ * kJointSlotBytes);
+            PushConstants push = makePushConstants(material, item.model_);
+            push.params2_.z = 0.04f;  // 世界单位描边宽度
+            commands.pushConstants(&push, static_cast<std::uint32_t>(sizeof(push)));
+            commands.drawIndexed(item.component_->mesh_->indexCount());
+            ++stats.draw_calls_;
+        }
+    }
+
     std::vector<Group> groups;
     for (const SkinnedDrawItem& item : skinned_items_) {
         if (!item.ready_ || item.transparent_) {
@@ -1669,6 +1699,30 @@ void Renderer::createPipelines(rhi::Device& device, std::string_view shader_dir)
         skinned_pbr_ = device.createPipeline(make_skinned_desc(true, false, skinned_pbr_fragment));
         skinned_pbr_double_ =
             device.createPipeline(make_skinned_desc(false, false, skinned_pbr_fragment));
+
+        // Toon 蒙皮描边：蒙皮顶点 + 沿逆转置法线挤出，双面、不写深度
+        {
+            const std::vector<std::byte> outline_vertex = readBinaryFile(
+                std::format("{}/skinned_outline.vert.spv", shader_dir));
+            const std::vector<std::byte> outline_fragment =
+                readBinaryFile(std::format("{}/toon_outline.frag.spv", shader_dir));
+            rhi::PipelineDesc desc{};
+            desc.vertexShader_ = outline_vertex;
+            desc.fragmentShader_ = outline_fragment;
+            desc.vertexLayout_ = {.stride_ = static_cast<std::uint32_t>(sizeof(SkinnedVertex)),
+                                  .attributes_ = skinned_attributes};
+            desc.depthTest_ = true;
+            desc.depthWrite_ = false;
+            desc.cullBack_ = false;
+            desc.pushConstantSize_ = static_cast<std::uint32_t>(sizeof(PushConstants));
+            desc.uniformBuffer_ = true;
+            desc.texture_ = false;
+            desc.blend_ = false;
+            if (scene_format_.has_value()) {
+                desc.color_format_ = *scene_format_;
+            }
+            skinned_toon_outline_pipeline_ = device.createPipeline(desc);
+        }
 
         // 实例化蒙皮：顶点属性 0-5 + 实例模型矩阵 6-9（binding 1）
         const std::vector<std::byte> skinned_instanced_vertex =

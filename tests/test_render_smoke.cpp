@@ -600,6 +600,72 @@ int main() {
                         outlined, instanced_toon_stats.draw_calls_);
         }
 
+        // 蒙皮 Toon 描边：蒙皮顶点沿逆转置法线挤出，轮廓暗于内部
+        {
+            const auto outline_model = std::make_shared<ow::gfx::SkeletalModel>(
+                ow::gfx::loadSkeletalModel(std::string(OW_ASSET_DIR) + "/models/FbxArm.fbx"));
+            const auto outline_skinned_mesh =
+                ow::gfx::SkinnedMesh::create(*device, outline_model->parts_.front());
+            const auto outline_animator = std::make_shared<ow::anim::Animator>();
+            outline_animator->setBoneCount(outline_model->skeleton_.boneCount());
+            outline_animator->play(&outline_model->clips_.front(), 0.0f);
+            outline_animator->update(0.4f);
+            const auto skinned_toon_material = std::make_shared<ow::gfx::Material>();
+            skinned_toon_material->shading_ = ow::gfx::ShadingModel::Toon;
+            skinned_toon_material->base_color_ = glm::vec3(0.9f, 0.9f, 0.9f);
+            ow::scene::Scene skinned_toon_scene;
+            {
+                const auto handle = skinned_toon_scene.createEntity();
+                ow::scene::Entity* entity = skinned_toon_scene.getEntity(handle);
+                entity->transform().position_ = glm::vec3(0.0f);
+                auto& component = entity->add<ow::gfx::SkinnedMeshComponent>();
+                component.mesh_ = outline_skinned_mesh;
+                component.model_ = outline_model;
+                component.animator_ = outline_animator;
+                component.material_ = skinned_toon_material;
+            }
+            ow::gfx::Camera skinned_toon_camera;
+            skinned_toon_camera.setPerspective(45.0f, 0.1f, 100.0f);
+            skinned_toon_camera.setAspectRatio(1.0f);
+            skinned_toon_camera.setPosition({0.0f, 1.5f, 4.0f});
+            skinned_toon_camera.setTarget({0.0f, 1.2f, 0.0f});
+            device->beginFrame();
+            ow::rhi::RenderTarget* targets[] = {color_target.get()};
+            ow::rhi::RenderPassDesc pass{};
+            pass.color_targets_ = targets;
+            pass.depth_target_ = depth_target.get();
+            pass.clear_color_ = {.red_ = 0.05f, .green_ = 0.06f, .blue_ = 0.08f, .alpha_ = 1.0f};
+            device->commandList().beginPass(pass);
+            (void)renderer.render(device->commandList(), {256, 256}, skinned_toon_scene,
+                                  skinned_toon_camera);
+            device->commandList().endPass();
+            device->endFrame();
+            device->waitIdle();
+            device->readTexture(*color_target, pixels);
+            const auto skinned_outline_pixel = [&](int x, int y) {
+                const std::size_t index = (static_cast<std::size_t>(y) * 256 + x) * 4;
+                return static_cast<int>(pixels[index]);
+            };
+            int body_left = -1;
+            for (int x = 0; x < 256; ++x) {
+                if (skinned_outline_pixel(x, 128) > 120) {
+                    body_left = x;
+                    break;
+                }
+            }
+            check(body_left > 4, "蒙皮 Toon 物体可见");
+            check(skinned_outline_pixel(body_left + 3, 128) > 120, "蒙皮本体内部为亮色");
+            int dark_outline = 0;
+            for (int x = std::max(0, body_left - 3); x < body_left; ++x) {
+                if (skinned_outline_pixel(x, 128) < 55) {
+                    ++dark_outline;
+                }
+            }
+            check(dark_outline > 0, "蒙皮 Toon 轮廓描边比内部暗");
+            std::printf("[OK] render_smoke 蒙皮 Toon 描边：本体左边界=%d，外侧暗像素=%d\n",
+                        body_left, dark_outline);
+        }
+
         // 透明实例：2 个重叠的半透明红色立方体，像素应为背景与物体色的混合
         {
             ow::scene::Scene transparent_scene;
