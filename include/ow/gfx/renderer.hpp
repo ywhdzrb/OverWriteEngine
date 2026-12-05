@@ -34,6 +34,9 @@ class Scene;
 
 namespace ow::gfx {
 
+struct MeshComponent;  // 大场景 collect 缓存持有组件指针（仅前向声明）
+
+
 class Camera;
 class Texture;
 
@@ -324,6 +327,22 @@ private:
     // 每帧复用，避免热路径分配
     std::vector<DrawItem> opaque_items_;
     std::vector<DrawItem> transparent_items_;
+    // 大场景静态收集缓存：实体数 >= kLargeSceneThreshold 时，场景不变（实体数一致）
+    // 则复用上次的实体快照，每帧只做视锥/LOD/绘制项组装（10 万实体下 collect 从
+    // 线性全量降为视锥测试）。约束：大场景实体应保持静态（Transform 不变）。
+    static constexpr std::size_t kLargeSceneThreshold = 5000;
+    struct CachedItem {
+        life::Handle<scene::Entity> handle_{};
+        const MeshComponent* mesh_component_ = nullptr;
+        const Material* material_ = nullptr;
+        glm::mat4 model_{1.0f};
+        glm::vec3 world_center_{0.0f};
+        float world_radius_ = 0.0f;
+    };
+    std::vector<CachedItem> collect_cache_;
+    std::size_t collect_cache_entity_count_ = 0;
+    std::uint64_t collect_cache_revision_ = 0;
+    bool collect_cache_valid_ = false;
     std::uintptr_t next_lod_tag_ = 1;
     std::vector<SkinnedDrawItem> skinned_items_;
     std::vector<const SkinnedDrawItem*> transparent_skinned_;

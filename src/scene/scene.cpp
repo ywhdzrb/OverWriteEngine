@@ -123,10 +123,12 @@ std::vector<const char*> ComponentRegistry::registeredNames() {
 }
 
 life::Handle<Entity> Scene::createEntity() {
+    ++revision_;
     return entities_.create();
 }
 
 void Scene::destroyEntity(life::Handle<Entity> handle) {
+    ++revision_;
     entities_.destroy(handle);
 }
 
@@ -135,6 +137,7 @@ void Scene::collect() {
 }
 
 void Scene::clear() {
+    ++revision_;
     entities_.clear();
 }
 

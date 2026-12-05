@@ -138,7 +138,69 @@ RendererStats Renderer::render(rhi::CommandList& commands, rhi::Extent2D extent,
     const Frustum view_frustum =
         Frustum::fromMatrix(camera.projectionMatrix() * camera.viewMatrix());
 
-    scene.forEachEntity([&](life::Handle<scene::Entity>, const scene::Entity& entity) {
+    // 大场景静态收集缓存：实体数 >= 阈值且场景修订号未变时，复用上次实体快照，
+    // 每帧只做视锥/LOD/绘制项组装（10 万实体 collect 从全量线性遍历降为视锥测试）
+    const std::size_t scene_entity_count = scene.entityCount();
+    const bool use_collect_cache =
+        scene_entity_count >= kLargeSceneThreshold && collect_cache_valid_ &&
+        collect_cache_revision_ == scene.revision() &&
+        collect_cache_entity_count_ == scene_entity_count;
+    if (use_collect_cache) {
+        for (const CachedItem& cached : collect_cache_) {
+            const float distance = glm::length(glm::vec3(cached.model_[3]) - camera_position);
+            if (!view_frustum.intersectsSphere(cached.world_center_, cached.world_radius_)) {
+                ++stats.culled_;
+                continue;
+            }
+            DrawItem item{};
+            item.mesh_ = cached.mesh_component_->mesh_.get();
+            item.material_ = cached.material_;
+            item.model_ = cached.model_;
+            item.distance_ = distance;
+            Mesh* second_mesh = nullptr;
+            const MeshComponent* mesh_component = cached.mesh_component_;
+            if (!mesh_component->lod_meshes_.empty()) {
+                const std::size_t lod =
+                    selectLod(mesh_component->lod_max_distances_, item.distance_);
+                if (lod < mesh_component->lod_meshes_.size() &&
+                    mesh_component->lod_meshes_[lod] != nullptr) {
+                    item.mesh_ = mesh_component->lod_meshes_[lod].get();
+                }
+                if (lod + 1 < mesh_component->lod_meshes_.size() &&
+                    mesh_component->lod_meshes_[lod + 1] != nullptr &&
+                    lod < mesh_component->lod_max_distances_.size() &&
+                    mesh_component->lod_max_distances_[lod] > 0.0f) {
+                    const float limit = mesh_component->lod_max_distances_[lod];
+                    const float band = std::max(limit * 0.15f, 0.01f);
+                    if (item.distance_ > limit - band) {
+                        item.lod_fade_ = std::clamp(
+                            (item.distance_ - (limit - band)) / band, 0.0f, 1.0f);
+                        item.lod_tag_ = next_lod_tag_++;
+                        second_mesh = mesh_component->lod_meshes_[lod + 1].get();
+                    }
+                }
+            }
+            if (cached.material_->transparent()) {
+                transparent_items_.push_back(item);
+                if (second_mesh != nullptr) {
+                    DrawItem second = item;
+                    second.mesh_ = second_mesh;
+                    second.lod_second_ = true;
+                    transparent_items_.push_back(second);
+                }
+            } else {
+                opaque_items_.push_back(item);
+                if (second_mesh != nullptr) {
+                    DrawItem second = item;
+                    second.mesh_ = second_mesh;
+                    second.lod_second_ = true;
+                    opaque_items_.push_back(second);
+                }
+            }
+        }
+    } else {
+        collect_cache_.clear();
+        scene.forEachEntity([&](life::Handle<scene::Entity>, const scene::Entity& entity) {
         if (!entity.visible()) {
             return;
         }
@@ -200,6 +262,12 @@ RendererStats Renderer::render(rhi::CommandList& commands, rhi::Extent2D extent,
             std::max({glm::length(glm::vec3(item.model_[0])),
                       glm::length(glm::vec3(item.model_[1])),
                       glm::length(glm::vec3(item.model_[2]))});
+        // 大场景：缓存未视锥的实体快照（供后续帧复用）
+        if (scene_entity_count >= kLargeSceneThreshold) {
+            collect_cache_.push_back(CachedItem{
+                {}, mesh_component, material, item.model_, world_center,
+                mesh_component->mesh_->boundsRadius() * world_scale});
+        }
         if (!view_frustum.intersectsSphere(
                 world_center, mesh_component->mesh_->boundsRadius() * world_scale)) {
             ++stats.culled_;
@@ -222,7 +290,11 @@ RendererStats Renderer::render(rhi::CommandList& commands, rhi::Extent2D extent,
                 opaque_items_.push_back(second);
             }
         }
-    });
+        });
+        collect_cache_entity_count_ = scene_entity_count;
+        collect_cache_revision_ = scene.revision();
+        collect_cache_valid_ = scene_entity_count >= kLargeSceneThreshold;
+    }
 
     // 蒙皮实例：统一分配关节槽位并上传矩阵（renderShadow 独立准备，写入相同槽位）
     prepareSkinnedJoints();

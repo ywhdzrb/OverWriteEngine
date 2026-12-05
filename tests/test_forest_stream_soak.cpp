@@ -294,8 +294,8 @@ int main() {
         check(last_stats.draw_calls_ > 0 && last_stats.draw_calls_ <= 200,
               "森林流送 draw call <= 200（实例化/合并生效）");
         check(last_stats.opaque_ >= 3000, "流送实体大量参与渲染（opaque 千级+）");
-        // 10 万同时（load 2000）时每帧 collect 10 万实体，CPU 预算放宽到 450ms
-        const double frame_budget = g_load_radius > 500.0f ? 450.0 : 250.0;
+        // 10 万同时（load 2000）走大场景 collect 缓存，预算收紧到 300ms
+        const double frame_budget = g_load_radius > 500.0f ? 300.0 : 250.0;
         check(p95_ms < frame_budget, "森林流送帧时 p95 在预算内");
         check(rss_at_end < rss_after_warmup + 64u * 1024u * 1024u, "RSS 增长 < 64MB");
         check(gpu_at_end <= gpu_after_warmup + 1024u * 1024u, "GPU 显式分配无增长");

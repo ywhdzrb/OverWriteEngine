@@ -161,6 +161,8 @@ public:
     [[nodiscard]] Entity* getEntity(life::Handle<Entity> handle) noexcept;
     [[nodiscard]] const Entity* getEntity(life::Handle<Entity> handle) const noexcept;
     [[nodiscard]] std::size_t entityCount() const noexcept;
+    // 场景修订号：实体增删/清空时递增（Renderer 大场景收集缓存的有效性依据）
+    [[nodiscard]] std::uint64_t revision() const noexcept { return revision_; }
 
     // 遍历存活实体；回调签名 void(life::Handle<Entity>, Entity&)（const 版本传 const Entity&）。
     // 回调内可安全创建/销毁实体。
@@ -176,6 +178,7 @@ public:
 
 private:
     life::Pool<Entity> entities_;
+    std::uint64_t revision_ = 1;
 };
 
 } // namespace ow::scene
