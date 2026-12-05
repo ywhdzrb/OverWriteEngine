@@ -176,6 +176,8 @@ VkFormat textureFormat(TextureFormat format) noexcept {
             return VK_FORMAT_B8G8R8A8_SRGB;
         case TextureFormat::Rgba32Float:
             return VK_FORMAT_R32G32B32A32_SFLOAT;
+        case TextureFormat::Rg32Uint:
+            return VK_FORMAT_R32G32_UINT;
         case TextureFormat::Rgba8Srgb:
         default:
             return VK_FORMAT_R8G8B8A8_SRGB;
@@ -183,7 +185,14 @@ VkFormat textureFormat(TextureFormat format) noexcept {
 }
 
 std::uint32_t texturePixelBytes(TextureFormat format) noexcept {
-    return format == TextureFormat::Rgba32Float ? 16U : 4U;
+    switch (format) {
+        case TextureFormat::Rgba32Float:
+            return 16U;
+        case TextureFormat::Rg32Uint:
+            return 8U;
+        default:
+            return 4U;
+    }
 }
 
 // 图像布局转换屏障（单级；mip 级别逐个处理，便于追踪每一级的实际布局）
@@ -351,6 +360,7 @@ public:
         pixel_bytes_ = texturePixelBytes(desc.format_);
         cube_ = desc.cube_;
         volume_ = desc.volume_ || desc.depth_ > 1;
+        storage_ = desc.storage_;
         depth_ = volume_ ? (desc.depth_ > 0 ? desc.depth_ : 1U) : 1U;
         const std::size_t layer_bytes =
             static_cast<std::size_t>(desc.size_.width_) *
@@ -416,6 +426,10 @@ public:
 
     [[nodiscard]] VkImage image() const noexcept {
         return image_;
+    }
+
+    [[nodiscard]] VkImageView view() const noexcept {
+        return view_;
     }
 
     [[nodiscard]] VkFormat format() const noexcept {
@@ -485,12 +499,25 @@ public:
                     source_width = target_width;
                     source_height = target_height;
                 }
-                // 基级回到 SHADER_READ
-                transitionLayer(commands, layer, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
-                                VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+                // 基级回到 SHADER_READ（storage image 则转 GENERAL，供计算写入）
+                transitionLayer(commands, layer,
+                                VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+                                storage_ ? VK_IMAGE_LAYOUT_GENERAL
+                                         : VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
                                 VK_ACCESS_TRANSFER_READ_BIT, VK_ACCESS_SHADER_READ_BIT,
                                 VK_PIPELINE_STAGE_TRANSFER_BIT,
-                                VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT);
+                                VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT |
+                                    VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT);
+            }
+            if (storage_ && mip_levels_ == 1) {
+                // 单级 storage 纹理：基级直接从 TRANSFER_DST 转 GENERAL
+                transitionLayer(commands, 0, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+                                VK_IMAGE_LAYOUT_GENERAL,
+                                VK_ACCESS_TRANSFER_WRITE_BIT,
+                                VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT,
+                                VK_PIPELINE_STAGE_TRANSFER_BIT,
+                                VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT |
+                                    VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT);
             }
         });
     }
@@ -509,7 +536,8 @@ private:
         image_info.tiling = VK_IMAGE_TILING_OPTIMAL;
         image_info.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
         image_info.usage = VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT |
-                           VK_IMAGE_USAGE_SAMPLED_BIT;
+                           VK_IMAGE_USAGE_SAMPLED_BIT |
+                           (storage_ ? VK_IMAGE_USAGE_STORAGE_BIT : 0U);
         image_info.samples = VK_SAMPLE_COUNT_1_BIT;
         image_info.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
         requireSuccess(vkCreateImage(context_.device(), &image_info, nullptr, &image_), "纹理创建");
@@ -724,7 +752,8 @@ private:
         VkDescriptorImageInfo image_info{};
         image_info.sampler = sampler_;
         image_info.imageView = view_;
-        image_info.imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+        image_info.imageLayout =
+            storage_ ? VK_IMAGE_LAYOUT_GENERAL : VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
 
         VkWriteDescriptorSet write{};
         write.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
@@ -769,6 +798,7 @@ private:
     std::uint32_t pixel_bytes_ = 4;
     bool cube_ = false;
     bool volume_ = false;
+    bool storage_ = false;
     std::uint32_t depth_ = 1;
 };
 
@@ -863,6 +893,7 @@ public:
     [[nodiscard]] VkImage image() const noexcept {
         return image_;
     }
+
 
     [[nodiscard]] VkFormat format() const noexcept {
         return format_;
@@ -1280,37 +1311,55 @@ public:
     VulkanComputePipeline(Context& context, VkDescriptorSetLayout texture_layout,
                           const ComputePipelineDesc& desc)
         : context_(context) {
-        if (desc.storage_buffer_count_ == 0) {
-            throw std::runtime_error("计算管线至少需要 1 个 storage buffer");
+        if (desc.storage_buffer_count_ == 0 && desc.storage_image_count_ == 0) {
+            throw std::runtime_error("计算管线至少需要 1 个 storage buffer 或 storage image");
         }
         storage_count_ = desc.storage_buffer_count_;
+        image_count_ = desc.storage_image_count_;
         const std::uint32_t max_sets = std::max(desc.max_descriptor_sets_, 1U);
         set_count_ = max_sets;
         VkShaderModule module = createShaderModule(desc.computeShader_);
         try {
-            std::vector<VkDescriptorSetLayoutBinding> bindings(storage_count_);
+            const std::uint32_t binding_count = storage_count_ + image_count_;
+            std::vector<VkDescriptorSetLayoutBinding> bindings(binding_count);
             for (std::uint32_t i = 0; i < storage_count_; ++i) {
                 bindings[i].binding = i;
                 bindings[i].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
                 bindings[i].descriptorCount = 1;
                 bindings[i].stageFlags = VK_SHADER_STAGE_COMPUTE_BIT;
             }
+            for (std::uint32_t i = 0; i < image_count_; ++i) {
+                VkDescriptorSetLayoutBinding& binding = bindings[storage_count_ + i];
+                binding.binding = storage_count_ + i;
+                binding.descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE;
+                binding.descriptorCount = 1;
+                binding.stageFlags = VK_SHADER_STAGE_COMPUTE_BIT;
+            }
             VkDescriptorSetLayoutCreateInfo set_layout_info{};
             set_layout_info.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO;
-            set_layout_info.bindingCount = storage_count_;
+            set_layout_info.bindingCount = binding_count;
             set_layout_info.pBindings = bindings.data();
             requireSuccess(vkCreateDescriptorSetLayout(context_.device(), &set_layout_info, nullptr,
                                                        &set_layout_),
                            "计算描述符布局创建");
 
-            VkDescriptorPoolSize pool_size{};
-            pool_size.type = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
-            pool_size.descriptorCount = storage_count_ * max_sets;
+            VkDescriptorPoolSize pool_sizes[2]{};
+            std::uint32_t pool_size_count = 0;
+            if (storage_count_ > 0) {
+                pool_sizes[pool_size_count].type = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+                pool_sizes[pool_size_count].descriptorCount = storage_count_ * max_sets;
+                ++pool_size_count;
+            }
+            if (image_count_ > 0) {
+                pool_sizes[pool_size_count].type = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE;
+                pool_sizes[pool_size_count].descriptorCount = image_count_ * max_sets;
+                ++pool_size_count;
+            }
             VkDescriptorPoolCreateInfo pool_info{};
             pool_info.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO;
             pool_info.maxSets = max_sets;
-            pool_info.poolSizeCount = 1;
-            pool_info.pPoolSizes = &pool_size;
+            pool_info.poolSizeCount = pool_size_count;
+            pool_info.pPoolSizes = pool_sizes;
             requireSuccess(vkCreateDescriptorPool(context_.device(), &pool_info, nullptr, &pool_),
                            "计算描述符池创建");
 
@@ -1388,6 +1437,27 @@ public:
         vkUpdateDescriptorSets(context_.device(), 1, &write, 0, nullptr);
     }
 
+    void bindImage(VkImageView view, std::uint32_t binding, std::uint32_t set_slot) {
+        if (binding < storage_count_ || binding >= storage_count_ + image_count_) {
+            throw std::runtime_error("计算 storage image binding 越界");
+        }
+        if (set_slot >= sets_.size()) {
+            throw std::runtime_error("计算描述符集槽位越界");
+        }
+        VkDescriptorImageInfo info{};
+        info.sampler = VK_NULL_HANDLE;
+        info.imageView = view;
+        info.imageLayout = VK_IMAGE_LAYOUT_GENERAL;
+        VkWriteDescriptorSet write{};
+        write.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+        write.dstSet = sets_[set_slot];
+        write.dstBinding = binding;
+        write.descriptorCount = 1;
+        write.descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE;
+        write.pImageInfo = &info;
+        vkUpdateDescriptorSets(context_.device(), 1, &write, 0, nullptr);
+    }
+
     [[nodiscard]] VkPipeline handle() const noexcept { return pipeline_; }
     [[nodiscard]] VkPipelineLayout layout() const noexcept { return layout_; }
     [[nodiscard]] VkDescriptorSet descriptorSet(std::uint32_t set_slot) const noexcept {
@@ -1428,6 +1498,7 @@ private:
 
     Context& context_;
     std::uint32_t storage_count_ = 0;
+    std::uint32_t image_count_ = 0;
     std::uint32_t set_count_ = 0;
     VkDescriptorSetLayout set_layout_ = VK_NULL_HANDLE;
     VkDescriptorPool pool_ = VK_NULL_HANDLE;
@@ -1599,6 +1670,23 @@ public:
         }
         vkCmdBindDescriptorSets(command_buffer_, VK_PIPELINE_BIND_POINT_COMPUTE,
                                 compute_pipeline_->layout(), set_index, 1, &set, 0, nullptr);
+    }
+
+    void bindComputeStorageImage(Texture& texture, std::uint32_t binding,
+                                 std::uint32_t set_slot) override {
+        if (compute_pipeline_ == nullptr) {
+            throw std::runtime_error("绑定计算 storage image 前必须先绑定计算管线");
+        }
+        VkImageView view = VK_NULL_HANDLE;
+        if (auto* vulkan_texture = dynamic_cast<VulkanTexture*>(&texture)) {
+            view = vulkan_texture->view();
+        } else {
+            throw std::runtime_error("storage image 必须是纹理（非渲染目标）");
+        }
+        compute_pipeline_->bindImage(view, binding, set_slot);
+        const VkDescriptorSet set = compute_pipeline_->descriptorSet(set_slot);
+        vkCmdBindDescriptorSets(command_buffer_, VK_PIPELINE_BIND_POINT_COMPUTE,
+                                compute_pipeline_->layout(), 0, 1, &set, 0, nullptr);
     }
 
     void dispatch(std::uint32_t group_x, std::uint32_t group_y,

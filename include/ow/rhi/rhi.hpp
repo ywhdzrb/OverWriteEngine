@@ -72,6 +72,7 @@ enum class TextureFormat {
     Rgba8Srgb,    // 颜色贴图：采样时硬件自动解码到线性空间
     Bgra8Srgb,    // 与离屏场景颜色一致的 cube 捕获目标
     Rgba32Float,  // HDR/环境贴图（每通道 float，线性）
+    Rg32Uint,     // 可见性缓冲（32 位深度/ID + 备用通道）
 };
 
 // 材质纹理槽位：对应描述符 set = slot + 1（set0 是帧 UBO）
@@ -109,6 +110,8 @@ struct TextureDesc {
     // cube 纹理：6 层（pixels 为 6 层连续数据，长度 = 6×宽×高×像素字节）。
     // cube 暂不支持 mip 链（generateMipmaps_ 被忽略）。
     bool cube_ = false;
+    // storage image：允许计算着色器写入（布局 GENERAL，可同时被采样）
+    bool storage_ = false;
     // 3D 纹理：volume_ = true 时 depth_ 为层数（pixels 为 depth 层连续数据，mip 链忽略）。
     // depth_ > 1 也自动视为 3D。
     bool volume_ = false;
@@ -165,6 +168,9 @@ struct ComputePipelineDesc {
     std::uint32_t pushConstantSize_ = 0;
     // set 1 = 单个 combined image sampler（深度/颜色纹理采样，如 HZB 生成）
     bool sampled_texture_ = false;
+    // set 0 中 storage buffer 之后追加的 storage image 数量
+    // （binding = storage_buffer_count_ + i）
+    std::uint32_t storage_image_count_ = 0;
 };
 
 // GPU 缓冲（顶点/索引/uniform 共用；用途在创建时确定）
@@ -282,6 +288,9 @@ public:
                                           std::uint32_t set_slot = 0) = 0;
     // set 1（或指定 set）：采样纹理（纹理自带 descriptor set，与图形路径共用布局）
     virtual void bindComputeTexture(Texture& texture, std::uint32_t set_index = 1) = 0;
+    // storage image 写入绑定（set0，binding 为 storage buffer 之后的槽位）
+    virtual void bindComputeStorageImage(Texture& texture, std::uint32_t binding,
+                                         std::uint32_t set_slot = 0) = 0;
     virtual void dispatch(std::uint32_t group_x, std::uint32_t group_y,
                           std::uint32_t group_z) = 0;
     // 计算写入 → 后续顶点/绘制/间接读取的内存屏障（全局作用域）
