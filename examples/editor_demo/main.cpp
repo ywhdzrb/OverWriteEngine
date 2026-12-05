@@ -7,6 +7,7 @@
 #include <ow/asset/asset_manager.hpp>
 #include <ow/debug/overlay.hpp>
 #include <ow/editor/gizmo_math.hpp>
+#include <ow/editor/selection.hpp>
 #include <ow/editor/undo_stack.hpp>
 #include <ow/gfx/camera.hpp>
 #include <ow/gfx/material.hpp>
@@ -310,15 +311,27 @@ int main(int argc, char** argv) {
 
     ow::input::Input input;
 
-    std::optional<ow::life::Handle<ow::scene::Entity>> selected;
+    ow::editor::Selection selection;  // 多选集合（主选中 = 属性面板/gizmo 对象）
     std::string status = "就绪";
+    const auto is_selected = [&](ow::life::Handle<ow::scene::Entity> handle) {
+        return selection.contains(handle);
+    };
+    const auto select_only = [&](ow::life::Handle<ow::scene::Entity> handle) {
+        selection.select(handle);
+    };
+    const auto toggle_selection = [&](ow::life::Handle<ow::scene::Entity> handle) {
+        selection.toggle(handle);
+    };
+    const auto clear_selection = [&] {
+        selection.clear();
+    };
     // 启动时选中第一个网格实体，便于直接看到轴手柄
     scene.forEachEntity([&](ow::life::Handle<ow::scene::Entity> handle,
                             ow::scene::Entity& entity) {
-        if (!selected.has_value()) {
+        if (!selection.primary().has_value()) {
             if (const auto* mesh = entity.get<ow::gfx::MeshComponent>();
                 mesh != nullptr && mesh->asset_name_ == "cube") {
-                selected = handle;
+                select_only(handle);
             }
         }
     });
@@ -339,6 +352,14 @@ int main(int argc, char** argv) {
     glm::vec3 gizmo_start_scale_{1.0f};
     bool gizmo_scale_uniform = false;
     float gizmo_scale_start_distance = 0.0f;
+    // 多选拖拽：记录全部选中实体的起始变换（释放时整体撤销）
+    struct GizmoDragStart {
+        ow::life::Handle<ow::scene::Entity> handle_{};
+        glm::vec3 position_{0.0f};
+        glm::quat rotation_{1.0f, 0.0f, 0.0f, 0.0f};
+        glm::vec3 scale_{1.0f};
+    };
+    std::vector<GizmoDragStart> gizmo_drag_starts_;
     glm::vec2 gizmo_origin_screen_{0.0f};
     std::array<glm::vec2, 3> gizmo_axis_screens_{};
     const glm::vec3 kAxisDirs[3] = {glm::vec3(1.0f, 0.0f, 0.0f),
@@ -373,7 +394,7 @@ int main(int argc, char** argv) {
         try {
             ow::scene::loadSceneFile(scene, kScenePath);
             ow::gfx::resolveSceneAssets(scene, assets);
-            selected.reset();
+            clear_selection();
             status = std::string("已加载 ") + kScenePath;
             OW_LOG_INFO("场景已加载：{}（{} 实体）", kScenePath, scene.entityCount());
         } catch (const std::exception& error) {
@@ -400,16 +421,20 @@ int main(int argc, char** argv) {
                                                                   : "entity";
                 char label[96];
                 std::snprintf(label, sizeof(label), "#%u  %s", handle.index, asset);
-                const bool is_selected = selected.has_value() && *selected == handle;
-                if (ImGui::Selectable(label, is_selected)) {
-                    selected = handle;
+                if (ImGui::Selectable(label, is_selected(handle))) {
+                    if (ImGui::GetIO().KeyCtrl) {
+                        toggle_selection(handle);  // Ctrl+点击：加入/移出多选
+                    } else {
+                        select_only(handle);
+                    }
                 }
             });
             ImGui::EndChild();
             ImGui::SameLine();
             ImGui::BeginGroup();
-            if (selected.has_value()) {
-                if (ow::scene::Entity* entity = scene.getEntity(*selected)) {
+            ImGui::Text("已选中 %zu 个实体（Ctrl+点击多选）", selection.size());
+            if (selection.primary().has_value()) {
+                if (ow::scene::Entity* entity = scene.getEntity(*selection.primary())) {
                     auto& transform = entity->transform();
                     ImGui::DragFloat3("位置", &transform.position_.x, 0.05f);
                     glm::vec3 euler = glm::degrees(glm::eulerAngles(transform.rotation_));
@@ -421,10 +446,13 @@ int main(int argc, char** argv) {
                     if (ImGui::Checkbox("可见", &visible)) {
                         entity->setVisible(visible);
                     }
-                    if (ImGui::Button("删除实体")) {
-                        scene.destroyEntity(*selected);
-                        selected.reset();
-                        status = "已删除实体";
+                    if (ImGui::Button("删除选中实体")) {
+                        const std::size_t removed = selection.size();
+                        for (const auto handle : selection.items()) {
+                            scene.destroyEntity(handle);
+                        }
+                        clear_selection();
+                        status = std::format("已删除 {} 个实体", removed);
                     }
                 }
             } else {
@@ -451,7 +479,7 @@ int main(int argc, char** argv) {
                 entity->transform().position_ = {0.0f, 0.5f, 0.0f};
                 entity->add<ow::gfx::MeshComponent>(cube_mesh, cube_material, "cube",
                                                     "cube_mat");
-                selected = handle;
+                select_only(handle);
                 status = "已添加立方体";
             }
             ImGui::SameLine();
@@ -481,7 +509,7 @@ int main(int argc, char** argv) {
                         entity->transform().position_ = glm::vec3(0.0f, 0.5f, 0.0f);
                         entity->add<ow::gfx::MeshComponent>(mesh, material, asset_name,
                                                             material_name);
-                        selected = handle;
+                        select_only(handle);
                         status = "已添加资产实例：" + asset_name;
                     }
                 } else {
@@ -493,10 +521,10 @@ int main(int argc, char** argv) {
         });
         // 变换手柄：按模式绘制（悬停高亮）
         overlay->setHud([&]() {
-            if (!gizmo_visible || !selected.has_value()) {
+            if (!gizmo_visible || !selection.primary().has_value()) {
                 return;
             }
-            const ow::scene::Entity* entity = scene.getEntity(*selected);
+            const ow::scene::Entity* entity = scene.getEntity(*selection.primary());
             if (entity == nullptr) {
                 return;
             }
@@ -581,6 +609,10 @@ int main(int argc, char** argv) {
 
     while (!window.closeRequested()) {
         input.beginFrame();
+        // 清理已销毁实体的选择（撤销/加载/批量删除后句柄可能失效）
+        selection.prune([&](ow::life::Handle<ow::scene::Entity> handle) {
+            return scene.getEntity(handle) != nullptr;
+        });
         ow::gfx::WindowEvent event;
         while (window.pollEvent(event)) {
             input.processEvent(event);
@@ -623,9 +655,9 @@ int main(int argc, char** argv) {
             }
             if (!overlay->wantsMouse()) {
                 // 鼠标拖拽：靠近轴手柄时沿轴拖拽，否则平面拖拽（法线为相机朝向）
-                if (selected.has_value() &&
+                if (selection.primary().has_value() &&
                     input.mouseButtonPressed(ow::input::MouseButton::Left)) {
-                    if (ow::scene::Entity* entity = scene.getEntity(*selected)) {
+                    if (ow::scene::Entity* entity = scene.getEntity(*selection.primary())) {
                         const ow::editor::Ray ray = mouseRay();
                         if (gizmo_visible && gizmo_hovered_axis >= 0) {
                             gizmo_dragging = true;
@@ -634,6 +666,21 @@ int main(int argc, char** argv) {
                             gizmo_start_position_ = entity->transform().position_;
                             gizmo_start_rotation_ = entity->transform().rotation_;
                             gizmo_start_scale_ = entity->transform().scale_;
+                            gizmo_drag_starts_.clear();
+                            for (const auto handle : selection.items()) {
+                                if (ow::scene::Entity* target = scene.getEntity(handle)) {
+                                    gizmo_drag_starts_.push_back(GizmoDragStart{
+                                        handle, target->transform().position_,
+                                        target->transform().rotation_,
+                                        target->transform().scale_});
+                                }
+                            }
+                            if (gizmo_drag_starts_.empty()) {
+                                gizmo_drag_starts_.push_back(GizmoDragStart{
+                                    *selection.primary(), entity->transform().position_,
+                                    entity->transform().rotation_,
+                                    entity->transform().scale_});
+                            }
                             gizmo_scale_uniform =
                                 gizmo_mode == GizmoMode::Scale && gizmo_hovered_axis == 3;
                             if (gizmo_mode == GizmoMode::Rotate && gizmo_drag_axis < 3) {
@@ -664,7 +711,7 @@ int main(int argc, char** argv) {
                 }
                 if (gizmo_dragging &&
                     input.mouseButtonDown(ow::input::MouseButton::Left)) {
-                    if (ow::scene::Entity* entity = scene.getEntity(*selected)) {
+                    if (ow::scene::Entity* entity = scene.getEntity(*selection.primary())) {
                         if (gizmo_mode == GizmoMode::Rotate && gizmo_drag_axis >= 0) {
                             glm::vec3 hit(0.0f);
                             if (ow::editor::rayPlaneIntersection(
@@ -674,9 +721,15 @@ int main(int argc, char** argv) {
                                 const float angle = ow::editor::rotationAngleOnAxis(
                                     kAxisDirs[gizmo_drag_axis], gizmo_start_position_,
                                     gizmo_start_hit_, hit);
-                                entity->transform().rotation_ =
-                                    glm::angleAxis(angle, kAxisDirs[gizmo_drag_axis]) *
-                                    gizmo_start_rotation_;
+                                // 多选：所有选中实体各自绕世界轴自转
+                                for (const GizmoDragStart& start : gizmo_drag_starts_) {
+                                    if (ow::scene::Entity* target =
+                                            scene.getEntity(start.handle_)) {
+                                        target->transform().rotation_ =
+                                            glm::angleAxis(angle, kAxisDirs[gizmo_drag_axis]) *
+                                            start.rotation_;
+                                    }
+                                }
                             }
                         } else if (gizmo_mode == GizmoMode::Scale && gizmo_scale_uniform) {
                             const float distance = glm::length(
@@ -684,31 +737,49 @@ int main(int argc, char** argv) {
                             const float ratio = gizmo_scale_start_distance > 1e-3f
                                                     ? distance / gizmo_scale_start_distance
                                                     : 1.0f;
-                            entity->transform().scale_ =
-                                glm::max(gizmo_start_scale_ * ratio, glm::vec3(0.01f));
+                            for (const GizmoDragStart& start : gizmo_drag_starts_) {
+                                if (ow::scene::Entity* target = scene.getEntity(start.handle_)) {
+                                    target->transform().scale_ =
+                                        glm::max(start.scale_ * ratio, glm::vec3(0.01f));
+                                }
+                            }
                         } else if (gizmo_mode == GizmoMode::Scale && gizmo_drag_axis >= 0) {
                             const float delta = ow::editor::axisDragDelta(
                                 gizmo_axis_start_ray_, mouseRay(), gizmo_start_position_,
                                 kAxisDirs[gizmo_drag_axis]);
                             const float factor =
                                 ow::editor::scaleFactorAlongAxis(delta, 1.5f);
-                            glm::vec3 scale = gizmo_start_scale_;
-                            scale[gizmo_drag_axis] *= factor;
-                            entity->transform().scale_ = glm::max(scale, glm::vec3(0.01f));
+                            for (const GizmoDragStart& start : gizmo_drag_starts_) {
+                                if (ow::scene::Entity* target = scene.getEntity(start.handle_)) {
+                                    glm::vec3 scale = start.scale_;
+                                    scale[gizmo_drag_axis] *= factor;
+                                    target->transform().scale_ =
+                                        glm::max(scale, glm::vec3(0.01f));
+                                }
+                            }
                         } else if (gizmo_drag_axis >= 0) {
                             const glm::vec3 axis_direction = kAxisDirs[gizmo_drag_axis];
                             const float delta = ow::editor::axisDragDelta(
                                 gizmo_axis_start_ray_, mouseRay(), gizmo_start_position_,
                                 axis_direction);
-                            entity->transform().position_ =
-                                gizmo_start_position_ + axis_direction * delta;
+                            for (const GizmoDragStart& start : gizmo_drag_starts_) {
+                                if (ow::scene::Entity* target = scene.getEntity(start.handle_)) {
+                                    target->transform().position_ =
+                                        start.position_ + axis_direction * delta;
+                                }
+                            }
                         } else {
                             const ow::editor::Ray ray = mouseRay();
                             glm::vec3 hit(0.0f);
                             if (ow::editor::rayPlaneIntersection(
                                     ray, gizmo_plane_normal_, gizmo_plane_point_, hit)) {
-                                entity->transform().position_ =
-                                    gizmo_start_position_ + (hit - gizmo_start_hit_);
+                                for (const GizmoDragStart& start : gizmo_drag_starts_) {
+                                    if (ow::scene::Entity* target =
+                                            scene.getEntity(start.handle_)) {
+                                        target->transform().position_ =
+                                            start.position_ + (hit - gizmo_start_hit_);
+                                    }
+                                }
                             }
                         }
                     }
@@ -717,65 +788,47 @@ int main(int argc, char** argv) {
                     input.mouseButtonReleased(ow::input::MouseButton::Left)) {
                     gizmo_dragging = false;
                     gizmo_drag_axis = -1;
-                    if (selected.has_value()) {
-                        if (ow::scene::Entity* entity = scene.getEntity(*selected)) {
-                            const auto handle = *selected;
-                            if (gizmo_mode == GizmoMode::Rotate) {
-                                const glm::quat final_rotation = entity->transform().rotation_;
-                                const glm::quat start_rotation = gizmo_start_rotation_;
-                                // q 与 -q 等价：用 |dot| 判断是否真的旋转过
-                                if (1.0f - std::abs(glm::dot(final_rotation, start_rotation)) >
-                                    1e-6f) {
-                                    undo_stack.push(
-                                        "旋转实体",
-                                        [&scene, handle, start_rotation] {
-                                            if (auto* target = scene.getEntity(handle)) {
-                                                target->transform().rotation_ = start_rotation;
-                                            }
-                                        },
-                                        [&scene, handle, final_rotation] {
-                                            if (auto* target = scene.getEntity(handle)) {
-                                                target->transform().rotation_ = final_rotation;
-                                            }
-                                        });
-                                }
-                            } else if (gizmo_mode == GizmoMode::Scale) {
-                                const glm::vec3 final_scale = entity->transform().scale_;
-                                const glm::vec3 start_scale = gizmo_start_scale_;
-                                if (glm::length(final_scale - start_scale) > 1e-5f) {
-                                    undo_stack.push(
-                                        "缩放实体",
-                                        [&scene, handle, start_scale] {
-                                            if (auto* target = scene.getEntity(handle)) {
-                                                target->transform().scale_ = start_scale;
-                                            }
-                                        },
-                                        [&scene, handle, final_scale] {
-                                            if (auto* target = scene.getEntity(handle)) {
-                                                target->transform().scale_ = final_scale;
-                                            }
-                                        });
-                                }
-                            } else {
-                                const glm::vec3 final_position = entity->transform().position_;
-                                const glm::vec3 start_position = gizmo_start_position_;
-                                if (glm::length(final_position - start_position) > 1e-5f) {
-                                    undo_stack.push(
-                                        "移动实体",
-                                        [&scene, handle, start_position] {
-                                            if (auto* target = scene.getEntity(handle)) {
-                                                target->transform().position_ = start_position;
-                                            }
-                                        },
-                                        [&scene, handle, final_position] {
-                                            if (auto* target = scene.getEntity(handle)) {
-                                                target->transform().position_ = final_position;
-                                            }
-                                        });
+                    // 多选批量撤销：一次记录全部选中实体的起止变换
+                    std::vector<GizmoDragStart> finals;
+                    bool changed = false;
+                    for (const GizmoDragStart& start : gizmo_drag_starts_) {
+                        ow::scene::Entity* entity = scene.getEntity(start.handle_);
+                        if (entity == nullptr) {
+                            continue;
+                        }
+                        finals.push_back(GizmoDragStart{start.handle_, entity->transform().position_,
+                                                        entity->transform().rotation_,
+                                                        entity->transform().scale_});
+                        const bool moved =
+                            glm::length(finals.back().position_ - start.position_) > 1e-5f;
+                        const bool rotated =
+                            1.0f - std::abs(glm::dot(finals.back().rotation_, start.rotation_)) >
+                            1e-6f;
+                        const bool scaled =
+                            glm::length(finals.back().scale_ - start.scale_) > 1e-5f;
+                        changed = changed || moved || rotated || scaled;
+                    }
+                    if (changed) {
+                        const std::vector<GizmoDragStart> starts = gizmo_drag_starts_;
+                        const char* name = gizmo_mode == GizmoMode::Rotate
+                                               ? "旋转实体"
+                                               : gizmo_mode == GizmoMode::Scale ? "缩放实体"
+                                                                                : "移动实体";
+                        const auto restore = [&scene](const std::vector<GizmoDragStart>& values) {
+                            for (const GizmoDragStart& value : values) {
+                                if (ow::scene::Entity* target =
+                                        scene.getEntity(value.handle_)) {
+                                    target->transform().position_ = value.position_;
+                                    target->transform().rotation_ = value.rotation_;
+                                    target->transform().scale_ = value.scale_;
                                 }
                             }
-                        }
+                        };
+                        undo_stack.push(
+                            name, [restore, starts] { restore(starts); },
+                            [restore, finals] { restore(finals); });
                     }
+                    gizmo_drag_starts_.clear();
                     gizmo_scale_uniform = false;
                 }
             }
@@ -784,8 +837,8 @@ int main(int argc, char** argv) {
         // gizmo 屏幕坐标与轴悬停（输入处理前更新）
         gizmo_visible = false;
         gizmo_hovered_axis = -1;
-        if (selected.has_value()) {
-            if (ow::scene::Entity* entity = scene.getEntity(*selected)) {
+        if (selection.primary().has_value()) {
+            if (ow::scene::Entity* entity = scene.getEntity(*selection.primary())) {
                 const glm::mat4 view_projection =
                     camera.projectionMatrix() * camera.viewMatrix();
                 const glm::vec2 viewport(static_cast<float>(window.logicalWidth()),

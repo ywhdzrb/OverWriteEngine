@@ -150,6 +150,55 @@ int main() {
                     center[0], center[1], center[2], corner[0], corner[1], corner[2],
                     stats.draw_calls_);
 
+        // 不透明实例化：同网格多实例 ON/OFF 应像素一致（不透明顺序无关），draw call 更少
+        {
+            ow::scene::Scene instanced_scene;
+            for (int i = 0; i < 6; ++i) {
+                const auto handle = instanced_scene.createEntity();
+                ow::scene::Entity* entity = instanced_scene.getEntity(handle);
+                entity->transform().position_ =
+                    glm::vec3(static_cast<float>(i % 3) * 0.7f - 0.7f,
+                              static_cast<float>(i / 3) * 0.7f - 0.35f, 0.0f);
+                entity->add<ow::gfx::MeshComponent>(cube, material, "cube", "red");
+            }
+            const auto render_instanced =
+                [&](bool instancing) -> std::pair<std::vector<std::byte>, ow::gfx::RendererStats> {
+                renderer.setInstancingEnabled(instancing);
+                device->beginFrame();
+                ow::rhi::RenderTarget* targets[] = {color_target.get()};
+                ow::rhi::RenderPassDesc pass{};
+                pass.color_targets_ = targets;
+                pass.depth_target_ = depth_target.get();
+                pass.clear_color_ = {.red_ = 0.05f, .green_ = 0.06f, .blue_ = 0.08f,
+                                     .alpha_ = 1.0f};
+                device->commandList().beginPass(pass);
+                const ow::gfx::RendererStats render_stats =
+                    renderer.render(device->commandList(), {256, 256}, instanced_scene, camera);
+                device->commandList().endPass();
+                device->endFrame();
+                device->waitIdle();
+                std::vector<std::byte> image;
+                device->readTexture(*color_target, image);
+                return {std::move(image), render_stats};
+            };
+            const auto [instanced_image, instanced_stats] = render_instanced(true);
+            const auto [per_object_image, per_object_stats] = render_instanced(false);
+            renderer.setInstancingEnabled(true);  // 恢复默认
+            check(instanced_stats.draw_calls_ < per_object_stats.draw_calls_,
+                  "不透明多实例走实例化（draw call 更少）");
+            int max_diff = 0;
+            for (std::size_t i = 0; i + 3 < instanced_image.size(); i += 4) {
+                for (std::size_t channel = 0; channel < 3; ++channel) {
+                    max_diff = std::max(max_diff,
+                                        std::abs(static_cast<int>(instanced_image[i + channel]) -
+                                                 static_cast<int>(per_object_image[i + channel])));
+                }
+            }
+            check(max_diff == 0, "不透明实例化与逐物体路径像素完全一致");
+            std::printf("[OK] render_smoke 不透明实例化：draw calls %u -> %u，最大像素差 %d\n",
+                        per_object_stats.draw_calls_, instanced_stats.draw_calls_, max_diff);
+        }
+
         // 透明实例：2 个重叠的半透明红色立方体，像素应为背景与物体色的混合
         {
             ow::scene::Scene transparent_scene;

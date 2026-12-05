@@ -118,6 +118,7 @@ add_library(ow_engine STATIC
     src/gfx/render_batch.cpp
     src/gfx/scene_streaming.cpp
     src/editor/gizmo_math.cpp
+    src/editor/selection.cpp
     src/editor/undo_stack.cpp
     src/gfx/frustum.cpp
     src/gfx/shadow_cascade.cpp

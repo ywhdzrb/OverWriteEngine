@@ -3,6 +3,7 @@
 
 #include <ow/asset/asset_manager.hpp>
 #include <ow/editor/gizmo_math.hpp>
+#include <ow/editor/selection.hpp>
 #include <ow/editor/undo_stack.hpp>
 #include <ow/gfx/material.hpp>
 
@@ -91,6 +92,42 @@ int main() {
                                           glm::vec3(0.0f, 0.0f, 1.0f), 0.5f, viewport, 128),
                    0.0f, 0.5f),
               "圆环上端屏幕点距离约 0");
+    }
+
+    // 0.5 多选集合：单选/切换/主选中回退/失效清理
+    {
+        ow::editor::Selection selection;
+        const ow::life::Handle<ow::scene::Entity> a{1, 1};
+        const ow::life::Handle<ow::scene::Entity> b{2, 1};
+        const ow::life::Handle<ow::scene::Entity> c{3, 1};
+        check(selection.empty() && !selection.primary().has_value(), "初始空选择");
+        selection.select(a);
+        check(selection.size() == 1 && selection.contains(a) && selection.primary() == a,
+              "单选");
+        selection.toggle(b);
+        check(selection.size() == 2 && selection.contains(a) && selection.contains(b) &&
+                  selection.primary() == b,
+              "Ctrl 加入多选");
+        selection.toggle(a);
+        check(selection.size() == 1 && !selection.contains(a) && selection.primary() == b,
+              "移除非主选中不影响主选中");
+        selection.toggle(b);
+        check(selection.empty() && !selection.primary().has_value(),
+              "移除主选中后回退为空");
+        selection.select(a);
+        selection.toggle(b);
+        selection.toggle(c);
+        check(selection.primary() == c, "主选中为最后加入");
+        selection.toggle(c);
+        check(selection.primary() == b, "移除主选中回退到最后一项");
+        selection.select(a);
+        selection.toggle(b);
+        selection.toggle(c);
+        selection.prune([&](ow::life::Handle<ow::scene::Entity> handle) { return handle == b; });
+        check(selection.size() == 1 && selection.contains(b) && selection.primary() == b,
+              "失效清理保留存活成员");
+        selection.prune([](ow::life::Handle<ow::scene::Entity>) { return false; });
+        check(selection.empty() && !selection.primary().has_value(), "全部失效清空");
     }
 
     // 1. 屏幕射线：相机在 (0,0,5) 看向原点
@@ -263,6 +300,25 @@ int main() {
         check(stack.undoCount() == 1 && stack.redoCount() == 0, "计数正确");
         check(stack.undoName() == "加一", "操作名查询");
         check(stack.undoName() == "加一" && stack.redoName().empty(), "重做名为空");
+    }
+
+    // 9.5 多选批量撤销：一次撤销/重做恢复全部实体变换
+    {
+        std::vector<glm::vec3> positions = {{0.0f, 0.0f, 0.0f},
+                                            {1.0f, 0.0f, 0.0f},
+                                            {2.0f, 0.0f, 0.0f}};
+        const std::vector<glm::vec3> starts = positions;
+        const std::vector<glm::vec3> finals = {{5.0f, 0.0f, 0.0f},
+                                               {6.0f, 0.0f, 0.0f},
+                                               {7.0f, 0.0f, 0.0f}};
+        UndoStack stack;
+        stack.push("移动 3 个实体", [&positions, starts] { positions = starts; },
+                   [&positions, finals] { positions = finals; });
+        positions = finals;
+        stack.undo();
+        check(positions == starts, "批量撤销恢复全部实体");
+        stack.redo();
+        check(positions == finals, "批量重做恢复全部实体");
     }
 
     // 10. undo 后 push 截断重做分支
