@@ -163,18 +163,6 @@ void generateCellFiles() {
             cell.getEntity(patch)->add<ow::gfx::MeshComponent>(nullptr, nullptr, "patch",
                                                                "patch_mat");
 
-            const auto tower_a = cell.createEntity();
-            cell.getEntity(tower_a)->transform().position_ = center + glm::vec3(-6.0f, 2.0f, -6.0f);
-            cell.getEntity(tower_a)->transform().scale_ = {1.8f, 4.0f, 1.8f};
-            cell.getEntity(tower_a)->add<ow::gfx::MeshComponent>(nullptr, nullptr, "cube",
-                                                                 "cube_mat_a");
-
-            const auto tower_b = cell.createEntity();
-            cell.getEntity(tower_b)->transform().position_ = center + glm::vec3(6.0f, 1.2f, 6.0f);
-            cell.getEntity(tower_b)->transform().scale_ = {1.2f, 2.4f, 1.2f};
-            cell.getEntity(tower_b)->add<ow::gfx::MeshComponent>(nullptr, nullptr, "cube",
-                                                                 "cube_mat_b");
-
             // 分块内的动态物理体：流送挂载后由 main 创建 Jolt box；
             // sdf_instance_id 在卸载/重载后保持不变
             const auto body = cell.createEntity();
@@ -185,39 +173,6 @@ void generateCellFiles() {
             body_component.sdf_instance_id_ =
                 5000U + static_cast<std::uint64_t>(z * kCellGrid + x) * 10U + 1U;
 
-            // 中央分块额外承载其余 Jolt 形状/关节（流送状态与稳定 ID）
-            if (x == 2 && z == 2) {
-                const auto add_showcase =
-                    [&](const glm::vec3& offset, const glm::vec3& scale,
-                        const char* asset, const char* material, std::uint64_t id) {
-                        const auto showcase = cell.createEntity();
-                        cell.getEntity(showcase)->transform().position_ = center + offset;
-                        cell.getEntity(showcase)->transform().scale_ = scale;
-                        auto& component = cell.getEntity(showcase)->add<ow::gfx::MeshComponent>(
-                            nullptr, nullptr, asset, material);
-                        component.sdf_instance_id_ = id;
-                    };
-                add_showcase({4.0f, 3.0f, 0.0f}, {1.0f, 1.0f, 1.0f}, "sphere",
-                             "cell_sphere", 6001U);
-                add_showcase({-4.0f, 3.0f, 0.0f}, {0.7f, 1.9f, 0.7f}, "sphere",
-                             "cell_capsule", 6002U);
-                add_showcase({0.0f, 3.0f, -4.0f}, {0.8f, 0.8f, 0.8f}, "cube",
-                             "cell_hull", 6003U);
-                add_showcase({0.0f, 3.0f, 4.0f}, {1.6f, 0.6f, 0.6f}, "cube",
-                             "cell_compound", 6004U);
-                add_showcase({-8.0f, 4.0f, 4.0f}, {0.6f, 0.6f, 0.6f}, "cube",
-                             "cell_distance_a", 6010U);
-                add_showcase({-8.0f, 6.0f, 4.0f}, {0.6f, 0.6f, 0.6f}, "cube",
-                             "cell_distance_b", 6011U);
-                add_showcase({8.0f, 4.0f, 4.0f}, {0.5f, 0.5f, 0.5f}, "cube",
-                             "cell_slider", 6020U);
-                add_showcase({8.0f, 4.0f, -4.0f}, {0.5f, 0.5f, 0.5f}, "cube",
-                             "cell_sixdof", 6030U);
-                add_showcase({-8.0f, 4.0f, -4.0f}, {0.4f, 0.8f, 0.4f}, "cube",
-                             "cell_swing", 6040U);
-            }
-
-            // 多个分块携带不同形状/关节变体（稳定 ID 以 7xxx 开头）
             const auto add_variant =
                 [&](const glm::vec3& offset, const glm::vec3& scale, const char* asset,
                     const char* material, std::uint64_t id) {
@@ -228,28 +183,70 @@ void generateCellFiles() {
                         nullptr, nullptr, asset, material);
                     component.sdf_instance_id_ = id;
                 };
-            if (x == 3 && z == 2) {
+
+            if (x == 2 && z == 2) {
+                // 中心分块保留完整 showcase：6001-6040
                 add_variant({4.0f, 3.0f, 0.0f}, {1.0f, 1.0f, 1.0f}, "sphere",
-                            "cell_sphere", 7001U);
-                add_variant({-4.0f, 4.0f, 0.0f}, {0.5f, 0.5f, 0.5f}, "cube",
-                            "cell_slider", 7002U);
-            } else if (x == 2 && z == 3) {
-                add_variant({4.0f, 3.0f, 0.0f}, {0.7f, 1.9f, 0.7f}, "sphere",
-                            "cell_capsule", 7101U);
-                add_variant({-4.0f, 4.0f, 0.0f}, {0.5f, 0.5f, 0.5f}, "cube",
-                            "cell_sixdof", 7102U);
-            } else if (x == 1 && z == 2) {
-                add_variant({4.0f, 3.0f, 0.0f}, {0.8f, 0.8f, 0.8f}, "cube",
-                            "cell_hull", 7201U);
-                add_variant({-4.0f, 4.0f, 0.0f}, {0.4f, 0.8f, 0.4f}, "cube",
-                            "cell_swing", 7202U);
-            } else if (x == 2 && z == 1) {
-                add_variant({4.0f, 3.0f, 0.0f}, {1.6f, 0.6f, 0.6f}, "cube",
-                            "cell_compound", 7301U);
+                             "cell_sphere", 6001U);
+                add_variant({-4.0f, 3.0f, 0.0f}, {0.7f, 1.9f, 0.7f}, "sphere",
+                             "cell_capsule", 6002U);
+                add_variant({0.0f, 3.0f, -4.0f}, {0.8f, 0.8f, 0.8f}, "cube",
+                             "cell_hull", 6003U);
+                add_variant({0.0f, 3.0f, 4.0f}, {1.6f, 0.6f, 0.6f}, "cube",
+                             "cell_compound", 6004U);
                 add_variant({-8.0f, 4.0f, 4.0f}, {0.6f, 0.6f, 0.6f}, "cube",
-                            "cell_distance_a", 7302U);
+                             "cell_distance_a", 6010U);
                 add_variant({-8.0f, 6.0f, 4.0f}, {0.6f, 0.6f, 0.6f}, "cube",
-                            "cell_distance_b", 7303U);
+                             "cell_distance_b", 6011U);
+                add_variant({8.0f, 4.0f, 4.0f}, {0.5f, 0.5f, 0.5f}, "cube",
+                             "cell_slider", 6020U);
+                add_variant({8.0f, 4.0f, -4.0f}, {0.5f, 0.5f, 0.5f}, "cube",
+                             "cell_sixdof", 6030U);
+                add_variant({-8.0f, 4.0f, -4.0f}, {0.4f, 0.8f, 0.4f}, "cube",
+                             "cell_swing", 6040U);
+            } else {
+                // 其余 24 个分块：每块一个形状 + 一个关节变体
+                const int cell_index = z * kCellGrid + x;
+                const std::uint64_t base =
+                    7000U + static_cast<std::uint64_t>(cell_index) * 100U;
+                switch (cell_index % 4) {
+                    case 0:
+                        add_variant({4.0f, 3.0f, 0.0f}, {1.0f, 1.0f, 1.0f}, "sphere",
+                                    "cell_sphere", base + 1U);
+                        break;
+                    case 1:
+                        add_variant({4.0f, 3.0f, 0.0f}, {0.7f, 1.9f, 0.7f}, "sphere",
+                                    "cell_capsule", base + 1U);
+                        break;
+                    case 2:
+                        add_variant({4.0f, 3.0f, 0.0f}, {0.8f, 0.8f, 0.8f}, "cube",
+                                    "cell_hull", base + 1U);
+                        break;
+                    default:
+                        add_variant({4.0f, 3.0f, 0.0f}, {1.6f, 0.6f, 0.6f}, "cube",
+                                    "cell_compound", base + 1U);
+                        break;
+                }
+                switch ((cell_index / 4) % 4) {
+                    case 0:
+                        add_variant({-4.0f, 4.0f, 0.0f}, {0.5f, 0.5f, 0.5f}, "cube",
+                                    "cell_slider", base + 2U);
+                        break;
+                    case 1:
+                        add_variant({-4.0f, 4.0f, 0.0f}, {0.5f, 0.5f, 0.5f}, "cube",
+                                    "cell_sixdof", base + 2U);
+                        break;
+                    case 2:
+                        add_variant({-4.0f, 4.0f, 0.0f}, {0.4f, 0.8f, 0.4f}, "cube",
+                                    "cell_swing", base + 2U);
+                        break;
+                    default:
+                        add_variant({-8.0f, 4.0f, 4.0f}, {0.6f, 0.6f, 0.6f}, "cube",
+                                    "cell_distance_a", base + 2U);
+                        add_variant({-8.0f, 6.0f, 4.0f}, {0.6f, 0.6f, 0.6f}, "cube",
+                                    "cell_distance_b", base + 3U);
+                        break;
+                }
             }
 
             ow::scene::saveSceneFile(cell, cellPath(x, z));
@@ -575,7 +572,7 @@ int main(int argc, char** argv) {
 
         // SDF clipmap：首次构建在后台，先用"远离表面"的占位体积启动渲染。        // SDF clipmap：首次构建在后台，先用"远离表面"的占位体积启动渲染。
         constexpr std::uint32_t kSdfResolution = 32;
-        constexpr float kSdfExtent = 24.0f;
+        constexpr float kSdfExtent = 32.0f;
         constexpr float kSdfMaxDistance = 3.0f;
         gfx::SceneSdfClipmap clipmap(scheduler, {
                                                     .resolution_ = kSdfResolution,
@@ -912,6 +909,62 @@ int main(int argc, char** argv) {
                 }
             } else {
                 check(false, "流送转换前存在驻留物理体");
+            }
+
+            // 多分块动态 SDF：移动两个不同分块的刚体，同体积 delta 后与全量重建逐位比较
+            {
+                camera.setPosition({15.0f, 8.0f, 15.0f});
+                camera.setTarget({0.0f, 2.0f, 0.0f});
+                (void)clipmap.update(camera.position(), scene);
+                clipmap.wait();
+                std::vector<const StreamedPhysics*> picks;
+                std::uint64_t first_group = ~0ULL;
+                for (const StreamedPhysics& entry : streamed_physics) {
+                    if (!entry.body_.valid()) {
+                        continue;
+                    }
+                    const std::uint64_t group = entry.sdf_id_ / 100U;
+                    if (picks.empty()) {
+                        picks.push_back(&entry);
+                        first_group = group;
+                    } else if (group != first_group && picks.size() < 2U) {
+                        picks.push_back(&entry);
+                        break;
+                    }
+                }
+                for (const StreamedPhysics* pick : picks) {
+                    const glm::vec3 moved =
+                        physics_world.bodyPosition(pick->body_) + glm::vec3(0.0f, 2.0f, 0.0f);
+                    physics_world.setBodyTransform(
+                        pick->body_, moved, physics_world.bodyRotation(pick->body_));
+                    auto* visual = scene.getEntity(pick->handle_);
+                    if (visual != nullptr) {
+                        visual->transform().position_ = moved;
+                        visual->transform().rotation_ =
+                            physics_world.bodyRotation(pick->body_);
+                    }
+                }
+                (void)clipmap.update(camera.position(), scene, collect_dynamic_ids());
+                clipmap.wait();
+                const auto& multi_stats = clipmap.lastRebuildStats();
+                const std::vector<gfx::SdfMeshInstance> multi_instances =
+                    gfx::collectSceneSdfInstances(scene);
+                const gfx::SdfVolume multi_full = gfx::buildSceneSdf(
+                    multi_instances, clipmap.volume().bounds_min_,
+                    clipmap.volume().bounds_max_, kSdfResolution, kSdfMaxDistance);
+                const bool multi_same =
+                    clipmap.volume().pixels_.size() == multi_full.pixels_.size() &&
+                    std::memcmp(clipmap.volume().pixels_.data(),
+                                multi_full.pixels_.data(),
+                                multi_full.pixels_.size() * sizeof(float)) == 0 &&
+                    clipmap.volume().nearest_ == multi_full.nearest_;
+                std::printf("[INFO] 多分块动态 SDF：修改实例 %zu，与全量一致=%d\n",
+                            multi_stats.modified_instances_,
+                            static_cast<int>(multi_same));
+                check(picks.size() == 2U, "找到两个不同分块的动态刚体");
+                check(multi_stats.modified_instances_ >= 2U,
+                      "多分块动态 SDF 标记多个实例");
+                check(multi_same, "多分块动态 SDF 与全量重建逐位一致");
             }
 
             // 动态 SDF/GI：把自发光 box0 放到相机前方，建立覆盖它的体积，
@@ -1323,6 +1376,25 @@ int main(int argc, char** argv) {
                     OW_LOG_ERROR("验证层上报 {} 条错误", validation_errors);
                 }
                 check(validation_errors == 0, "无 Vulkan 验证错误");
+            }
+
+            {
+                std::vector<std::byte> gi_pixels;
+                device->readTexture(gi_pass.result(), gi_pixels);
+                bool finite = !gi_pixels.empty();
+                float max_gi = 0.0f;
+                for (std::size_t i = 0; i + 1U < gi_pixels.size(); i += 8U) {
+                    std::uint16_t raw = 0;
+                    std::memcpy(&raw, gi_pixels.data() + i, sizeof(raw));
+                    const float value = halfToFloat(raw);
+                    if (!std::isfinite(value)) {
+                        finite = false;
+                    }
+                    max_gi = std::max(max_gi, value);
+                }
+                std::printf("[INFO] GI 稳定性：最大 %.2f，有限=%d\n", max_gi,
+                            static_cast<int>(finite));
+                check(finite && max_gi < 1000.0f, "长时 GI 无 NaN/发散");
             }
 
             if (failures != 0) {
