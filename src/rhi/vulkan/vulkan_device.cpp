@@ -134,6 +134,8 @@ void submitOnce(Context& context, const std::function<void(VkCommandBuffer)>& re
     vkDestroyCommandPool(context.device(), pool, nullptr);
 }
 
+constexpr VkDeviceSize kUploadSlotBytes = 1U << 20;
+
 // 一次性命令：把暂存缓冲拷贝到设备缓冲并等待完成
 void copyBufferOnce(Context& context, VkBuffer source, VkBuffer destination, VkDeviceSize size) {
     submitOnce(context, [&](VkCommandBuffer commands) {
@@ -1946,6 +1948,16 @@ public:
 
     ~VulkanDevice() override {
         // 纹理必须在设备之前销毁（契约）：此时描述符集已全部归还
+        waitUploads();
+        for (UploadSlot& slot : upload_slots_) {
+            if (slot.fence_ != VK_NULL_HANDLE) {
+                vkDestroyFence(context_.device(), slot.fence_, nullptr);
+            }
+            destroyRawBuffer(context_, slot.staging_);
+        }
+        if (upload_pool_ != VK_NULL_HANDLE) {
+            vkDestroyCommandPool(context_.device(), upload_pool_, nullptr);
+        }
         if (descriptor_pool_ != VK_NULL_HANDLE) {
             vkDestroyDescriptorPool(context_.device(), descriptor_pool_, nullptr);
         }
@@ -2226,6 +2238,130 @@ public:
         destroyRawBuffer(context_, staging);
     }
 
+    void ensureUploadRing() {
+        if (!upload_slots_.empty()) {
+            return;
+        }
+        VkCommandPoolCreateInfo pool_info{};
+        pool_info.sType = VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO;
+        pool_info.flags = VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT;
+        pool_info.queueFamilyIndex = context_.graphicsFamily();
+        requireSuccess(vkCreateCommandPool(context_.device(), &pool_info, nullptr, &upload_pool_),
+                       "上传环命令池创建");
+        constexpr std::size_t kSlots = 3;
+        upload_slots_.resize(kSlots);
+        std::vector<VkCommandBuffer> buffers(kSlots);
+        VkCommandBufferAllocateInfo allocate_info{};
+        allocate_info.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO;
+        allocate_info.commandPool = upload_pool_;
+        allocate_info.level = VK_COMMAND_BUFFER_LEVEL_PRIMARY;
+        allocate_info.commandBufferCount = static_cast<std::uint32_t>(kSlots);
+        requireSuccess(
+            vkAllocateCommandBuffers(context_.device(), &allocate_info, buffers.data()),
+            "上传环命令缓冲分配");
+        VkFenceCreateInfo fence_info{};
+        fence_info.sType = VK_STRUCTURE_TYPE_FENCE_CREATE_INFO;
+        for (std::size_t i = 0; i < kSlots; ++i) {
+            UploadSlot& slot = upload_slots_[i];
+            slot.commands_ = buffers[i];
+            slot.staging_ = createRawBuffer(context_, kUploadSlotBytes,
+                                            VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
+                                            VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT |
+                                                VK_MEMORY_PROPERTY_HOST_COHERENT_BIT);
+            requireSuccess(vkCreateFence(context_.device(), &fence_info, nullptr, &slot.fence_),
+                           "上传环围栏创建");
+        }
+    }
+
+    bool uploadBufferRangeAsync(Buffer& buffer, std::span<const std::byte> data,
+                                std::uint32_t offset) override {
+        if (data.empty()) {
+            return true;
+        }
+        auto& target = static_cast<VulkanBuffer&>(buffer);
+        if (static_cast<std::uint64_t>(offset) + data.size() > target.size()) {
+            throw std::runtime_error("缓冲区间上传越界");
+        }
+        if (target.isDynamic()) {
+            target.updateRange(data, offset);
+            return true;
+        }
+        if (data.size() > kUploadSlotBytes) {
+            return false;  // 调用方应分块到槽位容量内
+        }
+        ensureUploadRing();
+        pollUploads();
+        for (UploadSlot& slot : upload_slots_) {
+            if (slot.in_flight_) {
+                continue;
+            }
+            void* mapped = nullptr;
+            requireSuccess(vkMapMemory(context_.device(), slot.staging_.memory_, 0, data.size(),
+                                       0, &mapped),
+                           "上传环映射");
+            std::memcpy(mapped, data.data(), data.size());
+            vkUnmapMemory(context_.device(), slot.staging_.memory_);
+            requireSuccess(vkResetCommandBuffer(slot.commands_, 0), "上传环命令重置");
+            VkCommandBufferBeginInfo begin_info{};
+            begin_info.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO;
+            begin_info.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
+            requireSuccess(vkBeginCommandBuffer(slot.commands_, &begin_info), "上传环开始录制");
+            VkBufferCopy copy{};
+            copy.srcOffset = 0;
+            copy.dstOffset = offset;
+            copy.size = data.size();
+            vkCmdCopyBuffer(slot.commands_, slot.staging_.buffer_, target.handle(), 1, &copy);
+            VkBufferMemoryBarrier barrier{};
+            barrier.sType = VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER;
+            barrier.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+            barrier.dstAccessMask =
+                VK_ACCESS_VERTEX_ATTRIBUTE_READ_BIT | VK_ACCESS_INDEX_READ_BIT;
+            barrier.buffer = target.handle();
+            barrier.offset = offset;
+            barrier.size = data.size();
+            vkCmdPipelineBarrier(slot.commands_, VK_PIPELINE_STAGE_TRANSFER_BIT,
+                                 VK_PIPELINE_STAGE_VERTEX_INPUT_BIT, 0, 0, nullptr, 1,
+                                 &barrier, 0, nullptr);
+            requireSuccess(vkEndCommandBuffer(slot.commands_), "上传环结束录制");
+            requireSuccess(vkResetFences(context_.device(), 1, &slot.fence_), "上传环围栏重置");
+            VkSubmitInfo submit{};
+            submit.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO;
+            submit.commandBufferCount = 1;
+            submit.pCommandBuffers = &slot.commands_;
+            requireSuccess(
+                vkQueueSubmit(context_.graphicsQueue(), 1, &submit, slot.fence_),
+                "上传环提交");
+            slot.in_flight_ = true;
+            return true;
+        }
+        return false;
+    }
+
+    void pollUploads() override {
+        for (UploadSlot& slot : upload_slots_) {
+            if (!slot.in_flight_) {
+                continue;
+            }
+            if (vkGetFenceStatus(context_.device(), slot.fence_) == VK_SUCCESS) {
+                vkResetFences(context_.device(), 1, &slot.fence_);
+                slot.in_flight_ = false;
+            }
+        }
+    }
+
+    void waitUploads() override {
+        for (UploadSlot& slot : upload_slots_) {
+            if (!slot.in_flight_) {
+                continue;
+            }
+            requireSuccess(vkWaitForFences(context_.device(), 1, &slot.fence_, VK_TRUE,
+                                           UINT64_MAX),
+                           "等待上传环完成");
+            vkResetFences(context_.device(), 1, &slot.fence_);
+            slot.in_flight_ = false;
+        }
+    }
+
     void updateTexture(Texture& texture, std::span<const std::byte> data) override {
         auto* vulkan_texture = dynamic_cast<VulkanTexture*>(&texture);
         if (vulkan_texture == nullptr) {
@@ -2443,6 +2579,14 @@ private:
     VkDescriptorSetLayout pass_layout_ = VK_NULL_HANDLE;
     VkDescriptorPool descriptor_pool_ = VK_NULL_HANDLE;
     std::vector<VkDescriptorSet> uniform_sets_;
+    struct UploadSlot {
+        RawBuffer staging_{};
+        VkCommandBuffer commands_ = VK_NULL_HANDLE;
+        VkFence fence_ = VK_NULL_HANDLE;
+        bool in_flight_ = false;
+    };
+    std::vector<UploadSlot> upload_slots_;
+    VkCommandPool upload_pool_ = VK_NULL_HANDLE;
     std::unique_ptr<VulkanBuffer> default_joint_buffer_;
     bool joint_buffer_bound_ = false;
     bool in_frame_ = false;

@@ -363,6 +363,13 @@ public:
     // 设备本地缓冲经暂存缓冲 + 队列拷贝（内部等待完成，用于分帧流式上传）。
     virtual void uploadBufferRange(Buffer& buffer, std::span<const std::byte> data,
                                    std::uint32_t offset) = 0;
+    // 异步区间上传：使用持久暂存环 + 围栏，不等待 GPU；无空闲槽位返回 false。
+    virtual bool uploadBufferRangeAsync(Buffer& buffer, std::span<const std::byte> data,
+                                        std::uint32_t offset) = 0;
+    // 回收已完成的暂存槽位
+    virtual void pollUploads() = 0;
+    // 等待全部在途上传完成（测试/关闭）
+    virtual void waitUploads() = 0;
 
     // 覆盖纹理全部数据（当前用于场景 SDF 的 Rgba32Float volume）。
     // 内部等待 GPU 空闲；调用方保证已有帧的采样不再需要旧内容。

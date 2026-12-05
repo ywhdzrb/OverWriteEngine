@@ -26,8 +26,9 @@ StreamedMeshPool::StreamedMeshPool(rhi::Device& device, Config config)
     // 预热上传路径（命令池/围栏/驱动首次提交），避免首个分块承担初始化尖峰
     if (!vertex_classes_.empty() && !vertex_classes_[0].entries_.empty()) {
         const std::uint32_t zero = 0U;
-        device_.uploadBufferRange(*vertex_classes_[0].entries_[0].buffer_,
-                                  std::as_bytes(std::span(&zero, 1)), 0);
+        (void)device_.uploadBufferRangeAsync(*vertex_classes_[0].entries_[0].buffer_,
+                                             std::as_bytes(std::span(&zero, 1)), 0);
+        device_.waitUploads();
     }
 }
 

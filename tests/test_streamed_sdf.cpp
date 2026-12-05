@@ -274,20 +274,24 @@ int main() {
                             static_cast<std::uint32_t>(vertices->size()) -
                             state->vertex_offset_;
                         const std::uint32_t count = std::min<std::uint32_t>(8192, remaining);
-                        state->mesh_->uploadVertexRange(
-                            state->vertex_offset_,
-                            std::span<const gfx::Vertex>(
-                                vertices->data() + state->vertex_offset_, count));
+                        if (!state->mesh_->uploadVertexRange(
+                                state->vertex_offset_,
+                                std::span<const gfx::Vertex>(
+                                    vertices->data() + state->vertex_offset_, count))) {
+                            return false;  // 暂存环满：下一帧重试
+                        }
                         state->vertex_offset_ += count;
                         return false;
                     }
                     if (state->index_offset_ < indices->size()) {
-                        state->mesh_->uploadIndexRange(
-                            state->index_offset_,
-                            std::span<const std::uint32_t>(
-                                indices->data() + state->index_offset_,
-                                static_cast<std::uint32_t>(indices->size() -
-                                                           state->index_offset_)));
+                        if (!state->mesh_->uploadIndexRange(
+                                state->index_offset_,
+                                std::span<const std::uint32_t>(
+                                    indices->data() + state->index_offset_,
+                                    static_cast<std::uint32_t>(indices->size() -
+                                                               state->index_offset_)))) {
+                            return false;
+                        }
                         state->index_offset_ =
                             static_cast<std::uint32_t>(indices->size());
                         return false;
@@ -354,7 +358,7 @@ int main() {
                     settle0.frames_, settle0.max_update_ms_,
                     settle0.frames_ > 0 ? settle0.total_update_ms_ / settle0.frames_ : 0.0);
         check(settle0.frames_ > 2, "大网格分帧上传（多帧完成）");
-        check(settle0.max_update_ms_ < 10.0, "单帧上传时间有界（池化复用；staging 提交开销仍在）");
+        check(settle0.max_update_ms_ < 10.0, "单帧上传时间有界（异步暂存环；首次访问尖峰仍在）");
         check(settle0.frames_ > 0 &&
                   settle0.total_update_ms_ / settle0.frames_ < 3.0,
               "上传期间平均帧耗受预算约束");
