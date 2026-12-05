@@ -167,7 +167,7 @@ target_link_libraries(ow_engine PRIVATE imgui)
 find_program(GLSLC_EXECUTABLE glslc REQUIRED)
 set(OW_SHADER_DIR ${CMAKE_BINARY_DIR}/shaders)
 set(OW_SHADER_OUTPUTS)
-foreach(shader_file shaders/object.vert shaders/object.frag shaders/skinned.vert shaders/skinned_shadow.vert shaders/skinned_instanced.vert shaders/instanced.vert shaders/shadow_instanced.vert shaders/pbr.frag shaders/toon.frag
+foreach(shader_file shaders/object.vert shaders/object.frag shaders/skinned.vert shaders/skinned_shadow.vert shaders/skinned_instanced.vert shaders/instanced.vert shaders/shadow_debug.frag shaders/shadow_instanced.vert shaders/pbr.frag shaders/toon.frag
         shaders/fullscreen.vert shaders/post.frag shaders/sky.frag
         shaders/shadow.vert shaders/shadow.frag
         shaders/bright.frag shaders/blur.frag shaders/composite.frag)
@@ -447,6 +447,14 @@ if(BUILD_TESTING)
     add_test(NAME test_state_machine COMMAND test_state_machine)
 
     # 自动化渲染冒烟：离屏渲染 + 读回像素断言（无显示环境时自动跳过）
+    add_executable(test_shadow_min tests/test_shadow_min.cpp)
+    target_link_libraries(test_shadow_min PRIVATE ow_engine)
+    target_compile_options(test_shadow_min PRIVATE ${OW_WARNINGS})
+    target_compile_definitions(test_shadow_min PRIVATE
+        OW_SHADER_DIR="${OW_SHADER_DIR}"
+    )
+    add_test(NAME test_shadow_min COMMAND test_shadow_min)
+
     add_executable(test_render_smoke tests/test_render_smoke.cpp)
     target_link_libraries(test_render_smoke PRIVATE ow_engine)
     target_compile_options(test_render_smoke PRIVATE ${OW_WARNINGS})
