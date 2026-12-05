@@ -11,11 +11,12 @@ layout(location = 3) in vec3 in_color;
 layout(set = 0, binding = 0) uniform FrameUniforms {
     mat4 view_projection;
     vec4 camera_position;
-    vec4 sun_direction;
+    vec4 sun_direction;  // xyz = 指向太阳，w = 强度
     vec4 sun_color;
     vec4 ambient_color;
-    mat4 light_view_projection;
-    vec4 shadow_params;  // x = 启用, y = bias, z = 1/贴图尺寸
+    mat4 light_view_projection[4];  // 每级联光源投影（已含图集象限映射）
+    vec4 shadow_params;  // x = 启用, y = bias, z = 1/图集尺寸, w = 级联数
+    vec4 cascade_splits;  // 各联末端距离（世界单位）
 } frame;
 
 layout(set = 1, binding = 0) uniform sampler2D albedo_texture;
@@ -42,9 +43,21 @@ float shadowFactor(vec3 world_position) {
     if (frame.shadow_params.x < 0.5) {
         return 1.0;
     }
-    vec4 light = frame.light_view_projection * vec4(world_position, 1.0);
+    // 级联选择：按到相机的欧氏距离近似视图深度
+    float view_distance = length(world_position - frame.camera_position.xyz);
+    int cascade = 0;
+    if (view_distance > frame.cascade_splits.x) {
+        cascade = 1;
+    }
+    if (view_distance > frame.cascade_splits.y) {
+        cascade = 2;
+    }
+    if (view_distance > frame.cascade_splits.z) {
+        cascade = 3;
+    }
+    vec4 light = frame.light_view_projection[cascade] * vec4(world_position, 1.0);
     vec3 proj = light.xyz / light.w;
-    // xy 是 NDC -1..1，z 是 Vulkan 深度 0..1（不能再缩放）
+    // xy 是 NDC -1..1（图集空间），z 是 Vulkan 深度 0..1（不能再缩放）
     proj.xy = proj.xy * 0.5 + 0.5;
     if (proj.x < 0.0 || proj.x > 1.0 || proj.y < 0.0 || proj.y > 1.0 ||
         proj.z < 0.0 || proj.z > 1.0) {

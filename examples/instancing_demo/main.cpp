@@ -133,8 +133,8 @@ int main(int argc, char** argv) {
     ow::gfx::Renderer renderer(*device, OW_SHADER_DIR);
     renderer.setInstancingEnabled(options.instancing);
     renderer.setSunDirection(glm::normalize(glm::vec3{-0.45f, 0.9f, 0.3f}));
-    renderer.setSunColor({1.0f, 0.95f, 0.86f}, 1.4f);
-    renderer.setAmbient({0.24f, 0.27f, 0.33f});
+    renderer.setSunColor({1.0f, 0.95f, 0.86f}, 2.2f);
+    renderer.setAmbient({0.1f, 0.11f, 0.14f});
 
     ow::input::Input input;
 
@@ -145,8 +145,9 @@ int main(int argc, char** argv) {
         overlay->setHud([&]() {
             auto* draw = ImGui::GetBackgroundDrawList();
             const std::string line = std::format(
-                "实体 {} | 实例化 {} | 上次 draw call：见日志/帧统计",
-                scene.entityCount(), renderer.instancingEnabled() ? "开" : "关");
+                "实体 {} | 实例化 {} | 视锥剔除 {}",
+                scene.entityCount(), renderer.instancingEnabled() ? "开" : "关",
+                renderer.lastStats().culled_);
             draw->AddText({20.0f, 18.0f}, IM_COL32(255, 255, 255, 235), line.c_str());
             draw->AddText({20.0f, 44.0f}, IM_COL32(190, 200, 215, 210),
                           "I 切换实例化 | Esc 退出");
@@ -185,14 +186,15 @@ int main(int argc, char** argv) {
 
         const float seconds = std::chrono::duration<float>(now - start_time).count();
         const float angle = seconds * 0.12f;
-        camera.setPosition({std::sin(angle) * 34.0f, 20.0f, std::cos(angle) * 34.0f});
+        // 相机贴近场景：视野外大量实例被视锥剔除
+        camera.setPosition({std::sin(angle) * 20.0f, 8.0f, std::cos(angle) * 20.0f});
         camera.setTarget({0.0f, 1.0f, 0.0f});
 
         if (!device->beginFrame()) {
             std::this_thread::sleep_for(std::chrono::milliseconds(8));
             continue;
         }
-        renderer.renderShadow(device->commandList(), scene, {0.0f, 0.0f, 0.0f}, 42.0f);
+        renderer.renderShadow(device->commandList(), scene, camera);
         device->beginSwapchainPass();
         if (overlay) {
             overlay->beginFrame();
@@ -215,11 +217,11 @@ int main(int argc, char** argv) {
         ++frames_since_log;
         const float elapsed = std::chrono::duration<float>(now - fps_window).count();
         if (elapsed >= 2.0f) {
-            OW_LOG_INFO("FPS {:.1f} | 实体 {} | 实例化 {} | draw call {} | 实例 {}",
+            OW_LOG_INFO("FPS {:.1f} | 实体 {} | 实例化 {} | draw call {} | 实例 {} | 剔除 {}",
                         frames_since_log / elapsed, scene.entityCount(),
                         renderer.instancingEnabled() ? "开" : "关",
                         static_cast<int>(last_draw_calls),
-                        static_cast<int>(stats.opaque_));
+                        static_cast<int>(stats.opaque_), static_cast<int>(stats.culled_));
             fps_window = now;
             frames_since_log = 0;
         }

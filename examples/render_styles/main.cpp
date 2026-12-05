@@ -271,7 +271,7 @@ int main(int argc, char** argv) {
 
         ow::rhi::CommandList& commands = device->commandList();
         // 方向光阴影（内部 begin/end 深度 pass，必须在场景 pass 之前）
-        renderer.renderShadow(commands, scene, {0.0f, 1.0f, 8.0f}, 12.0f);
+        renderer.renderShadow(commands, scene, camera);
 
         // 场景离屏 pass
         std::array<ow::rhi::RenderTarget*, 1> scene_targets{scene_color.get()};

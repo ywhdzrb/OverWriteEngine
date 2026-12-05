@@ -63,4 +63,24 @@ const glm::vec3& Camera::position() const noexcept {
     return position_;
 }
 
+const glm::vec3& Camera::target() const noexcept {
+    return target_;
+}
+
+const glm::vec3& Camera::up() const noexcept {
+    return up_;
+}
+
+float Camera::fovYDegrees() const noexcept {
+    return fov_y_degrees_;
+}
+
+float Camera::nearPlane() const noexcept {
+    return near_plane_;
+}
+
+float Camera::farPlane() const noexcept {
+    return far_plane_;
+}
+
 } // namespace ow::gfx

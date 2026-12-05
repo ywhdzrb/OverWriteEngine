@@ -111,6 +111,8 @@ add_library(ow_engine STATIC
     src/gfx/post_process.cpp
     src/gfx/mesh_batcher.cpp
     src/gfx/render_batch.cpp
+    src/gfx/frustum.cpp
+    src/gfx/shadow_cascade.cpp
     src/gfx/renderer.cpp
     src/gfx/fullscreen_pass.cpp
     src/gfx/camera.cpp
@@ -157,7 +159,7 @@ target_link_libraries(ow_engine PRIVATE imgui)
 find_program(GLSLC_EXECUTABLE glslc REQUIRED)
 set(OW_SHADER_DIR ${CMAKE_BINARY_DIR}/shaders)
 set(OW_SHADER_OUTPUTS)
-foreach(shader_file shaders/object.vert shaders/object.frag shaders/skinned.vert shaders/skinned_shadow.vert shaders/instanced.vert shaders/pbr.frag shaders/toon.frag
+foreach(shader_file shaders/object.vert shaders/object.frag shaders/skinned.vert shaders/skinned_shadow.vert shaders/instanced.vert shaders/shadow_instanced.vert shaders/pbr.frag shaders/toon.frag
         shaders/fullscreen.vert shaders/post.frag shaders/sky.frag
         shaders/shadow.vert shaders/shadow.frag
         shaders/bright.frag shaders/blur.frag shaders/composite.frag)
@@ -386,6 +388,11 @@ if(BUILD_TESTING)
     target_link_libraries(test_render_batch PRIVATE ow_engine)
     target_compile_options(test_render_batch PRIVATE ${OW_WARNINGS})
     add_test(NAME test_render_batch COMMAND test_render_batch)
+
+    add_executable(test_culling tests/test_culling.cpp)
+    target_link_libraries(test_culling PRIVATE ow_engine)
+    target_compile_options(test_culling PRIVATE ${OW_WARNINGS})
+    add_test(NAME test_culling COMMAND test_culling)
 
     add_executable(test_anim tests/test_anim.cpp)
     target_link_libraries(test_anim PRIVATE ow_engine)

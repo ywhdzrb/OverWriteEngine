@@ -3,9 +3,11 @@
 
 #include "ow/gfx/mesh.hpp"
 
+#include <algorithm>
 #include <cmath>
 #include <cstdint>
 #include <format>
+#include <limits>
 #include <map>
 #include <memory>
 #include <stdexcept>
@@ -40,11 +42,40 @@ Mesh::Mesh(rhi::Device& device, std::span<const Vertex> vertices,
     vertex_capacity_ = vertex_count_;
     index_capacity_ = index_count_;
     dynamic_ = dynamic;
+    recomputeBounds(vertices);
     OW_LOG_INFO("网格已上传：{} 顶点，{} 索引{}", vertices.size(), indices.size(),
                 dynamic ? "（动态）" : "");
 }
 
 Mesh::~Mesh() = default;
+
+const glm::vec3& Mesh::boundsCenter() const noexcept {
+    return bounds_center_;
+}
+
+float Mesh::boundsRadius() const noexcept {
+    return bounds_radius_;
+}
+
+void Mesh::recomputeBounds(std::span<const Vertex> vertices) noexcept {
+    if (vertices.empty()) {
+        bounds_center_ = glm::vec3(0.0f);
+        bounds_radius_ = 0.0f;
+        return;
+    }
+    glm::vec3 min(std::numeric_limits<float>::max());
+    glm::vec3 max(std::numeric_limits<float>::lowest());
+    for (const Vertex& vertex : vertices) {
+        min = glm::min(min, vertex.position_);
+        max = glm::max(max, vertex.position_);
+    }
+    bounds_center_ = (min + max) * 0.5f;
+    float radius = 0.0f;
+    for (const Vertex& vertex : vertices) {
+        radius = std::max(radius, glm::length(vertex.position_ - bounds_center_));
+    }
+    bounds_radius_ = radius;
+}
 
 std::shared_ptr<Mesh> Mesh::createTriangle(rhi::Device& device) {
     const Vertex vertices[] = {
@@ -238,6 +269,7 @@ void Mesh::updateVertices(std::span<const Vertex> vertices) {
         throw std::runtime_error("更新顶点数必须与创建时一致");
     }
     vertex_buffer_->update(std::as_bytes(vertices));
+    recomputeBounds(vertices);
 }
 
 std::shared_ptr<Mesh> Mesh::createDynamicGeometry(rhi::Device& device,
@@ -263,6 +295,7 @@ void Mesh::updateGeometry(std::span<const Vertex> vertices,
     index_buffer_->update(std::as_bytes(indices));
     vertex_count_ = static_cast<std::uint32_t>(vertices.size());
     index_count_ = static_cast<std::uint32_t>(indices.size());
+    recomputeBounds(vertices);
 }
 
 } // namespace ow::gfx

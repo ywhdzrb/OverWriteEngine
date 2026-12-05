@@ -47,9 +47,10 @@ void AsyncLoader::submit(Work work, Complete complete) {
             const std::lock_guard lock(mutex_);
             ready_.push_back(request);
             --in_flight_;
+            // 计数与"完成"同一临界区发布：waitAll 返回时 completed 必然已更新
+            completed_.fetch_add(1, std::memory_order_relaxed);
         }
         cv_.notify_all();
-        completed_.fetch_add(1, std::memory_order_relaxed);
     });
 }
 
@@ -75,19 +76,19 @@ std::size_t AsyncLoader::poll() {
 }
 
 void AsyncLoader::waitAll() {
+    // 循环直到"无在途任务且无待执行回调"：回调内可能再提交新任务，
+    // 因此在同一循环里先执行回调、再检查双条件，最后执行的 poll 也要覆盖
     for (;;) {
         poll();
         {
             std::unique_lock lock(mutex_);
-            if (in_flight_ == 0) {
+            if (in_flight_ == 0 && ready_.empty()) {
                 break;
             }
             // 1ms 兜底轮询；正常由 worker 的 notify_all 唤醒
             cv_.wait_for(lock, std::chrono::milliseconds(1));
         }
     }
-    // 最后一轮：锁内看到 in_flight_==0 时所有请求都已入队
-    poll();
 }
 
 std::size_t AsyncLoader::pendingCount() const noexcept {

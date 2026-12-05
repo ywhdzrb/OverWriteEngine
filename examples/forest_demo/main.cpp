@@ -443,7 +443,7 @@ int main(int argc, char** argv) {
         const glm::vec3 shadow_center{
             camera_position.x + look_direction.x * 70.0f, 0.0f,
             camera_position.z + look_direction.z * 70.0f};
-        renderer->renderShadow(commands, scene, shadow_center, 95.0f);
+        renderer->renderShadow(commands, scene, camera);
 
         // 场景 pass（HDR）：天空 → 不透明 → 透明
         std::array<ow::rhi::RenderTarget*, 1> color_targets{scene_targets[0].get()};

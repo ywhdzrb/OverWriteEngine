@@ -35,6 +35,11 @@ public:
     [[nodiscard]] glm::mat4 projectionMatrix() const noexcept;
     [[nodiscard]] float aspectRatio() const noexcept;
     [[nodiscard]] const glm::vec3& position() const noexcept;
+    [[nodiscard]] const glm::vec3& target() const noexcept;
+    [[nodiscard]] const glm::vec3& up() const noexcept;
+    [[nodiscard]] float fovYDegrees() const noexcept;
+    [[nodiscard]] float nearPlane() const noexcept;
+    [[nodiscard]] float farPlane() const noexcept;
 
 private:
     glm::vec3 position_{0.0f, 0.0f, 3.0f};

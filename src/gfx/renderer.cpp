@@ -2,6 +2,8 @@
 
 #include "ow/gfx/renderer.hpp"
 
+#include "ow/gfx/shadow_cascade.hpp"
+
 #include <algorithm>
 #include <cmath>
 #include <cstddef>
@@ -103,7 +105,10 @@ RendererStats Renderer::render(rhi::CommandList& commands, rhi::Extent2D extent,
     opaque_items_.clear();
     transparent_items_.clear();
     skinned_items_.clear();
+    stats.culled_ = 0;
     const glm::vec3 camera_position = camera.position();
+    const Frustum view_frustum =
+        Frustum::fromMatrix(camera.projectionMatrix() * camera.viewMatrix());
 
     scene.forEachEntity([&](life::Handle<scene::Entity>, const scene::Entity& entity) {
         if (!entity.visible()) {
@@ -143,6 +148,18 @@ RendererStats Renderer::render(rhi::CommandList& commands, rhi::Extent2D extent,
                 mesh_component->lod_meshes_[lod] != nullptr) {
                 item.mesh_ = mesh_component->lod_meshes_[lod].get();
             }
+        }
+        // 视锥剔除：世界空间包围球（模型变换 + 统一缩放近似）
+        const glm::vec3 world_center =
+            glm::vec3(item.model_ * glm::vec4(item.mesh_->boundsCenter(), 1.0f));
+        const float world_scale =
+            std::max({glm::length(glm::vec3(item.model_[0])),
+                      glm::length(glm::vec3(item.model_[1])),
+                      glm::length(glm::vec3(item.model_[2]))});
+        if (!view_frustum.intersectsSphere(world_center,
+                                           item.mesh_->boundsRadius() * world_scale)) {
+            ++stats.culled_;
+            return;
         }
         if (material->transparent()) {
             transparent_items_.push_back(item);
@@ -211,6 +228,7 @@ RendererStats Renderer::render(rhi::CommandList& commands, rhi::Extent2D extent,
     // 透明蒙皮：在普通透明之后绘制，从远到近
     drawTransparentSkinnedItems(commands, stats);
 
+    last_stats_ = stats;
     return stats;
 }
 
@@ -243,6 +261,29 @@ void Renderer::ensureInstanceCapacity(std::uint32_t instance_count) {
     }
     instance_capacity_ = capacity;
     OW_LOG_INFO("实例缓冲扩容：{} 个实例（{} KB）", capacity,
+                (capacity * sizeof(glm::mat4)) / 1024);
+}
+
+void Renderer::ensureShadowInstanceCapacity(std::uint32_t instance_count) {
+    if (instance_count <= shadow_instance_capacity_) {
+        return;
+    }
+    std::uint32_t capacity = std::max(shadow_instance_capacity_, kInstanceCapacityInitial);
+    while (capacity < instance_count) {
+        capacity *= 2;
+    }
+    device_.waitIdle();
+    const std::vector<std::byte> placeholder(static_cast<std::size_t>(capacity) *
+                                             sizeof(glm::mat4));
+    for (auto& buffer : shadow_instance_buffers_) {
+        rhi::BufferDesc desc{};
+        desc.usage_ = rhi::BufferUsage::Vertex;
+        desc.data_ = placeholder;
+        desc.dynamic_ = true;
+        buffer = device_.createBuffer(desc);
+    }
+    shadow_instance_capacity_ = capacity;
+    OW_LOG_INFO("阴影实例缓冲扩容：{} 个实例（{} KB）", capacity,
                 (capacity * sizeof(glm::mat4)) / 1024);
 }
 
@@ -378,9 +419,11 @@ void Renderer::uploadFrameUniforms(const Camera& camera) {
     uniforms.sun_direction_ = glm::vec4(sun_direction_, sun_intensity_);
     uniforms.sun_color_ = glm::vec4(sun_color_, 0.0f);
     uniforms.ambient_color_ = glm::vec4(ambient_, 0.0f);
-    uniforms.light_view_projection_ = light_view_projection_;
+    uniforms.light_view_projections_ = cascade_matrices_;
     uniforms.shadow_params_ = glm::vec4(shadow_ready_ ? 1.0f : 0.0f, 0.0015f,
-                                       1.0f / 2048.0f, 0.0f);
+                                       1.0f / static_cast<float>(kShadowAtlasSize),
+                                       static_cast<float>(kCascadeCount));
+    uniforms.cascade_splits_ = cascade_splits_;
 
     auto& buffer = frame_uniforms_[device_.frameSlot()];
     buffer->update(std::as_bytes(std::span(&uniforms, 1)));
@@ -578,7 +621,7 @@ static_assert(sizeof(ShadowPushConstants) == 128, "阴影推送常量必须为 1
 void Renderer::createShadowResources(rhi::Device& device, std::string_view shader_dir) {
     try {
         rhi::RenderTargetDesc target_desc{};
-        target_desc.size_ = {2048, 2048};
+        target_desc.size_ = {kShadowAtlasSize, kShadowAtlasSize};
         target_desc.format_ = rhi::RenderTargetFormat::Depth32Float;
         shadow_target_ = device.createRenderTarget(target_desc);
 
@@ -639,7 +682,40 @@ void Renderer::createShadowResources(rhi::Device& device, std::string_view shade
         skinned_desc.color_attachment_ = false;
         skinned_desc.sample_count_ = 1;
         skinned_shadow_pipeline_ = device.createPipeline(skinned_desc);
-        OW_LOG_INFO("阴影贴图就绪：2048x2048（定向光 PCF 3x3 + 蒙皮投影）");
+
+        // 实例化阴影：模型矩阵走 binding 1，与主 pass 相同的实例属性布局
+        const std::vector<std::byte> shadow_instanced_shader =
+            readBinaryFile(std::format("{}/shadow_instanced.vert.spv", shader_dir));
+        const rhi::VertexAttribute shadow_instanced_attributes[] = {
+            {.location_ = 0,
+             .offset_ = static_cast<std::uint32_t>(offsetof(Vertex, position_)),
+             .componentCount_ = 3},
+            {.location_ = 4, .offset_ = 0, .componentCount_ = 4, .binding_ = 1},
+            {.location_ = 5, .offset_ = 16, .componentCount_ = 4, .binding_ = 1},
+            {.location_ = 6, .offset_ = 32, .componentCount_ = 4, .binding_ = 1},
+            {.location_ = 7, .offset_ = 48, .componentCount_ = 4, .binding_ = 1},
+        };
+        rhi::PipelineDesc shadow_instanced_desc{};
+        shadow_instanced_desc.vertexShader_ = shadow_instanced_shader;
+        shadow_instanced_desc.fragmentShader_ = fragment_shader;
+        shadow_instanced_desc.vertexLayout_ = {
+            .stride_ = static_cast<std::uint32_t>(sizeof(Vertex)),
+            .attributes_ = shadow_instanced_attributes,
+            .instance_stride_ = static_cast<std::uint32_t>(sizeof(glm::mat4))};
+        shadow_instanced_desc.depthTest_ = true;
+        shadow_instanced_desc.depthWrite_ = true;
+        shadow_instanced_desc.cullBack_ = true;
+        shadow_instanced_desc.pushConstantSize_ =
+            static_cast<std::uint32_t>(sizeof(ShadowPushConstants));
+        shadow_instanced_desc.uniformBuffer_ = true;
+        shadow_instanced_desc.texture_ = false;
+        shadow_instanced_desc.blend_ = false;
+        shadow_instanced_desc.color_attachment_ = false;
+        shadow_instanced_desc.sample_count_ = 1;
+        shadow_instanced_pipeline_ = device.createPipeline(shadow_instanced_desc);
+        ensureShadowInstanceCapacity(kInstanceCapacityInitial);
+        OW_LOG_INFO("阴影贴图就绪：{}x{}（CSM 4 级 + 蒙皮投影 + 实例化）", kShadowAtlasSize,
+                    kShadowAtlasSize);
     } catch (const std::exception& error) {
         OW_LOG_WARN("阴影初始化失败（将禁用）：{}", error.what());
         shadow_target_.reset();
@@ -648,89 +724,235 @@ void Renderer::createShadowResources(rhi::Device& device, std::string_view shade
 }
 
 void Renderer::renderShadow(rhi::CommandList& commands, const scene::Scene& scene,
-                            const glm::vec3& center, float radius) {
+                            const Camera& camera) {
     if (shadow_target_ == nullptr || shadow_pipeline_ == nullptr) {
         shadow_ready_ = false;
         return;
     }
     // 蒙皮阴影需要 set0 binding1；本帧首次绑定必须发生在任何 set0 绑定之前
     device_.setJointBuffer(*skinned_joint_buffers_[device_.frameSlot()]);
-    const glm::vec3 light_dir = glm::normalize(sun_direction_);
-    const glm::vec3 up = std::abs(glm::dot(light_dir, glm::vec3{0.0f, 1.0f, 0.0f})) > 0.99f
-                             ? glm::vec3{0.0f, 0.0f, 1.0f}
-                             : glm::vec3{0.0f, 1.0f, 0.0f};
-    const glm::mat4 view = glm::lookAt(center + light_dir * (radius * 2.0f), center, up);
-    const glm::mat4 projection =
-        glm::ortho(-radius, radius, -radius, radius, 0.1f, radius * 4.0f);
-    light_view_projection_ = projection * view;
 
-    rhi::RenderPassDesc pass{};
-    pass.depth_target_ = shadow_target_.get();
-    pass.clear_depth_ = true;
-    commands.beginPass(pass);
-    commands.bindPipeline(*shadow_pipeline_);
-    std::uint32_t skinned_slot = 0;
-    bool bound_skinned_pipeline = false;
+    // 级联分割与光源正交矩阵：4 级级联映射到 4096 图集的 4 个象限
+    const float near_plane = std::max(camera.nearPlane(), 0.05f);
+    const float far_plane = std::max(camera.farPlane(), near_plane + 1.0f);
+    const std::vector<float> splits =
+        computeCascadeSplits(near_plane, far_plane, kCascadeCount, 0.75f);
+    const glm::vec3 forward = glm::normalize(camera.target() - camera.position());
+    const glm::vec2 quadrant_offsets[kCascadeCount] = {
+        {-0.5f, -0.5f}, {0.5f, -0.5f}, {-0.5f, 0.5f}, {0.5f, 0.5f}};
+    float previous_split = near_plane;
+    for (std::size_t cascade = 0; cascade < kCascadeCount; ++cascade) {
+        const FrustumCorners corners = computeFrustumCorners(
+            camera.position(), forward, camera.up(), glm::radians(camera.fovYDegrees()),
+            camera.aspectRatio(), previous_split, splits[cascade]);
+        const glm::mat4 light_vp = makeLightOrtho(corners, sun_direction_);
+        // 图集象限映射：NDC 缩放 0.5 + 平移；渲染与采样使用同一矩阵
+        glm::mat4 atlas(1.0f);
+        atlas[0][0] = 0.5f;
+        atlas[1][1] = 0.5f;
+        atlas[3][0] = quadrant_offsets[cascade].x;
+        atlas[3][1] = quadrant_offsets[cascade].y;
+        cascade_matrices_[cascade] = atlas * light_vp;
+        cascade_splits_[cascade] = splits[cascade];
+        previous_split = splits[cascade];
+    }
+    shadow_ready_ = true;
+
+    // 阴影实例批次：主相机视锥内的不透明网格，按网格分组（材质不影响深度渲染）
+    shadow_item_meshes_.clear();
+    shadow_item_models_.clear();
+    const Frustum view_frustum =
+        Frustum::fromMatrix(camera.projectionMatrix() * camera.viewMatrix());
     scene.forEachEntity([&](life::Handle<scene::Entity>, const scene::Entity& entity) {
         if (!entity.visible()) {
-            return;
-        }
-        // 蒙皮实例：关节矩阵走 set0 binding1，透明蒙皮不投影
-        if (const auto* skinned = entity.get<SkinnedMeshComponent>()) {
-            if (skinned_shadow_pipeline_ == nullptr || skinned->mesh_ == nullptr ||
-                skinned->model_ == nullptr) {
-                return;
-            }
-            const auto& material = skinned->material_;
-            if (material != nullptr && material->alpha_ < 1.0f) {
-                return;
-            }
-            if (skinned_slot >= kSkinnedSlots) {
-                return;
-            }
-            SkinnedDrawItem item{};
-            item.component_ = skinned;
-            item.model_ = entity.transform().matrix();
-            std::uint32_t offset = 0;
-            if (!prepareSkinnedSlot(item, skinned_slot, offset)) {
-                return;
-            }
-            if (!bound_skinned_pipeline) {
-                commands.bindPipeline(*skinned_shadow_pipeline_);
-                bound_skinned_pipeline = true;
-            }
-            commands.bindUniformBuffer(*frame_uniforms_[device_.frameSlot()]);
-            commands.bindVertexBuffer(skinned->mesh_->vertexBuffer());
-            commands.bindIndexBuffer(skinned->mesh_->indexBuffer());
-            commands.bindJointBuffer(*skinned_joint_buffers_[device_.frameSlot()], offset);
-            const ShadowPushConstants push{light_view_projection_, item.model_};
-            commands.pushConstants(&push, static_cast<std::uint32_t>(sizeof(push)));
-            commands.drawIndexed(skinned->mesh_->indexCount());
-            ++skinned_slot;
             return;
         }
         const auto* mesh_component = entity.get<MeshComponent>();
         if (mesh_component == nullptr || mesh_component->mesh_ == nullptr) {
             return;
         }
-        // 透明材质（水面/玻璃）不写阴影，否则会投出实心黑影
         const auto& material = mesh_component->material_;
         if (material != nullptr && material->alpha_ < 1.0f) {
             return;
         }
-        if (bound_skinned_pipeline) {
-            commands.bindPipeline(*shadow_pipeline_);
-            bound_skinned_pipeline = false;
+        const glm::mat4 model = entity.transform().matrix();
+        const glm::vec3 center =
+            glm::vec3(model * glm::vec4(mesh_component->mesh_->boundsCenter(), 1.0f));
+        const float scale =
+            std::max({glm::length(glm::vec3(model[0])), glm::length(glm::vec3(model[1])),
+                      glm::length(glm::vec3(model[2]))});
+        if (!view_frustum.intersectsSphere(center,
+                                           mesh_component->mesh_->boundsRadius() * scale)) {
+            return;
         }
-        const ShadowPushConstants push{light_view_projection_, entity.transform().matrix()};
-        commands.pushConstants(&push, static_cast<std::uint32_t>(sizeof(push)));
-        Mesh& mesh = *mesh_component->mesh_;
-        commands.bindVertexBuffer(mesh.vertexBuffer());
-        commands.bindIndexBuffer(mesh.indexBuffer());
-        commands.drawIndexed(mesh.indexCount());
+        shadow_item_meshes_.push_back(mesh_component->mesh_.get());
+        shadow_item_models_.push_back(model);
     });
+    shadow_instance_keys_.clear();
+    for (Mesh* mesh : shadow_item_meshes_) {
+        shadow_instance_keys_.push_back({reinterpret_cast<std::uintptr_t>(mesh), 0});
+    }
+    buildInstanceGroups(shadow_instance_keys_, 2, shadow_instance_groups_);
+    shadow_instanced_meshes_.clear();
+    for (const InstanceGroup& group : shadow_instance_groups_) {
+        if (!group.items_.empty()) {
+            shadow_instanced_meshes_.insert(shadow_item_meshes_[group.items_.front()]);
+        }
+    }
+    shadow_item_in_batch_.assign(shadow_item_meshes_.size(), false);
+    std::size_t shadow_total = 0;
+    for (const InstanceGroup& group : shadow_instance_groups_) {
+        shadow_total += group.items_.size();
+    }
+    if (shadow_total > 0) {
+        ensureShadowInstanceCapacity(static_cast<std::uint32_t>(shadow_total));
+        shadow_instance_matrices_.resize(shadow_total);
+        std::size_t shadow_cursor = 0;
+        for (InstanceGroup& group : shadow_instance_groups_) {
+            group.start_ = shadow_cursor;
+            for (const std::size_t item_index : group.items_) {
+                shadow_instance_matrices_[shadow_cursor++] = shadow_item_models_[item_index];
+                shadow_item_in_batch_[item_index] = true;
+            }
+        }
+        shadow_instance_buffers_[device_.frameSlot()]->updateRange(
+            std::as_bytes(std::span(shadow_instance_matrices_)), 0);
+    }
+
+    // 蒙皮实体槽位预处理：关节矩阵与级联无关，只上传一次
+    shadow_skinned_offsets_.clear();
+    std::uint32_t skinned_slot = 0;
+    scene.forEachEntity([&](life::Handle<scene::Entity>, const scene::Entity& entity) {
+        const auto* skinned = entity.get<SkinnedMeshComponent>();
+        if (skinned == nullptr || skinned->mesh_ == nullptr || skinned->model_ == nullptr) {
+            return;
+        }
+        if (skinned_slot >= kSkinnedSlots) {
+            return;
+        }
+        SkinnedDrawItem item{};
+        item.component_ = skinned;
+        item.model_ = entity.transform().matrix();
+        std::uint32_t offset = 0;
+        if (!prepareSkinnedSlot(item, skinned_slot, offset)) {
+            return;
+        }
+        shadow_skinned_offsets_.emplace(skinned, offset);
+        ++skinned_slot;
+    });
+
+    rhi::RenderPassDesc pass{};
+    pass.depth_target_ = shadow_target_.get();
+    pass.clear_depth_ = true;
+    commands.beginPass(pass);
+
+    for (std::size_t cascade = 0; cascade < kCascadeCount; ++cascade) {
+        light_view_projection_ = cascade_matrices_[cascade];
+        const Frustum light_frustum = Frustum::fromMatrix(light_view_projection_);
+
+        // 实例化批次：一次绘制同网格的全部实例
+        if (!shadow_instance_groups_.empty() && shadow_instanced_pipeline_ != nullptr) {
+            rhi::Buffer& shadow_buffer = *shadow_instance_buffers_[device_.frameSlot()];
+            commands.bindPipeline(*shadow_instanced_pipeline_);
+            for (const InstanceGroup& group : shadow_instance_groups_) {
+                if (group.items_.empty()) {
+                    continue;
+                }
+                Mesh* mesh = shadow_item_meshes_[group.items_.front()];
+                commands.bindVertexBuffer(mesh->vertexBuffer());
+                commands.bindIndexBuffer(mesh->indexBuffer());
+                commands.bindInstanceBuffer(
+                    shadow_buffer,
+                    static_cast<std::uint32_t>(group.start_ * sizeof(glm::mat4)));
+                const ShadowPushConstants push{light_view_projection_, glm::mat4(1.0f)};
+                commands.pushConstants(&push, static_cast<std::uint32_t>(sizeof(push)));
+                commands.drawIndexedInstanced(mesh->indexCount(),
+                                              static_cast<std::uint32_t>(group.items_.size()));
+            }
+        }
+
+        commands.bindPipeline(*shadow_pipeline_);
+        bool bound_skinned_pipeline = false;
+        scene.forEachEntity([&](life::Handle<scene::Entity>, const scene::Entity& entity) {
+            if (!entity.visible()) {
+                return;
+            }
+            // 蒙皮实例：关节矩阵走 set0 binding1，透明蒙皮不投影
+            if (const auto* skinned = entity.get<SkinnedMeshComponent>()) {
+                if (skinned_shadow_pipeline_ == nullptr || skinned->mesh_ == nullptr ||
+                    skinned->model_ == nullptr) {
+                    return;
+                }
+                const auto& material = skinned->material_;
+                if (material != nullptr && material->alpha_ < 1.0f) {
+                    return;
+                }
+                const auto offset_it = shadow_skinned_offsets_.find(skinned);
+                if (offset_it == shadow_skinned_offsets_.end()) {
+                    return;
+                }
+                const glm::mat4 model = entity.transform().matrix();
+                const glm::vec3 center =
+                    glm::vec3(model * glm::vec4(skinned->mesh_->boundsCenter(), 1.0f));
+                const float scale =
+                    std::max({glm::length(glm::vec3(model[0])),
+                              glm::length(glm::vec3(model[1])),
+                              glm::length(glm::vec3(model[2]))});
+                if (!light_frustum.intersectsSphere(
+                        center, skinned->mesh_->boundsRadius() * scale)) {
+                    return;
+                }
+                if (!bound_skinned_pipeline) {
+                    commands.bindPipeline(*skinned_shadow_pipeline_);
+                    bound_skinned_pipeline = true;
+                }
+                commands.bindUniformBuffer(*frame_uniforms_[device_.frameSlot()]);
+                commands.bindVertexBuffer(skinned->mesh_->vertexBuffer());
+                commands.bindIndexBuffer(skinned->mesh_->indexBuffer());
+                commands.bindJointBuffer(*skinned_joint_buffers_[device_.frameSlot()],
+                                         offset_it->second);
+                const ShadowPushConstants push{light_view_projection_, model};
+                commands.pushConstants(&push, static_cast<std::uint32_t>(sizeof(push)));
+                commands.drawIndexed(skinned->mesh_->indexCount());
+                return;
+            }
+            const auto* mesh_component = entity.get<MeshComponent>();
+            if (mesh_component == nullptr || mesh_component->mesh_ == nullptr) {
+                return;
+            }
+            // 透明材质（水面/玻璃）不写阴影
+            const auto& material = mesh_component->material_;
+            if (material != nullptr && material->alpha_ < 1.0f) {
+                return;
+            }
+            // 已进入实例化批次的网格由批次绘制
+            if (shadow_instanced_meshes_.contains(mesh_component->mesh_.get())) {
+                return;
+            }
+            const glm::mat4 model = entity.transform().matrix();
+            const glm::vec3 center =
+                glm::vec3(model * glm::vec4(mesh_component->mesh_->boundsCenter(), 1.0f));
+            const float scale =
+                std::max({glm::length(glm::vec3(model[0])),
+                          glm::length(glm::vec3(model[1])),
+                          glm::length(glm::vec3(model[2]))});
+            if (!light_frustum.intersectsSphere(
+                    center, mesh_component->mesh_->boundsRadius() * scale)) {
+                return;
+            }
+            if (bound_skinned_pipeline) {
+                commands.bindPipeline(*shadow_pipeline_);
+                bound_skinned_pipeline = false;
+            }
+            const ShadowPushConstants push{light_view_projection_, model};
+            commands.pushConstants(&push, static_cast<std::uint32_t>(sizeof(push)));
+            Mesh& mesh = *mesh_component->mesh_;
+            commands.bindVertexBuffer(mesh.vertexBuffer());
+            commands.bindIndexBuffer(mesh.indexBuffer());
+            commands.drawIndexed(mesh.indexCount());
+        });
+    }
     commands.endPass();
-    shadow_ready_ = true;
 }
 
 void Renderer::createPipelines(rhi::Device& device, std::string_view shader_dir) {
@@ -853,8 +1075,8 @@ void Renderer::createPipelines(rhi::Device& device, std::string_view shader_dir)
     {
         const std::vector<std::byte> instanced_vertex =
             readBinaryFile(std::format("{}/instanced.vert.spv", shader_dir));
-        const std::vector<std::byte> instanced_fragment =
-            readBinaryFile(std::format("{}/object.frag.spv", shader_dir));
+        const char* instanced_fragments[3] = {"object.frag.spv", "pbr.frag.spv",
+                                              "toon.frag.spv"};
         const rhi::VertexAttribute instanced_attributes[] = {
             {.location_ = 0,
              .offset_ = static_cast<std::uint32_t>(offsetof(Vertex, position_)),
@@ -873,10 +1095,11 @@ void Renderer::createPipelines(rhi::Device& device, std::string_view shader_dir)
             {.location_ = 6, .offset_ = 32, .componentCount_ = 4, .binding_ = 1},
             {.location_ = 7, .offset_ = 48, .componentCount_ = 4, .binding_ = 1},
         };
-        const auto make_instanced_desc = [&](bool cull_back) {
+        const auto make_instanced_desc = [&](bool cull_back,
+                                             const std::vector<std::byte>& fragment) {
             rhi::PipelineDesc desc{};
             desc.vertexShader_ = instanced_vertex;
-            desc.fragmentShader_ = instanced_fragment;
+            desc.fragmentShader_ = fragment;
             desc.vertexLayout_ = {.stride_ = static_cast<std::uint32_t>(sizeof(Vertex)),
                                   .attributes_ = instanced_attributes,
                                   .instance_stride_ =
@@ -893,9 +1116,12 @@ void Renderer::createPipelines(rhi::Device& device, std::string_view shader_dir)
             }
             return desc;
         };
-        for (InstancedPipelineSet& set : instanced_pipelines_) {
-            set.single_ = device.createPipeline(make_instanced_desc(true));
-            set.double_ = device.createPipeline(make_instanced_desc(false));
+        for (std::size_t model = 0; model < instanced_pipelines_.size(); ++model) {
+            const std::vector<std::byte> fragment = readBinaryFile(
+                std::format("{}/{}", shader_dir, instanced_fragments[model]));
+            InstancedPipelineSet& set = instanced_pipelines_[model];
+            set.single_ = device.createPipeline(make_instanced_desc(true, fragment));
+            set.double_ = device.createPipeline(make_instanced_desc(false, fragment));
         }
     }
 }

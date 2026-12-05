@@ -16,11 +16,14 @@
 #include <memory>
 #include <optional>
 #include <string_view>
+#include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 #include <glm/glm.hpp>
 
 #include "ow/gfx/material.hpp"
+#include "ow/gfx/frustum.hpp"
 #include "ow/gfx/render_batch.hpp"
 #include "ow/gfx/skinned_mesh.hpp"
 #include "ow/rhi/rhi.hpp"
@@ -39,6 +42,7 @@ struct RendererStats {
     std::uint32_t draw_calls_ = 0;
     std::uint32_t opaque_ = 0;
     std::uint32_t transparent_ = 0;
+    std::uint32_t culled_ = 0;  // 主相机视锥剔除的实体数
 };
 
 class Renderer {
@@ -71,14 +75,19 @@ public:
     // 传空指针恢复默认灰色环境；Environment 的纹理由调用方持有。
     void setEnvironment(std::shared_ptr<Texture> radiance, std::shared_ptr<Texture> irradiance);
 
+    // 最近一帧的渲染统计（HUD/调试用）
+    [[nodiscard]] const RendererStats& lastStats() const noexcept {
+        return last_stats_;
+    }
+
     // 实例化开关（默认开启）：关闭后逐物体绘制，用于 draw call 对比与调试
     void setInstancingEnabled(bool enabled) noexcept;
     [[nodiscard]] bool instancingEnabled() const noexcept;
 
-    // 方向光阴影：在 beginFrame 之后、场景 pass 之前调用（内部完成深度 pass）。
-    // center/radius 为阴影正交投影覆盖范围；调用后当前帧的场景绘制会采样阴影。
+    // 方向光级联阴影：在 beginFrame 之后、场景 pass 之前调用（内部完成深度 pass）。
+    // 以相机视锥计算 4 级级联，渲染到 4096 图集的 4 个象限；调用后场景绘制会采样阴影。
     void renderShadow(rhi::CommandList& commands, const scene::Scene& scene,
-                      const glm::vec3& center, float radius);
+                      const Camera& camera);
 
     [[nodiscard]] bool shadowReady() const noexcept {
         return shadow_ready_;
@@ -100,10 +109,11 @@ private:
         glm::vec4 sun_direction_;    // xyz = 指向太阳的方向，w = 强度
         glm::vec4 sun_color_;        // rgb = 颜色
         glm::vec4 ambient_color_;    // rgb = 环境光
-        glm::mat4 light_view_projection_;  // 方向光阴影矩阵
-        glm::vec4 shadow_params_;    // x = 启用, y = bias, z = 1/阴影贴图尺寸
+        std::array<glm::mat4, 4> light_view_projections_{};  // 每级联光源投影（含图集映射）
+        glm::vec4 shadow_params_;    // x = 启用, y = bias, z = 1/图集尺寸, w = 级联数
+        glm::vec4 cascade_splits_;   // 各联末端距离（世界单位）
     };
-    static_assert(sizeof(FrameUniforms) == 208, "帧 uniform 必须按 std140 对齐");
+    static_assert(sizeof(FrameUniforms) == 416, "帧 uniform 必须按 std140 对齐");
 
     // 每实体推送常量（112 字节，低于 Vulkan 保底 128）
     // 不同着色模型复用同一布局：
@@ -168,8 +178,12 @@ private:
     void ensureInstanceCapacity(std::uint32_t instance_count);
     void buildInstanceBatches();
     void drawInstancedBatches(rhi::CommandList& commands, RendererStats& stats);
+    void ensureShadowInstanceCapacity(std::uint32_t instance_count);
 
     // GPU 蒙皮：每实体一个槽位（最多 256 骨骼 / 16KB），帧槽双缓冲
+    static constexpr std::uint32_t kCascadeCount = 4;
+    static constexpr std::uint32_t kShadowCascadeResolution = 2048;
+    static constexpr std::uint32_t kShadowAtlasSize = 4096;
     static constexpr std::uint32_t kMaxJoints = 256;
     static constexpr std::uint32_t kJointSlotBytes = kMaxJoints * 64;
     static constexpr std::uint32_t kSkinnedSlots = 64;
@@ -191,9 +205,23 @@ private:
     std::unique_ptr<rhi::Pipeline> skinned_transparent_;
     std::unique_ptr<rhi::Pipeline> skinned_transparent_culled_;
     std::unique_ptr<rhi::Pipeline> skinned_shadow_pipeline_;
+    std::unique_ptr<rhi::Pipeline> shadow_instanced_pipeline_;
+    std::array<std::unique_ptr<rhi::Buffer>, 2> shadow_instance_buffers_;
+    std::uint32_t shadow_instance_capacity_ = 0;
+    std::vector<glm::mat4> shadow_instance_matrices_;
+    std::vector<InstanceKey> shadow_instance_keys_;
+    std::vector<InstanceGroup> shadow_instance_groups_;
+    std::vector<std::pair<Mesh*, std::size_t>> shadow_single_items_;  // 未入批次的网格
+    std::vector<std::pair<std::size_t, std::size_t>> shadow_group_ranges_;  // (start, count)
+    std::vector<Mesh*> shadow_item_meshes_;
+    std::vector<glm::mat4> shadow_item_models_;
+    std::vector<bool> shadow_item_in_batch_;
+    std::unordered_set<Mesh*> shadow_instanced_meshes_;
     std::vector<glm::mat4> joint_scratch_;
     bool environment_set_ = false;
-    glm::mat4 light_view_projection_{1.0f};
+    glm::mat4 light_view_projection_{1.0f};  // 阴影 pass 当前级联矩阵（临时）
+    std::array<glm::mat4, kCascadeCount> cascade_matrices_{};
+    glm::vec4 cascade_splits_{0.0f};
     std::optional<rhi::RenderTargetFormat> scene_format_;
     bool shadow_ready_ = false;
     Material default_material_;
@@ -219,6 +247,9 @@ private:
     std::vector<glm::mat4> instance_matrices_;
     std::vector<bool> item_in_batch_;
     bool instancing_enabled_ = true;
+    // 阴影 pass 的蒙皮槽位（组件指针 → 关节缓冲偏移），每帧重建
+    std::unordered_map<const SkinnedMeshComponent*, std::uint32_t> shadow_skinned_offsets_;
+    RendererStats last_stats_{};
 };
 
 } // namespace ow::gfx

@@ -81,6 +81,9 @@ public:
     [[nodiscard]] rhi::Buffer& vertexBuffer() noexcept;
     [[nodiscard]] rhi::Buffer& indexBuffer() noexcept;
     [[nodiscard]] std::uint32_t indexCount() const noexcept;
+    // 包围球（模型空间）：视锥剔除用；动态几何在 update 后自动重算
+    [[nodiscard]] const glm::vec3& boundsCenter() const noexcept;
+    [[nodiscard]] float boundsRadius() const noexcept;
 
 private:
     std::unique_ptr<rhi::Buffer> vertex_buffer_;
@@ -90,6 +93,10 @@ private:
     std::uint32_t vertex_capacity_ = 0;
     std::uint32_t index_capacity_ = 0;
     bool dynamic_ = false;
+    glm::vec3 bounds_center_{0.0f};
+    float bounds_radius_ = 0.0f;
+
+    void recomputeBounds(std::span<const Vertex> vertices) noexcept;
 };
 
 } // namespace ow::gfx
