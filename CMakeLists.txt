@@ -410,6 +410,14 @@ if(BUILD_TESTING)
     target_compile_options(test_hot_reload PRIVATE ${OW_WARNINGS})
     add_test(NAME test_hot_reload COMMAND test_hot_reload)
 
+    add_executable(test_forest_stream_soak tests/test_forest_stream_soak.cpp)
+    target_link_libraries(test_forest_stream_soak PRIVATE ow_engine)
+    target_compile_options(test_forest_stream_soak PRIVATE ${OW_WARNINGS})
+    target_compile_definitions(test_forest_stream_soak PRIVATE
+        OW_SHADER_DIR="${OW_SHADER_DIR}"
+    )
+    add_test(NAME test_forest_stream_soak COMMAND test_forest_stream_soak)
+
     add_executable(test_fbx_emissive tests/test_fbx_emissive.cpp)
     target_link_libraries(test_fbx_emissive PRIVATE ow_engine)
     target_compile_options(test_fbx_emissive PRIVATE ${OW_WARNINGS})
