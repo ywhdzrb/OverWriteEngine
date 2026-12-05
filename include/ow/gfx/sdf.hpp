@@ -12,6 +12,7 @@
 #pragma once
 
 #include <cstdint>
+#include <memory>
 #include <span>
 #include <vector>
 
@@ -64,6 +65,61 @@ struct SdfMeshInstance {
     // 调用方提供的稳定实例 ID（0 = 未提供，回退到指针/内容身份）。
     // 实例移动/列表重建时 ID 不变，delta 可复用未受影响的重叠体素。
     std::uint64_t id_ = 0;
+};
+
+// 预处理后的三角形（局部或世界空间；min/max 为三角形 AABB）
+struct SdfTriangle {
+    glm::vec3 a_{0.0f};
+    glm::vec3 b_{0.0f};
+    glm::vec3 c_{0.0f};
+    glm::vec3 min_{0.0f};
+    glm::vec3 max_{0.0f};
+};
+
+// 单个实例预处理后的世界空间三角形与包围盒（SDF 采样用）
+struct SdfPreparedInstance {
+    std::vector<SdfTriangle> triangles_;
+    glm::vec3 min_{0.0f};
+    glm::vec3 max_{0.0f};
+    glm::vec3 albedo_{0.0f};
+};
+
+// 实例预处理几何缓存（UE Mesh SDF / card 缓存的 CPU 类比）。
+// 两层缓存：
+//   - 局部空间三角形按几何身份（顶点/索引指针 + 尺寸 + 修订号）共享
+//   - 世界空间三角形按稳定实例 ID 缓存
+// 效果：静止实例零拷贝复用；移动实例只重算自己的世界三角形；
+//      删除+新增（无 ID/新 ID）的实例没有可复用的实例状态，需要重建。
+// 线程约束：单线程独占使用，不跨线程并发（clipmap 在后台任务内持有）。
+class SdfInstanceCache {
+public:
+    struct Stats {
+        std::size_t reused_instances_ = 0;       // 几何与变换都命中
+        std::size_t transformed_instances_ = 0;  // 几何命中，仅变换/反照率变化
+        std::size_t rebuilt_instances_ = 0;      // 无实例缓存（无 ID/新 ID/换网格）
+        std::size_t geometry_builds_ = 0;        // 局部几何缓存未命中次数
+        std::size_t transformed_triangles_ = 0;  // 重算世界坐标的三角形数
+        std::size_t rebuilt_triangles_ = 0;      // 从顶点数据重建的三角形数
+        std::size_t evicted_instances_ = 0;      // 本轮未出现而逐出的实例数
+    };
+
+    SdfInstanceCache();
+    ~SdfInstanceCache();
+    SdfInstanceCache(const SdfInstanceCache&) = delete;
+    SdfInstanceCache& operator=(const SdfInstanceCache&) = delete;
+    SdfInstanceCache(SdfInstanceCache&&) noexcept;
+    SdfInstanceCache& operator=(SdfInstanceCache&&) noexcept;
+
+    // 返回与 instances 一一对应的预处理实例指针。指针由缓存持有，
+    // 在下一次 prepare/clear 前有效；stats 通过 lastStats() 读取。
+    [[nodiscard]] std::vector<const SdfPreparedInstance*> prepare(
+        std::span<const SdfMeshInstance> instances);
+    void clear();
+    [[nodiscard]] const Stats& lastStats() const noexcept;
+
+private:
+    struct Impl;
+    std::unique_ptr<Impl> impl_;
 };
 
 // 多网格合并 SDF：逐体素取所有实例表面的最近距离；
@@ -145,7 +201,8 @@ struct SdfDeltaStats {
     std::span<const SdfMeshInstance> current_instances, const glm::vec3& bounds_min,
     const glm::vec3& bounds_max, std::uint32_t resolution,
     std::size_t* reused_voxels = nullptr, std::size_t* skipped_voxels = nullptr,
-    float max_distance = 0.0f, SdfDeltaStats* stats = nullptr);
+    float max_distance = 0.0f, SdfDeltaStats* stats = nullptr,
+    SdfInstanceCache* instance_cache = nullptr);
 
 // 从场景收集 SDF 实例：所有可见实体中带 MeshComponent 的常驻网格。
 // 返回的 spans 指向 Mesh 的 CPU 副本，mesh_holder_ 持有网格保证生命周期。

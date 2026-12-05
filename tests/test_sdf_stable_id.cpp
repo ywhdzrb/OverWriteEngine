@@ -184,6 +184,73 @@ int main() {
         check(no_id_stats.reused_voxels_ == stats.reused_voxels_,
               "单实例移动时两种身份路径的复用体素一致（脏区由影响域决定）");
 
+        // 预处理几何缓存：静止实例零拷贝复用，移动实例只重算自己的世界三角形。
+        // 删除+新增（丢失稳定 ID）没有实例缓存可用，必须重建全部实例。
+        gfx::SdfInstanceCache instance_cache;
+        (void)instance_cache.prepare(previous_instances);  // 预热
+        gfx::SdfDeltaStats cache_delta_stats{};
+        const gfx::SdfVolume cache_delta = gfx::buildSceneSdfWithDeltaReuse(
+            previous_volume, previous_instances, current_instances, new_min, new_max,
+            kResolution, nullptr, nullptr, kMaxDistance, &cache_delta_stats,
+            &instance_cache);
+        const gfx::SdfInstanceCache::Stats stable_cache = instance_cache.lastStats();
+        std::printf("[INFO] 稳定 ID 缓存：复用实例 %zu，变换实例 %zu，重建实例 %zu，"
+                    "局部几何构建 %zu，变换三角形 %zu\n",
+                    stable_cache.reused_instances_, stable_cache.transformed_instances_,
+                    stable_cache.rebuilt_instances_, stable_cache.geometry_builds_,
+                    stable_cache.transformed_triangles_);
+        check(samePixels(cache_delta, full_volume), "缓存路径结果与全量重建逐位一致");
+        check(stable_cache.reused_instances_ == 5U, "5 个静止实例零拷贝复用");
+        check(stable_cache.transformed_instances_ == 1U, "只有移动实例重算世界三角形");
+        check(stable_cache.rebuilt_instances_ == 0U, "稳定 ID 路径无实例重建");
+        check(stable_cache.geometry_builds_ == 0U, "局部几何全部命中缓存");
+        check(stable_cache.transformed_triangles_ == 12U, "只变换移动实例的 12 个三角形");
+
+        // 同一个缓存下清空 ID，等价删除+新增：没有实例状态可复用
+        gfx::SdfDeltaStats no_id_cache_delta_stats{};
+        const gfx::SdfVolume no_id_cache_volume = gfx::buildSceneSdfWithDeltaReuse(
+            previous_volume, previous_no_id, current_no_id, new_min, new_max, kResolution,
+            nullptr, nullptr, kMaxDistance, &no_id_cache_delta_stats, &instance_cache);
+        const gfx::SdfInstanceCache::Stats no_id_cache = instance_cache.lastStats();
+        std::printf("[INFO] 删除+新增缓存：复用实例 %zu，变换实例 %zu，重建实例 %zu，"
+                    "局部几何构建 %zu，变换三角形 %zu\n",
+                    no_id_cache.reused_instances_, no_id_cache.transformed_instances_,
+                    no_id_cache.rebuilt_instances_, no_id_cache.geometry_builds_,
+                    no_id_cache.transformed_triangles_);
+        check(samePixels(no_id_cache_volume, full_volume), "无 ID 缓存路径仍与全量重建一致");
+        check(no_id_cache.rebuilt_instances_ == 6U, "无 ID 删除+新增重建全部 6 个实例");
+        check(no_id_cache.reused_instances_ == 0U, "无 ID 路径没有实例缓存命中");
+        check(no_id_cache.transformed_triangles_ == 72U, "无 ID 路径变换全部 72 个三角形");
+        check(no_id_cache.transformed_triangles_ == 6U * stable_cache.transformed_triangles_,
+              "删除+新增的三角形变换量是稳定 ID 路径的 6 倍");
+        check(no_id_cache.rebuilt_instances_ > stable_cache.rebuilt_instances_,
+              "稳定 ID 避免删除+新增的逐实例重建");
+
+        // 单个实例删除+新增（新 ID）：其余静止实例仍复用，只有该实例重建
+        gfx::SdfInstanceCache readd_cache;
+        (void)readd_cache.prepare(current_instances);
+        std::array<gfx::SdfMeshInstance, 6> readd_instances = current_instances;
+        for (auto& instance : readd_instances) {
+            if (instance.id_ == 6U) {
+                instance.id_ = 106U;
+            }
+        }
+        const gfx::SdfVolume readd_volume = gfx::buildSceneSdfWithDeltaReuse(
+            delta_volume, current_instances, readd_instances, new_min, new_max, kResolution,
+            nullptr, nullptr, kMaxDistance, nullptr, &readd_cache);
+        const gfx::SdfInstanceCache::Stats readd_cache_stats = readd_cache.lastStats();
+        std::printf("[INFO] 单实例删除+新增：复用实例 %zu，变换实例 %zu，重建实例 %zu，"
+                    "变换三角形 %zu\n",
+                    readd_cache_stats.reused_instances_,
+                    readd_cache_stats.transformed_instances_,
+                    readd_cache_stats.rebuilt_instances_,
+                    readd_cache_stats.transformed_triangles_);
+        check(samePixels(readd_volume, full_volume), "单实例删除+新增结果逐位一致");
+        check(readd_cache_stats.reused_instances_ == 5U, "其余 5 个静止实例仍复用");
+        check(readd_cache_stats.rebuilt_instances_ == 1U, "新 ID 实例被标记为重建");
+        check(readd_cache_stats.transformed_instances_ == 0U,
+              "稳定 ID 路径以变换替代重建（0 重建）");
+
         // 复制实例：同一几何新增一个 ID，按新增实例只扫描新包围盒
         std::array<gfx::SdfMeshInstance, 7> copy_instances{};
         for (std::size_t i = 0; i < current_instances.size(); ++i) {

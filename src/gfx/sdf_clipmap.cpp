@@ -83,31 +83,40 @@ void SceneSdfClipmap::submitBuild(const glm::vec3& center_position,
     std::shared_ptr<SdfVolume> previous = allow_reuse ? volume_ : nullptr;
     std::vector<SdfMeshInstance> previous_instances =
         allow_reuse ? volume_instances_ : std::vector<SdfMeshInstance>{};
+    std::shared_ptr<SdfInstanceCache> instance_cache = instance_cache_;
     building_ = true;
     handle_ = scheduler_.submit([this, snapshot, previous, previous_instances, bounds_min,
-                                 bounds_max, resolution, signature] {
+                                 bounds_max, resolution, signature, instance_cache] {
         try {
             std::size_t reused_voxels = 0;
             std::size_t skipped_voxels = 0;
             SdfDeltaStats delta_stats{};
-            SdfVolume built =
-                previous != nullptr
-                    ? buildSceneSdfWithDeltaReuse(*previous, previous_instances, *snapshot,
-                                                  bounds_min, bounds_max, resolution,
-                                                  &reused_voxels, &skipped_voxels,
-                                                  config_.sdf_max_distance_, &delta_stats)
-                    : buildSceneSdf(*snapshot, bounds_min, bounds_max, resolution,
-                                    config_.sdf_max_distance_);
+            SdfVolume built;
+            if (previous != nullptr) {
+                built = buildSceneSdfWithDeltaReuse(
+                    *previous, previous_instances, *snapshot, bounds_min, bounds_max,
+                    resolution, &reused_voxels, &skipped_voxels,
+                    config_.sdf_max_distance_, &delta_stats, instance_cache.get());
+            } else {
+                // 首次构建预热实例缓存，后续重建可直接复用静止实例
+                (void)instance_cache->prepare(*snapshot);
+                built = buildSceneSdf(*snapshot, bounds_min, bounds_max, resolution,
+                                      config_.sdf_max_distance_);
+            }
             const std::size_t total = static_cast<std::size_t>(resolution) * resolution *
                                       resolution;
             auto completed = std::make_shared<CompletedVolume>();
             completed->volume_ = std::make_shared<SdfVolume>(std::move(built));
             completed->instances_ = *snapshot;
             completed->signature_ = signature;
+            const SdfInstanceCache::Stats& cache_stats = instance_cache->lastStats();
             completed->stats_ = {reused_voxels, total - reused_voxels - skipped_voxels,
                                  skipped_voxels, delta_stats.modified_instances_,
                                  delta_stats.update_bounds_, delta_stats.candidate_voxels_,
-                                 delta_stats.full_rebuild_};
+                                 delta_stats.full_rebuild_, cache_stats.reused_instances_,
+                                 cache_stats.transformed_instances_,
+                                 cache_stats.rebuilt_instances_,
+                                 cache_stats.transformed_triangles_};
             {
                 std::lock_guard lock(mutex_);
                 completed_ = std::move(completed);

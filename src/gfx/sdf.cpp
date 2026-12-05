@@ -66,20 +66,8 @@ float pointAabbDistance(const glm::vec3& p, const glm::vec3& min, const glm::vec
     return glm::length(p - closest);
 }
 
-struct Triangle {
-    glm::vec3 a_;
-    glm::vec3 b_;
-    glm::vec3 c_;
-    glm::vec3 min_;
-    glm::vec3 max_;
-};
-
-struct PreparedInstance {
-    std::vector<Triangle> triangles_;
-    glm::vec3 min_{0.0f};
-    glm::vec3 max_{0.0f};
-    glm::vec3 albedo_{0.0f};
-};
+using Triangle = SdfTriangle;
+using PreparedInstance = SdfPreparedInstance;
 
 // 实例变换后三角形与包围盒（增量更新与全量构建共用同一数据路径）
 std::vector<PreparedInstance> prepareSceneInstances(std::span<const SdfMeshInstance> instances) {
@@ -132,13 +120,22 @@ struct VoxelSample {
     bool triangle_tested_ = false;         // 是否至少做过一次三角形距离
 };
 
-// 单个世界坐标的最近实例采样（AABB 剪枝；与全量构建/增量更新共用）
-VoxelSample sampleSceneVoxel(const std::vector<PreparedInstance>& prepared, const glm::vec3& p,
+const PreparedInstance& preparedRef(const PreparedInstance& instance) noexcept {
+    return instance;
+}
+const PreparedInstance& preparedRef(const PreparedInstance* instance) noexcept {
+    return *instance;
+}
+
+// 单个世界坐标的最近实例采样（AABB 剪枝；与全量构建/增量更新共用）。
+// 容器可为 vector<PreparedInstance> 或 vector<const PreparedInstance*>。
+template <typename Container>
+VoxelSample sampleSceneVoxel(const Container& prepared, const glm::vec3& p,
                              float max_distance) {
     VoxelSample sample;
     sample.distance_ = max_distance;
     for (std::uint32_t instance = 0; instance < prepared.size(); ++instance) {
-        const PreparedInstance& candidate = prepared[instance];
+        const PreparedInstance& candidate = preparedRef(prepared[instance]);
         if (pointAabbDistance(p, candidate.min_, candidate.max_) >= sample.distance_) {
             continue;
         }
@@ -171,6 +168,218 @@ void validateVolumeExtent(const glm::vec3& bounds_min, const glm::vec3& bounds_m
 }
 
 } // namespace
+
+struct SdfInstanceCache::Impl {
+    struct GeometryKey {
+        const void* vertices_ = nullptr;
+        std::size_t vertex_count_ = 0;
+        const void* indices_ = nullptr;
+        std::size_t index_count_ = 0;
+        std::uint64_t revision_ = 0;
+        bool operator==(const GeometryKey&) const noexcept = default;
+    };
+
+    struct GeometryKeyHash {
+        std::size_t operator()(const GeometryKey& key) const noexcept {
+            std::size_t hash = std::hash<const void*>{}(key.vertices_);
+            const auto mix = [&hash](std::size_t value) {
+                hash ^= value + 0x9e3779b97f4a7c15ULL + (hash << 6U) + (hash >> 2U);
+            };
+            mix(std::hash<const void*>{}(key.indices_));
+            mix(key.vertex_count_);
+            mix(key.index_count_);
+            mix(static_cast<std::size_t>(key.revision_));
+            return hash;
+        }
+    };
+
+    struct LocalGeometry {
+        GeometryKey key_;
+        std::vector<SdfTriangle> triangles_;  // a/b/c 为局部空间顶点
+    };
+
+    struct Entry {
+        std::shared_ptr<const LocalGeometry> geometry_;
+        glm::mat4 transform_{1.0f};
+        glm::vec3 albedo_{0.0f};
+        std::shared_ptr<const SdfPreparedInstance> world_;
+        std::size_t generation_ = 0;
+    };
+
+    // 局部几何按几何身份共享（UE 的 per-mesh SDF card 缓存）
+    std::shared_ptr<const LocalGeometry> findOrBuildGeometry(
+        const SdfMeshInstance& instance, SdfInstanceCache::Stats& stats) {
+        const GeometryKey key{instance.vertices_.data(), instance.vertices_.size(),
+                              instance.indices_.data(), instance.indices_.size(),
+                              instance.mesh_revision_};
+        const auto it = geometry_.find(key);
+        if (it != geometry_.end()) {
+            if (std::shared_ptr<const LocalGeometry> cached = it->second.lock();
+                cached != nullptr) {
+                return cached;
+            }
+        }
+        auto local = std::make_shared<LocalGeometry>();
+        local->key_ = key;
+        local->triangles_.reserve(instance.indices_.size() / 3);
+        for (std::size_t i = 0; i + 2 < instance.indices_.size(); i += 3) {
+            std::uint32_t indices[3] = {instance.indices_[i], instance.indices_[i + 1],
+                                        instance.indices_[i + 2]};
+            glm::vec3 positions[3];
+            for (int k = 0; k < 3; ++k) {
+                if (indices[k] >= instance.vertices_.size()) {
+                    throw std::invalid_argument("SDF 索引越界：" +
+                                                std::to_string(indices[k]));
+                }
+                positions[k] = instance.vertices_[indices[k]].position_;
+            }
+            local->triangles_.push_back(
+                SdfTriangle{positions[0], positions[1], positions[2],
+                            glm::min(positions[0], glm::min(positions[1], positions[2])),
+                            glm::max(positions[0], glm::max(positions[1], positions[2]))});
+        }
+        geometry_[key] = local;
+        ++stats.geometry_builds_;
+        stats.rebuilt_triangles_ += local->triangles_.size();
+        return local;
+    }
+
+    // 只做局部 → 世界的矩阵变换（不重新读取顶点/索引）
+    std::shared_ptr<const SdfPreparedInstance> transformGeometry(
+        const LocalGeometry& local, const glm::mat4& transform, const glm::vec3& albedo,
+        SdfInstanceCache::Stats& stats) {
+        auto prepared = std::make_shared<SdfPreparedInstance>();
+        prepared->albedo_ = albedo;
+        prepared->min_ = glm::vec3(std::numeric_limits<float>::max());
+        prepared->max_ = glm::vec3(-std::numeric_limits<float>::max());
+        prepared->triangles_.reserve(local.triangles_.size());
+        for (const SdfTriangle& triangle : local.triangles_) {
+            const glm::vec3 a = glm::vec3(transform * glm::vec4(triangle.a_, 1.0f));
+            const glm::vec3 b = glm::vec3(transform * glm::vec4(triangle.b_, 1.0f));
+            const glm::vec3 c = glm::vec3(transform * glm::vec4(triangle.c_, 1.0f));
+            const SdfTriangle world{a, b, c,
+                                    glm::min(a, glm::min(b, c)),
+                                    glm::max(a, glm::max(b, c))};
+            prepared->min_ = glm::min(prepared->min_, world.min_);
+            prepared->max_ = glm::max(prepared->max_, world.max_);
+            prepared->triangles_.push_back(world);
+        }
+        stats.transformed_triangles_ += local.triangles_.size();
+        return prepared;
+    }
+
+    static bool sameTransform(const glm::mat4& a, const glm::mat4& b) noexcept {
+        return std::memcmp(&a, &b, sizeof(glm::mat4)) == 0;
+    }
+
+    std::unordered_map<GeometryKey, std::weak_ptr<const LocalGeometry>, GeometryKeyHash>
+        geometry_;
+    std::unordered_map<std::uint64_t, Entry> instances_;
+    // 无稳定 ID 的实例无法跨次复用，但本轮必须持有其世界三角形
+    std::vector<std::shared_ptr<const SdfPreparedInstance>> untracked_;
+    std::size_t generation_ = 0;
+    SdfInstanceCache::Stats last_stats_{};
+};
+
+SdfInstanceCache::SdfInstanceCache() : impl_(std::make_unique<Impl>()) {}
+SdfInstanceCache::~SdfInstanceCache() = default;
+SdfInstanceCache::SdfInstanceCache(SdfInstanceCache&&) noexcept = default;
+SdfInstanceCache& SdfInstanceCache::operator=(SdfInstanceCache&&) noexcept = default;
+
+void SdfInstanceCache::clear() {
+    impl_->geometry_.clear();
+    impl_->instances_.clear();
+    impl_->untracked_.clear();
+    impl_->generation_ = 0;
+    impl_->last_stats_ = Stats{};
+}
+
+const SdfInstanceCache::Stats& SdfInstanceCache::lastStats() const noexcept {
+    return impl_->last_stats_;
+}
+
+std::vector<const SdfPreparedInstance*> SdfInstanceCache::prepare(
+    std::span<const SdfMeshInstance> instances) {
+    if (instances.size() > 65535U) {
+        throw std::invalid_argument("SDF 实例数量超过 65535（最近索引为 uint16）");
+    }
+    Impl& impl = *impl_;
+    SdfInstanceCache::Stats stats{};
+    impl.untracked_.clear();
+    ++impl.generation_;
+    std::vector<const SdfPreparedInstance*> result;
+    result.reserve(instances.size());
+
+    for (const SdfMeshInstance& instance : instances) {
+        if (instance.indices_.size() % 3 != 0) {
+            throw std::invalid_argument("SDF 索引数量必须是 3 的倍数");
+        }
+        if (instance.indices_.empty()) {
+            throw std::invalid_argument("SDF 实例没有三角形");
+        }
+        std::shared_ptr<const Impl::LocalGeometry> local =
+            impl.findOrBuildGeometry(instance, stats);
+
+        if (instance.id_ == 0) {
+            // 无稳定 ID：几何可共享，但实例状态无法跨次复用
+            impl.untracked_.push_back(impl.transformGeometry(
+                *local, instance.transform_, instance.albedo_, stats));
+            result.push_back(impl.untracked_.back().get());
+            ++stats.rebuilt_instances_;
+            continue;
+        }
+
+        Impl::Entry& entry = impl.instances_[instance.id_];
+        if (entry.generation_ == impl.generation_) {
+            // 重复 ID：不缓存该实例，避免两个实例互相覆盖同一槽位
+            impl.untracked_.push_back(impl.transformGeometry(
+                *local, instance.transform_, instance.albedo_, stats));
+            result.push_back(impl.untracked_.back().get());
+            ++stats.rebuilt_instances_;
+            continue;
+        }
+        const bool geometry_same = entry.world_ != nullptr && entry.geometry_ == local;
+        const bool fully_same =
+            geometry_same && Impl::sameTransform(entry.transform_, instance.transform_) &&
+            entry.albedo_ == instance.albedo_;
+        entry.generation_ = impl.generation_;
+        if (fully_same) {
+            ++stats.reused_instances_;
+            result.push_back(entry.world_.get());
+            continue;
+        }
+        if (geometry_same) {
+            ++stats.transformed_instances_;
+        } else {
+            ++stats.rebuilt_instances_;
+        }
+        entry.world_ =
+            impl.transformGeometry(*local, instance.transform_, instance.albedo_, stats);
+        entry.geometry_ = std::move(local);
+        entry.transform_ = instance.transform_;
+        entry.albedo_ = instance.albedo_;
+        result.push_back(entry.world_.get());
+    }
+
+    // 逐出本轮未出现的实例；局部几何由 weak_ptr 自然过期
+    for (auto it = impl.instances_.begin(); it != impl.instances_.end();) {
+        if (it->second.generation_ != impl.generation_) {
+            it = impl.instances_.erase(it);
+            ++stats.evicted_instances_;
+        } else {
+            ++it;
+        }
+    }
+    for (auto it = impl.geometry_.begin(); it != impl.geometry_.end();) {
+        if (it->second.expired()) {
+            it = impl.geometry_.erase(it);
+        } else {
+            ++it;
+        }
+    }
+    impl.last_stats_ = stats;
+    return result;
+}
 
 SdfVolume buildMeshSdf(std::span<const Vertex> vertices, std::span<const std::uint32_t> indices,
                        const glm::vec3& bounds_min, const glm::vec3& bounds_max,
@@ -611,7 +820,7 @@ SdfVolume buildSceneSdfWithDeltaReuse(const SdfVolume& previous,
                                       const glm::vec3& bounds_min, const glm::vec3& bounds_max,
                                       std::uint32_t resolution, std::size_t* reused_voxels,
                                       std::size_t* skipped_voxels, float max_distance,
-                                      SdfDeltaStats* stats) {
+                                      SdfDeltaStats* stats, SdfInstanceCache* instance_cache) {
     if (reused_voxels != nullptr) {
         *reused_voxels = 0;
     }
@@ -658,6 +867,9 @@ SdfVolume buildSceneSdfWithDeltaReuse(const SdfVolume& previous,
             stats->full_rebuild_ = true;
             stats->rebuilt_voxels_ = voxel_count;
             stats->candidate_voxels_ = voxel_count;
+        }
+        if (instance_cache != nullptr) {
+            (void)instance_cache->prepare(current_instances);  // 保持缓存与当前实例同步
         }
         return buildSceneSdf(current_instances, bounds_min, bounds_max, resolution,
                              max_distance);
@@ -718,7 +930,17 @@ SdfVolume buildSceneSdfWithDeltaReuse(const SdfVolume& previous,
         }
     }
 
-    const std::vector<PreparedInstance> prepared = prepareSceneInstances(current_instances);
+    std::vector<const PreparedInstance*> prepared;
+    std::vector<PreparedInstance> prepared_storage;
+    if (instance_cache != nullptr) {
+        prepared = instance_cache->prepare(current_instances);
+    } else {
+        prepared_storage = prepareSceneInstances(current_instances);
+        prepared.reserve(prepared_storage.size());
+        for (const PreparedInstance& instance : prepared_storage) {
+            prepared.push_back(&instance);
+        }
+    }
 
     // UE 的 UpdateBounds 上限：修改实例过多时全量重建比维护大量脏区更划算
     constexpr std::size_t kMaxDeltaModifiedInstances = 1024;
@@ -728,6 +950,9 @@ SdfVolume buildSceneSdfWithDeltaReuse(const SdfVolume& previous,
             stats->modified_instances_ = modified_count;
             stats->rebuilt_voxels_ = voxel_count;
             stats->candidate_voxels_ = voxel_count;
+        }
+        if (instance_cache != nullptr) {
+            (void)instance_cache->prepare(current_instances);
         }
         return buildSceneSdf(current_instances, bounds_min, bounds_max, resolution,
                              max_distance);
@@ -810,7 +1035,7 @@ SdfVolume buildSceneSdfWithDeltaReuse(const SdfVolume& previous,
         if (used[c] != 0U && current_changed[c] == 0U) {
             continue;
         }
-        const PreparedInstance& instance = prepared[c];
+        const PreparedInstance& instance = *prepared[c];
         const glm::vec3 world_min = instance.min_ - glm::vec3(margin);
         const glm::vec3 world_max = instance.max_ + glm::vec3(margin);
         ++update_bounds;

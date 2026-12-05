@@ -169,15 +169,15 @@ int main() {
         const GeometryData plane = makePlane(400.0f);
         const GeometryData box = makeBox(0.6f);
         std::array<gfx::SdfMeshInstance, 5> instances = {{
-            {plane.vertices_, plane.indices_, glm::mat4(1.0f), glm::vec3(0.4f)},
+            {plane.vertices_, plane.indices_, glm::mat4(1.0f), glm::vec3(0.4f), nullptr, 0, 1U},
             {box.vertices_, box.indices_, glm::translate(glm::mat4(1.0f), {0.0f, 0.6f, 0.0f}),
-             glm::vec3(0.9f, 0.1f, 0.1f)},
+             glm::vec3(0.9f, 0.1f, 0.1f), nullptr, 0, 2U},
             {box.vertices_, box.indices_, glm::translate(glm::mat4(1.0f), {24.0f, 0.6f, 4.0f}),
-             glm::vec3(0.1f, 0.9f, 0.1f)},
+             glm::vec3(0.1f, 0.9f, 0.1f), nullptr, 0, 3U},
             {box.vertices_, box.indices_, glm::translate(glm::mat4(1.0f), {-30.0f, 0.6f, -8.0f}),
-             glm::vec3(0.1f, 0.2f, 0.9f)},
+             glm::vec3(0.1f, 0.2f, 0.9f), nullptr, 0, 4U},
             {box.vertices_, box.indices_, glm::translate(glm::mat4(1.0f), {8.0f, 0.6f, 30.0f}),
-             glm::vec3(0.9f, 0.8f, 0.1f)},
+             glm::vec3(0.9f, 0.8f, 0.1f), nullptr, 0, 5U},
         }};
 
         TaskScheduler scheduler(2);
@@ -401,6 +401,7 @@ int main() {
         bool all_centered = true;
         bool memory_bounded = clipmap.volume().pixels_.size() == expected_pixels &&
                               clipmap.volume().nearest_.size() == expected_pixels / 4U;
+        bool cache_reused = true;
         for (int step = 1; step <= 8; ++step) {
             const glm::vec3 target{static_cast<float>(step) * 12.0f,
                                    0.0f, static_cast<float>(step % 3) * 7.0f};
@@ -419,6 +420,22 @@ int main() {
             memory_bounded = memory_bounded &&
                              clipmap.volume().pixels_.size() == expected_pixels &&
                              clipmap.volume().nearest_.size() == expected_pixels / 4U;
+            // 第二次起实例集合不变，预处理几何应全部命中缓存
+            if (step >= 2) {
+                const gfx::SceneSdfClipmap::RebuildStats& rebuild =
+                    clipmap.lastRebuildStats();
+                cache_reused = cache_reused &&
+                               rebuild.reused_instances_ == instances.size() &&
+                               rebuild.transformed_instances_ == 0 &&
+                               rebuild.rebuilt_instances_ == 0;
+                if (step == 8) {
+                    std::printf("[INFO] 连续重建实例缓存：复用 %zu，变换 %zu，重建 %zu，"
+                                "变换三角形 %zu\n",
+                                rebuild.reused_instances_, rebuild.transformed_instances_,
+                                rebuild.rebuilt_instances_,
+                                rebuild.transformed_triangles_);
+                }
+            }
         }
         std::printf("[INFO] 连续流送 8 次，update 最大调用 %.3f ms，体积体素=%zu\n", max_update_ms,
                     clipmap.volume().nearest_.size());
@@ -426,6 +443,7 @@ int main() {
         check(all_centered, "连续流送后体积始终跟随相机");
         check(memory_bounded, "体积内存恒定（分辨率固定）");
         check(max_update_ms < 10.0, "流送期间主线程调用无阻塞");
+        check(cache_reused, "连续重建复用全部实例预处理几何");
 
         // ===== 5. GPU：clipmap 体积上传、读回、Renderer SDF AO 共用 =====
         gfx::Platform platform;

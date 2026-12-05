@@ -67,6 +67,11 @@ public:
         std::size_t update_bounds_ = 0;
         std::size_t candidate_voxels_ = 0;
         bool full_rebuild_ = false;
+        // 实例预处理几何缓存统计（UE SDF card 类比）
+        std::size_t reused_instances_ = 0;
+        std::size_t transformed_instances_ = 0;
+        std::size_t rebuilt_instances_ = 0;
+        std::size_t transformed_triangles_ = 0;
     };
 
     [[nodiscard]] const SdfVolume& volume() const noexcept { return *volume_; }
@@ -107,6 +112,9 @@ private:
     std::atomic<bool> building_{false};
     std::size_t volume_signature_ = 0;
     RebuildStats stats_{};
+    // 跨重建复用实例预处理几何；只在后台构建任务内使用
+    std::shared_ptr<SdfInstanceCache> instance_cache_ =
+        std::make_shared<SdfInstanceCache>();
 };
 
 } // namespace ow::gfx
