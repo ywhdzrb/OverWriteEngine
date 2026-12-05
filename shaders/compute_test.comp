@@ -1,0 +1,15 @@
+#version 450
+// 计算管线冒烟测试：对 storage buffer 中每个 float 加 1。
+// 绑定：set 0 binding 0 = storage buffer（计算阶段读写）。
+layout(local_size_x = 64) in;
+
+layout(set = 0, binding = 0) buffer Data {
+    float values[];
+} data;
+
+void main() {
+    const uint index = gl_GlobalInvocationID.x;
+    if (index < data.values.length()) {
+        data.values[index] += 1.0;
+    }
+}

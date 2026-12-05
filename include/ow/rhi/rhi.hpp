@@ -55,7 +55,7 @@ struct VertexLayout {
 };
 
 // 缓冲用途：Uniform 缓冲由渲染器每帧写入（配合 Device::frameSlot 双缓冲避免写冲突）
-enum class BufferUsage { Vertex, Index, Uniform, Indirect };
+enum class BufferUsage { Vertex, Index, Uniform, Indirect, Storage };
 
 // 缓冲描述：数据先上传，之后副本即可释放
 struct BufferDesc {
@@ -150,6 +150,14 @@ struct PipelineDesc {
     std::optional<RenderTargetFormat> color_format_{};
 };
 
+// 计算管线描述：set 0 = storage buffer 数组（binding 0..N-1，仅计算阶段可见）
+struct ComputePipelineDesc {
+    std::span<const std::byte> computeShader_{};
+    std::uint32_t storage_buffer_count_ = 1;
+    // 推送常量字节数（0 = 不使用；计算阶段可见）
+    std::uint32_t pushConstantSize_ = 0;
+};
+
 // GPU 缓冲（顶点/索引/uniform 共用；用途在创建时确定）
 class Buffer {
 public:
@@ -164,6 +172,8 @@ public:
     virtual void update(std::span<const std::byte> data) = 0;
     // 更新部分内容：从 offset 写入，offset + data.size() 不得超出容量；仅动态缓冲
     virtual void updateRange(std::span<const std::byte> data, std::uint32_t offset) = 0;
+    // 读取内容（仅动态缓冲支持，测试/回读用）
+    virtual void readRange(std::span<std::byte> out, std::uint32_t offset) const = 0;
     // 创建时的字节容量
     [[nodiscard]] virtual std::uint32_t size() const noexcept = 0;
 };
@@ -251,6 +261,20 @@ public:
     virtual void drawIndexedIndirect(Buffer& buffer, std::uint32_t offset,
                                      std::uint32_t draw_count, std::uint32_t stride) = 0;
 
+    // 间接绘制（GPU 计数）：max_draw_count 为上限，实际数量由 count 缓冲（首 uint）决定
+    virtual void drawIndexedIndirectCount(Buffer& indirect, std::uint32_t offset,
+                                          Buffer& count, std::uint32_t count_offset,
+                                          std::uint32_t max_draw_count,
+                                          std::uint32_t stride) = 0;
+
+    // 计算管线：绑定后绑定 storage buffer（set 0 binding）并 dispatch
+    virtual void bindComputePipeline(Pipeline& pipeline) = 0;
+    virtual void bindComputeStorageBuffer(Buffer& buffer, std::uint32_t binding) = 0;
+    virtual void dispatch(std::uint32_t group_x, std::uint32_t group_y,
+                          std::uint32_t group_z) = 0;
+    // 计算写入 → 后续顶点/绘制/间接读取的内存屏障（全局作用域）
+    virtual void computeBarrier() = 0;
+
     // 离屏 pass：begin 后录制绘制，end 后附件自动转为可采样布局。
     // 交换链 pass 由 Device::beginSwapchainPass/endSwapchainPass 管理，二者不可嵌套。
     virtual void beginPass(const RenderPassDesc& pass) = 0;
@@ -334,6 +358,8 @@ public:
     // 资源工厂（所有权归调用方；Device 析构时等待空闲）
     [[nodiscard]] virtual std::unique_ptr<Buffer> createBuffer(const BufferDesc& desc) = 0;
     [[nodiscard]] virtual std::unique_ptr<Pipeline> createPipeline(const PipelineDesc& desc) = 0;
+    [[nodiscard]] virtual std::unique_ptr<Pipeline> createComputePipeline(
+        const ComputePipelineDesc& desc) = 0;
     [[nodiscard]] virtual std::unique_ptr<Texture> createTexture(const TextureDesc& desc) = 0;
     [[nodiscard]] virtual std::unique_ptr<RenderTarget> createRenderTarget(
         const RenderTargetDesc& desc) = 0;

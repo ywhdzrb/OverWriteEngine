@@ -1,0 +1,53 @@
+#version 450
+// GPU cluster 视锥剔除（Nanite 阶段 2 基础）：
+// 每个 cluster 的包围球做 6 平面测试，可见者用原子计数器追加间接绘制命令。
+// 绑定：set 0 binding 0 = cluster 数组（球 + 索引区间），1 = 视锥平面，
+//       2 = 间接命令缓冲，3 = 可见计数（首 uint）。
+// push constant：实体模型矩阵（64 字节）。
+layout(local_size_x = 64) in;
+
+struct Cluster {
+    vec4 sphere;   // xyz = 局部球心，w = 局部半径
+    uvec4 range;   // x = first_index，y = index_count
+};
+
+layout(set = 0, binding = 0) readonly buffer Clusters {
+    Cluster clusters[];
+};
+layout(set = 0, binding = 1) readonly buffer Planes {
+    vec4 planes[];  // 6 个平面，dot(n, p) + d >= 0 为内部
+};
+layout(set = 0, binding = 2) writeonly buffer Commands {
+    uint commands[];  // 每命令 5 uint（indexCount/instanceCount/firstIndex/vertexOffset/firstInstance）
+};
+layout(set = 0, binding = 3) buffer Counts {
+    uint visible_count;
+};
+
+layout(push_constant) uniform Push {
+    mat4 model;
+} push;
+
+void main() {
+    const uint index = gl_GlobalInvocationID.x;
+    if (index >= clusters.length()) {
+        return;
+    }
+    // 世界空间球：非均匀缩放取最大轴（保守）
+    const vec3 center = (push.model * vec4(clusters[index].sphere.xyz, 1.0)).xyz;
+    const float scale = max(length(push.model[0].xyz),
+                            max(length(push.model[1].xyz), length(push.model[2].xyz)));
+    const float radius = clusters[index].sphere.w * scale;
+    for (int plane_index = 0; plane_index < 6; ++plane_index) {
+        if (dot(planes[plane_index].xyz, center) + planes[plane_index].w < -radius) {
+            return;
+        }
+    }
+    const uint slot = atomicAdd(visible_count, 1u);
+    const uint base = slot * 5u;
+    commands[base + 0u] = clusters[index].range.y;  // indexCount
+    commands[base + 1u] = 1u;                        // instanceCount
+    commands[base + 2u] = clusters[index].range.x;   // firstIndex
+    commands[base + 3u] = 0u;                        // vertexOffset
+    commands[base + 4u] = 0u;                        // firstInstance
+}

@@ -233,6 +233,9 @@ public:
             case BufferUsage::Indirect:
                 usage = VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT;
                 break;
+            case BufferUsage::Storage:
+                usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT;
+                break;
         }
         size_ = static_cast<VkDeviceSize>(desc.data_.size());
 
@@ -300,6 +303,16 @@ public:
             throw std::runtime_error("动态缓冲区间更新超出创建容量");
         }
         std::memcpy(static_cast<std::byte*>(mapped_) + offset, data.data(), data.size());
+    }
+
+    void readRange(std::span<std::byte> out, std::uint32_t offset) const override {
+        if (mapped_ == nullptr) {
+            throw std::runtime_error("非动态缓冲不支持读取");
+        }
+        if (static_cast<std::uint64_t>(offset) + out.size() > size_) {
+            throw std::runtime_error("读取区间超出创建容量");
+        }
+        std::memcpy(out.data(), static_cast<const std::byte*>(mapped_) + offset, out.size());
     }
 
     [[nodiscard]] std::uint32_t size() const noexcept override {
@@ -1250,6 +1263,157 @@ private:
     VkShaderStageFlags push_stage_flags_ = VK_SHADER_STAGE_VERTEX_BIT;
 };
 
+// ===== 计算管线 =====
+
+// 计算管线：set 0 = storage buffer 数组（binding 0..N-1），推送常量可选。
+// 描述符集在管线内分配（每管线一个），bindComputeStorageBuffer 更新后绑定。
+class VulkanComputePipeline final : public Pipeline {
+public:
+    VulkanComputePipeline(Context& context, const ComputePipelineDesc& desc) : context_(context) {
+        if (desc.storage_buffer_count_ == 0) {
+            throw std::runtime_error("计算管线至少需要 1 个 storage buffer");
+        }
+        storage_count_ = desc.storage_buffer_count_;
+        VkShaderModule module = createShaderModule(desc.computeShader_);
+        try {
+            std::vector<VkDescriptorSetLayoutBinding> bindings(storage_count_);
+            for (std::uint32_t i = 0; i < storage_count_; ++i) {
+                bindings[i].binding = i;
+                bindings[i].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+                bindings[i].descriptorCount = 1;
+                bindings[i].stageFlags = VK_SHADER_STAGE_COMPUTE_BIT;
+            }
+            VkDescriptorSetLayoutCreateInfo set_layout_info{};
+            set_layout_info.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO;
+            set_layout_info.bindingCount = storage_count_;
+            set_layout_info.pBindings = bindings.data();
+            requireSuccess(vkCreateDescriptorSetLayout(context_.device(), &set_layout_info, nullptr,
+                                                       &set_layout_),
+                           "计算描述符布局创建");
+
+            VkDescriptorPoolSize pool_size{};
+            pool_size.type = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+            pool_size.descriptorCount = storage_count_;
+            VkDescriptorPoolCreateInfo pool_info{};
+            pool_info.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO;
+            pool_info.maxSets = 1;
+            pool_info.poolSizeCount = 1;
+            pool_info.pPoolSizes = &pool_size;
+            requireSuccess(vkCreateDescriptorPool(context_.device(), &pool_info, nullptr, &pool_),
+                           "计算描述符池创建");
+
+            VkDescriptorSetAllocateInfo alloc_info{};
+            alloc_info.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO;
+            alloc_info.descriptorPool = pool_;
+            alloc_info.descriptorSetCount = 1;
+            alloc_info.pSetLayouts = &set_layout_;
+            requireSuccess(vkAllocateDescriptorSets(context_.device(), &alloc_info, &set_),
+                           "计算描述符集分配");
+
+            VkPushConstantRange range{};
+            range.stageFlags = VK_SHADER_STAGE_COMPUTE_BIT;
+            range.size = desc.pushConstantSize_;
+            VkPipelineLayoutCreateInfo layout_info{};
+            layout_info.sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO;
+            layout_info.setLayoutCount = 1;
+            layout_info.pSetLayouts = &set_layout_;
+            if (desc.pushConstantSize_ > 0) {
+                layout_info.pushConstantRangeCount = 1;
+                layout_info.pPushConstantRanges = &range;
+            }
+            requireSuccess(vkCreatePipelineLayout(context_.device(), &layout_info, nullptr,
+                                                  &layout_),
+                           "计算管线布局创建");
+
+            VkPipelineShaderStageCreateInfo stage{};
+            stage.sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
+            stage.stage = VK_SHADER_STAGE_COMPUTE_BIT;
+            stage.module = module;
+            stage.pName = "main";
+            VkComputePipelineCreateInfo pipeline_info{};
+            pipeline_info.sType = VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO;
+            pipeline_info.stage = stage;
+            pipeline_info.layout = layout_;
+            requireSuccess(vkCreateComputePipelines(context_.device(), VK_NULL_HANDLE, 1,
+                                                    &pipeline_info, nullptr, &pipeline_),
+                           "计算管线创建");
+            vkDestroyShaderModule(context_.device(), module, nullptr);
+        } catch (...) {
+            vkDestroyShaderModule(context_.device(), module, nullptr);
+            destroy();
+            throw;
+        }
+    }
+
+    ~VulkanComputePipeline() override { destroy(); }
+
+    VulkanComputePipeline(const VulkanComputePipeline&) = delete;
+    VulkanComputePipeline& operator=(const VulkanComputePipeline&) = delete;
+
+    // 更新指定 binding 的 storage buffer 并保持描述符集有效
+    void bindBuffer(VkBuffer buffer, std::uint32_t binding) {
+        if (binding >= storage_count_) {
+            throw std::runtime_error("计算 storage buffer binding 越界");
+        }
+        VkDescriptorBufferInfo info{};
+        info.buffer = buffer;
+        info.offset = 0;
+        info.range = VK_WHOLE_SIZE;
+        VkWriteDescriptorSet write{};
+        write.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+        write.dstSet = set_;
+        write.dstBinding = binding;
+        write.descriptorCount = 1;
+        write.descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+        write.pBufferInfo = &info;
+        vkUpdateDescriptorSets(context_.device(), 1, &write, 0, nullptr);
+    }
+
+    [[nodiscard]] VkPipeline handle() const noexcept { return pipeline_; }
+    [[nodiscard]] VkPipelineLayout layout() const noexcept { return layout_; }
+    [[nodiscard]] VkDescriptorSet descriptorSet() const noexcept { return set_; }
+
+private:
+    VkShaderModule createShaderModule(std::span<const std::byte> code) const {
+        VkShaderModuleCreateInfo create_info{};
+        create_info.sType = VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO;
+        create_info.codeSize = code.size();
+        create_info.pCode = reinterpret_cast<const std::uint32_t*>(code.data());
+        VkShaderModule module = VK_NULL_HANDLE;
+        requireSuccess(vkCreateShaderModule(context_.device(), &create_info, nullptr, &module),
+                       "计算着色器模块创建");
+        return module;
+    }
+
+    void destroy() noexcept {
+        if (pipeline_ != VK_NULL_HANDLE) {
+            vkDestroyPipeline(context_.device(), pipeline_, nullptr);
+            pipeline_ = VK_NULL_HANDLE;
+        }
+        if (layout_ != VK_NULL_HANDLE) {
+            vkDestroyPipelineLayout(context_.device(), layout_, nullptr);
+            layout_ = VK_NULL_HANDLE;
+        }
+        if (pool_ != VK_NULL_HANDLE) {
+            vkDestroyDescriptorPool(context_.device(), pool_, nullptr);
+            pool_ = VK_NULL_HANDLE;
+            set_ = VK_NULL_HANDLE;
+        }
+        if (set_layout_ != VK_NULL_HANDLE) {
+            vkDestroyDescriptorSetLayout(context_.device(), set_layout_, nullptr);
+            set_layout_ = VK_NULL_HANDLE;
+        }
+    }
+
+    Context& context_;
+    std::uint32_t storage_count_ = 0;
+    VkDescriptorSetLayout set_layout_ = VK_NULL_HANDLE;
+    VkDescriptorPool pool_ = VK_NULL_HANDLE;
+    VkDescriptorSet set_ = VK_NULL_HANDLE;
+    VkPipelineLayout layout_ = VK_NULL_HANDLE;
+    VkPipeline pipeline_ = VK_NULL_HANDLE;
+};
+
 // ===== 命令录制 =====
 
 class VulkanCommandList final : public CommandList {
@@ -1369,6 +1533,49 @@ public:
                                  offset, draw_count, stride);
     }
 
+    void drawIndexedIndirectCount(Buffer& indirect, std::uint32_t offset, Buffer& count,
+                                  std::uint32_t count_offset, std::uint32_t max_draw_count,
+                                  std::uint32_t stride) override {
+        vkCmdDrawIndexedIndirectCount(command_buffer_,
+                                      static_cast<VulkanBuffer&>(indirect).handle(), offset,
+                                      static_cast<VulkanBuffer&>(count).handle(), count_offset,
+                                      max_draw_count, stride);
+    }
+
+    void bindComputePipeline(Pipeline& pipeline) override {
+        auto& compute = static_cast<VulkanComputePipeline&>(pipeline);
+        vkCmdBindPipeline(command_buffer_, VK_PIPELINE_BIND_POINT_COMPUTE, compute.handle());
+        compute_pipeline_ = &compute;
+        // pushConstants 复用图形路径的录制状态：切到计算布局与阶段
+        current_layout_ = compute.layout();
+        current_push_stage_ = VK_SHADER_STAGE_COMPUTE_BIT;
+    }
+
+    void bindComputeStorageBuffer(Buffer& buffer, std::uint32_t binding) override {
+        if (compute_pipeline_ == nullptr) {
+            throw std::runtime_error("绑定计算 storage buffer 前必须先绑定计算管线");
+        }
+        compute_pipeline_->bindBuffer(static_cast<VulkanBuffer&>(buffer).handle(), binding);
+        const VkDescriptorSet set = compute_pipeline_->descriptorSet();
+        vkCmdBindDescriptorSets(command_buffer_, VK_PIPELINE_BIND_POINT_COMPUTE,
+                                compute_pipeline_->layout(), 0, 1, &set, 0, nullptr);
+    }
+
+    void dispatch(std::uint32_t group_x, std::uint32_t group_y,
+                  std::uint32_t group_z) override {
+        vkCmdDispatch(command_buffer_, group_x, group_y, group_z);
+    }
+
+    void computeBarrier() override {
+        VkMemoryBarrier barrier{};
+        barrier.sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER;
+        barrier.srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT;
+        barrier.dstAccessMask = VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT;
+        vkCmdPipelineBarrier(command_buffer_, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+                             VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, 0, 1, &barrier, 0, nullptr,
+                             0, nullptr);
+    }
+
     void beginPass(const RenderPassDesc& pass) override {
         if (in_pass_) {
             throw std::runtime_error("渲染 pass 不能嵌套");
@@ -1468,6 +1675,7 @@ public:
 private:
     VkCommandBuffer command_buffer_ = VK_NULL_HANDLE;
     VkDevice device_ = VK_NULL_HANDLE;
+    VulkanComputePipeline* compute_pipeline_ = nullptr;
     VkPipelineLayout current_layout_ = VK_NULL_HANDLE;
     VkShaderStageFlags current_push_stage_ = VK_SHADER_STAGE_VERTEX_BIT;
     VkDescriptorSet uniform_set_ = VK_NULL_HANDLE;
@@ -1706,6 +1914,11 @@ public:
                                            : swapchain_.format();
         return std::make_unique<VulkanPipeline>(context_, color_format, swapchain_.sampleCount(),
                                                 uniform_layout_, texture_layout_, desc);
+    }
+
+    [[nodiscard]] std::unique_ptr<Pipeline> createComputePipeline(
+        const ComputePipelineDesc& desc) override {
+        return std::make_unique<VulkanComputePipeline>(context_, desc);
     }
 
     [[nodiscard]] std::unique_ptr<Texture> createTexture(const TextureDesc& desc) override {
