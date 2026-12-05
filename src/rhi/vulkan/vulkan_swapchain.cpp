@@ -570,6 +570,7 @@ void Swapchain::createDepthResources() {
                                                                 VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
         requireSuccess(vkAllocateMemory(context_.device(), &allocate_info, nullptr, &depth_memory_),
                        "深度内存分配");
+        context_.trackMemoryAllocate(depth_memory_, allocate_info.allocationSize);
         requireSuccess(vkBindImageMemory(context_.device(), depth_image_, depth_memory_, 0),
                        "深度内存绑定");
 
@@ -638,6 +639,7 @@ void Swapchain::createMsaaColorResources() {
             requireSuccess(vkAllocateMemory(context_.device(), &allocate_info, nullptr,
                                             &msaa_color_memories_[i]),
                            "MSAA 颜色内存分配");
+            context_.trackMemoryAllocate(msaa_color_memories_[i], allocate_info.allocationSize);
             requireSuccess(vkBindImageMemory(context_.device(), msaa_color_images_[i],
                                              msaa_color_memories_[i], 0),
                            "MSAA 颜色内存绑定");
@@ -667,6 +669,7 @@ void Swapchain::destroyMsaaColorResources() {
     msaa_color_views_.clear();
     for (const VkDeviceMemory memory : msaa_color_memories_) {
         if (memory != VK_NULL_HANDLE) {
+            context_.trackMemoryFree(memory);
             vkFreeMemory(context_.device(), memory, nullptr);
         }
     }

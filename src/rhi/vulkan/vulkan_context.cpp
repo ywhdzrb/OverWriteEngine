@@ -390,6 +390,22 @@ std::uint32_t Context::validationErrorCount() const noexcept {
     return validation_errors_.load(std::memory_order_relaxed);
 }
 
+void Context::trackMemoryAllocate(VkDeviceMemory memory, std::uint64_t bytes) {
+    std::lock_guard<std::mutex> lock(memory_mutex_);
+    memory_sizes_[memory] = bytes;
+    allocated_memory_bytes_.fetch_add(bytes, std::memory_order_relaxed);
+}
+
+void Context::trackMemoryFree(VkDeviceMemory memory) {
+    std::lock_guard<std::mutex> lock(memory_mutex_);
+    const auto it = memory_sizes_.find(memory);
+    if (it == memory_sizes_.end()) {
+        return;
+    }
+    allocated_memory_bytes_.fetch_sub(it->second, std::memory_order_relaxed);
+    memory_sizes_.erase(it);
+}
+
 std::uint32_t Context::findMemoryType(std::uint32_t type_bits,
                                       VkMemoryPropertyFlags properties) const {
     for (std::uint32_t i = 0; i < memory_properties_.memoryTypeCount; ++i) {

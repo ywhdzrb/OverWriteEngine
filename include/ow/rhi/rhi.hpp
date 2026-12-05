@@ -296,6 +296,9 @@ public:
     [[nodiscard]] virtual std::uint32_t frameSlot() const noexcept = 0;
     // 帧槽数量（每槽独立 GPU 资源，等于交换链图像数）
     [[nodiscard]] virtual std::uint32_t frameSlotCount() const noexcept = 0;
+    // 引擎侧 GPU 内存记账：显式分配且未释放的字节数（诊断/长时回归用；
+    // 不含驱动内部缓存与交换链图像）
+    [[nodiscard]] virtual std::uint64_t allocatedMemoryBytes() const noexcept { return 0; }
 
     // 渲染目标的采样数（MSAA；1 = 关闭）
     [[nodiscard]] virtual std::uint32_t sampleCount() const noexcept {

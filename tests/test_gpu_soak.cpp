@@ -170,6 +170,10 @@ int main() {
         streamer.waitAll();
 
         const std::size_t rss_after_warmup = currentRssBytes();
+        // GPU 分配记账（引擎显式 vkAllocateMemory 存活字节）：warmup 后应稳定。
+        // 本机驱动不支持 VK_EXT_device_memory_report，改由引擎侧记账覆盖显式分配；
+        // 驱动内部缓存与交换链图像不计入（外部工具才能覆盖）。
+        const std::uint64_t gpu_memory_after_warmup = device->allocatedMemoryBytes();
         std::vector<double> frame_ms;
         frame_ms.reserve(kFrames);
         std::uint32_t last_draw_calls = 0;
@@ -185,6 +189,7 @@ int main() {
         streamer.waitAll();
         const ow::gfx::RendererStats final_stats = render_frame(kFrames + 40);
         const std::size_t rss_at_end = currentRssBytes();
+        const std::uint64_t gpu_memory_at_end = device->allocatedMemoryBytes();
 
         // 帧时间：前 50 帧 vs 后 50 帧平均（流送切换会造成尖峰，取中位数更稳）
         auto median = [](std::vector<double> values) {
@@ -197,14 +202,20 @@ int main() {
         const double last_median = median(last_window);
 
         std::printf("[INFO] gpu_soak：%d 帧，前 50 帧中位 %.2f ms，后 50 帧中位 %.2f ms，"
-                    "RSS %.1f MB -> %.1f MB，稳态帧 draw calls=%u\n",
+                    "RSS %.1f MB -> %.1f MB，GPU 分配 %.1f MB -> %.1f MB，"
+                    "稳态帧 draw calls=%u\n",
                     kFrames, first_median, last_median,
                     static_cast<double>(rss_after_warmup) / (1024.0 * 1024.0),
                     static_cast<double>(rss_at_end) / (1024.0 * 1024.0),
+                    static_cast<double>(gpu_memory_after_warmup) / (1024.0 * 1024.0),
+                    static_cast<double>(gpu_memory_at_end) / (1024.0 * 1024.0),
                     final_stats.draw_calls_);
 
         check(last_median < first_median * 2.0 + 5.0, "帧时间无退化（后段中位 < 前段×2+5ms）");
         check(rss_at_end < rss_after_warmup + 64u * 1024u * 1024u, "RSS 增长小于 64MB");
+        check(gpu_memory_after_warmup > 0, "GPU 分配记账有效（非零）");
+        check(gpu_memory_at_end <= gpu_memory_after_warmup + 1024u * 1024u,
+              "GPU 显式分配字节无增长（<1MB 容差）");
         // 流送稳定性：当前块挂载后实体数不超过 2 个分块（预热不产生实体）
         const std::size_t entity_count = scene.entityCount();
         check(entity_count <= static_cast<std::size_t>(2 * kEntitiesPerCell),

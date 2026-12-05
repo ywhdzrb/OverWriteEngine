@@ -6,6 +6,8 @@
 
 #include <array>
 #include <atomic>
+#include <mutex>
+#include <unordered_map>
 #include <cstdint>
 #include <vector>
 
@@ -94,6 +96,14 @@ public:
     [[nodiscard]] std::uint32_t findMemoryType(std::uint32_t type_bits,
                                                VkMemoryPropertyFlags properties) const;
 
+    // GPU 内存记账：统计引擎显式 vkAllocateMemory 的存活字节数。
+    // 用于长时回归检测引擎侧分配泄漏；交换链图像由驱动管理、不计入。
+    void trackMemoryAllocate(VkDeviceMemory memory, std::uint64_t bytes);
+    void trackMemoryFree(VkDeviceMemory memory);
+    [[nodiscard]] std::uint64_t allocatedMemoryBytes() const noexcept {
+        return allocated_memory_bytes_.load(std::memory_order_relaxed);
+    }
+
 private:
     VkInstance instance_ = VK_NULL_HANDLE;
     VkDebugUtilsMessengerEXT debug_messenger_ = VK_NULL_HANDLE;
@@ -110,6 +120,9 @@ private:
     VkSampleCountFlagBits sample_count_ = VK_SAMPLE_COUNT_1_BIT;
 
     std::atomic<std::uint32_t> validation_errors_{0};
+    std::atomic<std::uint64_t> allocated_memory_bytes_{0};
+    std::mutex memory_mutex_;
+    std::unordered_map<VkDeviceMemory, std::uint64_t> memory_sizes_;
 };
 
 // 交换链：帧交换、图像视图、深度附件与重建

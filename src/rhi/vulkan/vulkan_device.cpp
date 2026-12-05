@@ -38,6 +38,7 @@ struct RawBuffer {
 
 void destroyRawBuffer(Context& context, RawBuffer& raw) noexcept {
     if (raw.memory_ != VK_NULL_HANDLE) {
+        context.trackMemoryFree(raw.memory_);
         vkFreeMemory(context.device(), raw.memory_, nullptr);
     }
     if (raw.buffer_ != VK_NULL_HANDLE) {
@@ -68,6 +69,7 @@ RawBuffer createRawBuffer(Context& context, VkDeviceSize size, VkBufferUsageFlag
     try {
         requireSuccess(vkAllocateMemory(context.device(), &allocate_info, nullptr, &raw.memory_),
                        "缓冲内存分配");
+        context.trackMemoryAllocate(raw.memory_, allocate_info.allocationSize);
         requireSuccess(vkBindBufferMemory(context.device(), raw.buffer_, raw.memory_, 0),
                        "缓冲内存绑定");
     } catch (...) {
@@ -419,6 +421,7 @@ private:
             requirements.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
         requireSuccess(vkAllocateMemory(context_.device(), &allocate_info, nullptr, &memory_),
                        "纹理内存分配");
+        context_.trackMemoryAllocate(memory_, allocate_info.allocationSize);
         requireSuccess(vkBindImageMemory(context_.device(), image_, memory_, 0), "纹理内存绑定");
 
         VkImageViewCreateInfo view_info{};
@@ -573,6 +576,7 @@ private:
             view_ = VK_NULL_HANDLE;
         }
         if (memory_ != VK_NULL_HANDLE) {
+            context_.trackMemoryFree(memory_);
             vkFreeMemory(context_.device(), memory_, nullptr);
             memory_ = VK_NULL_HANDLE;
         }
@@ -763,6 +767,7 @@ private:
             requirements.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
         requireSuccess(vkAllocateMemory(context_.device(), &allocate_info, nullptr, &memory_),
                        "离屏目标内存分配");
+        context_.trackMemoryAllocate(memory_, allocate_info.allocationSize);
         requireSuccess(vkBindImageMemory(context_.device(), image_, memory_, 0),
                        "离屏目标内存绑定");
 
@@ -826,6 +831,7 @@ private:
             view_ = VK_NULL_HANDLE;
         }
         if (memory_ != VK_NULL_HANDLE) {
+            context_.trackMemoryFree(memory_);
             vkFreeMemory(context_.device(), memory_, nullptr);
             memory_ = VK_NULL_HANDLE;
         }
@@ -1443,6 +1449,10 @@ public:
 
     [[nodiscard]] std::uint32_t frameSlotCount() const noexcept override {
         return static_cast<std::uint32_t>(uniform_sets_.size());
+    }
+
+    [[nodiscard]] std::uint64_t allocatedMemoryBytes() const noexcept override {
+        return context_.allocatedMemoryBytes();
     }
 
     [[nodiscard]] std::uint32_t sampleCount() const noexcept override {

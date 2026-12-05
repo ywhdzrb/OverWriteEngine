@@ -137,6 +137,32 @@ int main() {
     check(streamer.stats().loaded_cells_ == 0, "全部卸载后已加载分块数为 0");
     std::printf("[INFO] scene_stress 全部卸载耗时 %.0f ms\n", unload_ms);
 
+    // 4. 自适应提交预算：相机跳变到远处后，preload 半径内 7 个分块
+    //    应在 2 次 update 内全部提交（4+3），而不是固定预算 1 的 7 次
+    {
+        // 先远离全部，清空状态
+        streamer.update(glm::vec3(100000.0f, 0.0f, 0.0f), 1.0f, 150.0f, 200.0f);
+        streamer.waitAll();
+        const glm::vec3 jump_center(14.0f * kCellSpacing, 0.0f, 0.0f);  // 块 14
+        // 覆盖块 11..17（距离 300，preload 350）
+        streamer.update(jump_center, 1.0f, 350.0f, 400.0f);
+        const auto after_first = streamer.stats();
+        check(after_first.queued_cells_ >= 1, "相机跳变后仍有排队分块");
+        check(after_first.loading_cells_ <= 4, "单帧提交受自适应上限约束");
+        streamer.update(jump_center, 1.0f, 350.0f, 400.0f);
+        const auto after_second = streamer.stats();
+        check(after_second.queued_cells_ == 0, "两次 update 内排空队列（自适应预算）");
+        streamer.waitAll();
+        const auto settled = streamer.stats();
+        check(settled.loaded_cells_ + settled.preloaded_cells_ == 7,
+              "相机跳变后 7 个分块全部就绪（1 挂载 + 6 预热）");
+        check(settled.loaded_cells_ == 1, "只有当前分块挂载");
+        // 清理
+        streamer.update(glm::vec3(100000.0f, 0.0f, 0.0f), 1.0f, 150.0f, 200.0f);
+        streamer.waitAll();
+        check(scene.entityCount() == 0, "预算段清理后实体数为 0");
+    }
+
     // 4. 预加载与优先级：
     //    update 一次最多提交 1 个解析任务（最近的先）；cell1 预加载完成但不挂载；
     //    进入加载半径后预加载命中立即挂载（零后台等待）
@@ -144,15 +170,8 @@ int main() {
         streamer.update(glm::vec3(0.0f), 1.0f, 150.0f, 200.0f);
         streamer.waitAll();
         ow::gfx::SceneStreamer::Stats stats = streamer.stats();
-        check(stats.loaded_cells_ == 1, "预加载段：最近分块先完成挂载");
-        check(stats.queued_cells_ >= 1, "预加载段：次近分块仍在队列（每帧提交预算 1）");
-        check(scene.entityCount() == static_cast<std::size_t>(kEntitiesPerCell),
-              "预加载段：只挂载当前分块");
-
-        streamer.update(glm::vec3(0.0f), 1.0f, 150.0f, 200.0f);
-        streamer.waitAll();
-        stats = streamer.stats();
-        check(stats.preloaded_cells_ == 1, "次近分块预加载完成（未挂载）");
+        check(stats.loaded_cells_ == 1, "预加载段：当前分块挂载");
+        check(stats.preloaded_cells_ >= 1, "预加载段：次近分块预加载完成（未挂载）");
         check(scene.entityCount() == static_cast<std::size_t>(kEntitiesPerCell),
               "预加载完成不产生实体");
 

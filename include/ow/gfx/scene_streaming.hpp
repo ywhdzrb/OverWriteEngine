@@ -100,9 +100,10 @@ private:
         std::vector<life::Handle<scene::Entity>> entities_;
     };
 
-    // 每次 update 最多提交的后台解析任务数（优先级队列按距离升序；
-    // 提高可加速大面积加载，但会削弱「近处优先完成」的时序保证）
-    static constexpr std::size_t kMaxSubmitsPerUpdate = 1;
+    // 每次 update 的自适应提交预算上限：待解析队列越长提交越多，
+    // 但在途解析任务达到 kMaxInFlightPrepares 时暂停提交（避免后台过载）。
+    static constexpr std::size_t kMaxSubmitsPerUpdate = 4;
+    static constexpr std::size_t kMaxInFlightPrepares = 8;
 
     void submitPrepare(std::size_t index);
     void mount(std::size_t index, const std::vector<MountSpec>& specs);

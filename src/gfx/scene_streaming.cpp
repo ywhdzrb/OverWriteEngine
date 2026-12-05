@@ -88,8 +88,19 @@ void SceneStreamer::update(const glm::vec3& camera_position, float load_radius,
         }
     }
     std::sort(queued.begin(), queued.end());
-    const std::size_t submit_count =
-        std::min(queued.size(), static_cast<std::size_t>(kMaxSubmitsPerUpdate));
+    // 自适应预算：队列越长单帧提交越多（上限 4）；在途任务接近上限时暂停，
+    // 相机跳变后大面积待加载也能在少量帧内完成，同时不压垮后台队列
+    std::size_t submit_count = 0;
+    if (!queued.empty()) {
+        submit_count =
+            std::clamp(queued.size(), std::size_t{1}, std::size_t{kMaxSubmitsPerUpdate});
+        const std::size_t in_flight = loader_->pendingCount();
+        if (in_flight >= kMaxInFlightPrepares) {
+            submit_count = 0;
+        } else {
+            submit_count = std::min(submit_count, kMaxInFlightPrepares - in_flight);
+        }
+    }
     for (std::size_t i = 0; i < submit_count; ++i) {
         submitPrepare(queued[i].second);
     }
