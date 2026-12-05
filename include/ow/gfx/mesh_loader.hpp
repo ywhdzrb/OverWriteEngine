@@ -19,6 +19,9 @@
 
 #include "ow/gfx/mesh.hpp"
 
+struct ufbx_scene;    // 全局作用域前向声明（ufbx 类型）
+struct ufbx_material;
+
 namespace ow::gfx {
 
 struct MeshData {
@@ -61,6 +64,12 @@ struct SubMeshData {
 
 // 按扩展名分发（.obj / .gltf / .glb / .fbx，大小写不敏感）；失败抛 std::runtime_error
 [[nodiscard]] MeshData loadMeshData(std::string_view path);
+
+// 从 ufbx 场景提取材质（FBX 材质/贴图转换的可复用入口；
+// 供 fbx_skeletal_model 与 loadModelParts 的 FBX 分支共用）
+[[nodiscard]] ModelMaterial readFbxMaterial(const ufbx_scene* scene,
+                                            const ufbx_material* material,
+                                            std::string_view model_path);
 
 // 按材质拆分加载（glTF/GLB 按 primitive；OBJ/FBX 单块默认材质），供模型查看器/资产管线使用
 [[nodiscard]] std::vector<SubMeshData> loadModelParts(std::string_view path);

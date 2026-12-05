@@ -291,6 +291,11 @@ ModelMaterial readMaterial(const ufbx_scene* scene, const ufbx_material* materia
 
 } // namespace
 
+ModelMaterial readFbxMaterial(const ufbx_scene* scene, const ufbx_material* material,
+                              std::string_view model_path) {
+    return readMaterial(scene, material, model_path);
+}
+
 SkeletalModel loadFbxSkeletalModel(std::string_view path) {
     const std::string file_path(path);
     ufbx_load_opts options{};

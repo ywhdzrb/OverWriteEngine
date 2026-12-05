@@ -634,6 +634,22 @@ std::vector<SubMeshData> loadModelParts(std::string_view path) {
     if (extension == "fbx") {
         SubMeshData part;
         part.geometry_ = loadFbxData(path);
+        // 材质：二次加载 scene 提取第一个材质（occlusion/emissive 等贴图）。
+        // 静态 FBX 预览/测试路径，双重解析的开销可接受。
+        ufbx_load_opts options{};
+        options.target_axes = ufbx_axes_right_handed_y_up;
+        options.target_unit_meters = 1.0f;
+        ufbx_error error{};
+        const std::string file_path(path);
+        ufbx_scene* raw = ufbx_load_file(file_path.c_str(), &options, &error);
+        if (raw != nullptr) {
+            std::unique_ptr<ufbx_scene, decltype(&ufbx_free_scene)> scene(raw,
+                                                                         ufbx_free_scene);
+            if (scene->materials.count > 0) {
+                part.material_ =
+                    readFbxMaterial(scene.get(), scene->materials.data[0], path);
+            }
+        }
         return {std::move(part)};
     }
     throw std::runtime_error(

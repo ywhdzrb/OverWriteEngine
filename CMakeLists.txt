@@ -410,6 +410,15 @@ if(BUILD_TESTING)
     target_compile_options(test_hot_reload PRIVATE ${OW_WARNINGS})
     add_test(NAME test_hot_reload COMMAND test_hot_reload)
 
+    add_executable(test_fbx_occlusion tests/test_fbx_occlusion.cpp)
+    target_link_libraries(test_fbx_occlusion PRIVATE ow_engine)
+    target_compile_options(test_fbx_occlusion PRIVATE ${OW_WARNINGS})
+    target_compile_definitions(test_fbx_occlusion PRIVATE
+        OW_SHADER_DIR="${OW_SHADER_DIR}"
+        OW_ASSET_DIR="${CMAKE_CURRENT_SOURCE_DIR}/examples/assets"
+    )
+    add_test(NAME test_fbx_occlusion COMMAND test_fbx_occlusion)
+
     add_executable(test_gltf_occlusion tests/test_gltf_occlusion.cpp)
     target_link_libraries(test_gltf_occlusion PRIVATE ow_engine)
     target_compile_options(test_gltf_occlusion PRIVATE ${OW_WARNINGS})
