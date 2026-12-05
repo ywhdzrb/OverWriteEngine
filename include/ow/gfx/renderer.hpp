@@ -21,6 +21,7 @@
 #include <glm/glm.hpp>
 
 #include "ow/gfx/material.hpp"
+#include "ow/gfx/render_batch.hpp"
 #include "ow/gfx/skinned_mesh.hpp"
 #include "ow/rhi/rhi.hpp"
 
@@ -69,6 +70,10 @@ public:
     // 环境贴图（IBL）：radiance 为等距柱状 HDR，irradiance 为 CPU 卷积的漫反射环境。
     // 传空指针恢复默认灰色环境；Environment 的纹理由调用方持有。
     void setEnvironment(std::shared_ptr<Texture> radiance, std::shared_ptr<Texture> irradiance);
+
+    // 实例化开关（默认开启）：关闭后逐物体绘制，用于 draw call 对比与调试
+    void setInstancingEnabled(bool enabled) noexcept;
+    [[nodiscard]] bool instancingEnabled() const noexcept;
 
     // 方向光阴影：在 beginFrame 之后、场景 pass 之前调用（内部完成深度 pass）。
     // center/radius 为阴影正交投影覆盖范围；调用后当前帧的场景绘制会采样阴影。
@@ -129,6 +134,12 @@ private:
         float distance_ = 0.0f;
     };
 
+    // 每种着色模型一套实例化管线（不透明单/双面）
+    struct InstancedPipelineSet {
+        std::unique_ptr<rhi::Pipeline> single_;
+        std::unique_ptr<rhi::Pipeline> double_;
+    };
+
     struct SkinnedDrawItem {
         const SkinnedMeshComponent* component_ = nullptr;
         glm::mat4 model_{1.0f};
@@ -154,6 +165,9 @@ private:
                             std::uint32_t& offset);
     void drawSkinnedItems(rhi::CommandList& commands, RendererStats& stats);
     void drawTransparentSkinnedItems(rhi::CommandList& commands, RendererStats& stats);
+    void ensureInstanceCapacity(std::uint32_t instance_count);
+    void buildInstanceBatches();
+    void drawInstancedBatches(rhi::CommandList& commands, RendererStats& stats);
 
     // GPU 蒙皮：每实体一个槽位（最多 256 骨骼 / 16KB），帧槽双缓冲
     static constexpr std::uint32_t kMaxJoints = 256;
@@ -194,6 +208,17 @@ private:
     std::vector<DrawItem> transparent_items_;
     std::vector<SkinnedDrawItem> skinned_items_;
     std::vector<const SkinnedDrawItem*> transparent_skinned_;
+
+    // 实例化：每帧分组、实例矩阵缓冲（帧槽双缓冲，按需扩容）
+    static constexpr std::uint32_t kInstanceCapacityInitial = 8192;
+    std::array<InstancedPipelineSet, 3> instanced_pipelines_{};
+    std::array<std::unique_ptr<rhi::Buffer>, 2> instance_buffers_;
+    std::uint32_t instance_capacity_ = 0;
+    std::vector<InstanceKey> instance_keys_;
+    std::vector<InstanceGroup> instance_groups_;
+    std::vector<glm::mat4> instance_matrices_;
+    std::vector<bool> item_in_batch_;
+    bool instancing_enabled_ = true;
 };
 
 } // namespace ow::gfx

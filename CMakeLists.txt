@@ -110,6 +110,7 @@ add_library(ow_engine STATIC
     src/gfx/environment.cpp
     src/gfx/post_process.cpp
     src/gfx/mesh_batcher.cpp
+    src/gfx/render_batch.cpp
     src/gfx/renderer.cpp
     src/gfx/fullscreen_pass.cpp
     src/gfx/camera.cpp
@@ -156,7 +157,7 @@ target_link_libraries(ow_engine PRIVATE imgui)
 find_program(GLSLC_EXECUTABLE glslc REQUIRED)
 set(OW_SHADER_DIR ${CMAKE_BINARY_DIR}/shaders)
 set(OW_SHADER_OUTPUTS)
-foreach(shader_file shaders/object.vert shaders/object.frag shaders/skinned.vert shaders/skinned_shadow.vert shaders/pbr.frag shaders/toon.frag
+foreach(shader_file shaders/object.vert shaders/object.frag shaders/skinned.vert shaders/skinned_shadow.vert shaders/instanced.vert shaders/pbr.frag shaders/toon.frag
         shaders/fullscreen.vert shaders/post.frag shaders/sky.frag
         shaders/shadow.vert shaders/shadow.frag
         shaders/bright.frag shaders/blur.frag shaders/composite.frag)
@@ -316,6 +317,16 @@ target_compile_definitions(ow_model_viewer PRIVATE
     OW_ASSET_DIR="${CMAKE_CURRENT_SOURCE_DIR}/examples/assets"
 )
 
+# 实例化渲染示例：大量共享网格 + LOD 的 draw call 对比
+add_executable(ow_instancing_demo examples/instancing_demo/main.cpp)
+target_link_libraries(ow_instancing_demo PRIVATE ow_engine imgui)
+target_compile_options(ow_instancing_demo PRIVATE ${OW_WARNINGS})
+add_dependencies(ow_instancing_demo ow_shaders)
+target_compile_definitions(ow_instancing_demo PRIVATE
+    OW_SHADER_DIR="${OW_SHADER_DIR}"
+    OW_ASSET_DIR="${CMAKE_CURRENT_SOURCE_DIR}/examples/assets"
+)
+
 # 骨骼动画示例：glTF 蒙皮模型 + 关键帧动画 + GPU 蒙皮
 add_executable(ow_skinned_demo examples/skinned_demo/main.cpp)
 target_link_libraries(ow_skinned_demo PRIVATE ow_engine imgui)
@@ -370,6 +381,11 @@ if(BUILD_TESTING)
     target_compile_definitions(test_async_assets PRIVATE
         OW_ASSET_DIR="${CMAKE_CURRENT_SOURCE_DIR}/examples/assets")
     add_test(NAME test_async_assets COMMAND test_async_assets)
+
+    add_executable(test_render_batch tests/test_render_batch.cpp)
+    target_link_libraries(test_render_batch PRIVATE ow_engine)
+    target_compile_options(test_render_batch PRIVATE ${OW_WARNINGS})
+    add_test(NAME test_render_batch COMMAND test_render_batch)
 
     add_executable(test_anim tests/test_anim.cpp)
     target_link_libraries(test_anim PRIVATE ow_engine)

@@ -8,7 +8,7 @@
 | 模块 | 内容 |
 | --- | --- |
 | 平台与窗口 | SDL3 窗口 / 事件 / 相对鼠标模式，Wayland 原生 |
-| 渲染 | 自研 RHI 抽象 + Vulkan 1.3 后端（动态渲染、交换链自动重建、纹理与 mipmap、Lambert/PBR/Toon、法线/ORM 贴图、IBL 环境光、定向光阴影、Bloom/ACES 后处理、离屏多 pass、MSAA 4x） |
+| 渲染 | 自研 RHI 抽象 + Vulkan 1.3 后端（动态渲染、交换链自动重建、纹理与 mipmap、Lambert/PBR/Toon、法线/ORM 贴图、IBL 环境光、定向光阴影、Bloom/ACES 后处理、离屏多 pass、MSAA 4x）；实例化渲染（实例属性矩阵）+ 距离 LOD |
 | 场景 | 实体-组件模型（Entity = 内置 Transform + 任意组件），组件注册表（命名创建 + 序列化编解码） |
 | 序列化 | JSON 场景存读（实体/Transform/可见性/组件），资源引用按资产名解析 |
 | 资产 | PNG/JPG 纹理（stb_image）、OBJ/glTF/GLB/FBX 模型（几何 + glTF 材质/贴图/静态蒙皮）、命名共享资产表 |

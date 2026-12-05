@@ -8,6 +8,7 @@
 #include <memory>
 #include <string>
 #include <utility>
+#include <vector>
 
 #include "ow/gfx/material.hpp"
 #include "ow/scene/scene.hpp"
@@ -23,6 +24,10 @@ class Mesh;
 struct MeshComponent final : scene::Component {
     std::shared_ptr<Mesh> mesh_;
     std::shared_ptr<Material> material_;  // 可空：渲染器使用默认材质
+    // 可选 LOD 链：按距离从近到远；非空时渲染器按距离选择网格（忽略 mesh_），
+    // lod_max_distances_ 与 lod_meshes_ 等长且严格递增（最后一级可填大数）
+    std::vector<std::shared_ptr<Mesh>> lod_meshes_;
+    std::vector<float> lod_max_distances_;
     std::string asset_name_;              // 网格资产名（序列化用）
     std::string material_name_;           // 材质资产名（序列化用）
 

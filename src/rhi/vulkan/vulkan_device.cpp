@@ -883,17 +883,28 @@ public:
 
             const bool has_vertex_input =
                 desc.vertexLayout_.stride_ > 0 && !desc.vertexLayout_.attributes_.empty();
-            VkVertexInputBindingDescription binding{};
-            binding.binding = 0;
-            binding.stride = desc.vertexLayout_.stride_;
-            binding.inputRate = VK_VERTEX_INPUT_RATE_VERTEX;
+            const bool has_instance_input = desc.vertexLayout_.instance_stride_ > 0;
+            VkVertexInputBindingDescription bindings[2]{};
+            std::uint32_t binding_count = 0;
+            if (has_vertex_input) {
+                bindings[binding_count].binding = 0;
+                bindings[binding_count].stride = desc.vertexLayout_.stride_;
+                bindings[binding_count].inputRate = VK_VERTEX_INPUT_RATE_VERTEX;
+                ++binding_count;
+            }
+            if (has_instance_input) {
+                bindings[binding_count].binding = 1;
+                bindings[binding_count].stride = desc.vertexLayout_.instance_stride_;
+                bindings[binding_count].inputRate = VK_VERTEX_INPUT_RATE_INSTANCE;
+                ++binding_count;
+            }
 
             std::vector<VkVertexInputAttributeDescription> attributes;
             attributes.reserve(desc.vertexLayout_.attributes_.size());
             for (const VertexAttribute& attribute : desc.vertexLayout_.attributes_) {
                 VkVertexInputAttributeDescription description{};
                 description.location = attribute.location_;
-                description.binding = 0;
+                description.binding = attribute.binding_;
                 description.format = vertexFormat(attribute.componentCount_, attribute.format_);
                 description.offset = attribute.offset_;
                 attributes.push_back(description);
@@ -901,12 +912,12 @@ public:
 
             VkPipelineVertexInputStateCreateInfo vertex_input{};
             vertex_input.sType = VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO;
-            vertex_input.vertexBindingDescriptionCount = has_vertex_input ? 1 : 0;
-            vertex_input.pVertexBindingDescriptions = has_vertex_input ? &binding : nullptr;
+            vertex_input.vertexBindingDescriptionCount = binding_count;
+            vertex_input.pVertexBindingDescriptions = binding_count > 0 ? bindings : nullptr;
             vertex_input.vertexAttributeDescriptionCount =
-                has_vertex_input ? static_cast<std::uint32_t>(attributes.size()) : 0;
+                attributes.empty() ? 0 : static_cast<std::uint32_t>(attributes.size());
             vertex_input.pVertexAttributeDescriptions =
-                has_vertex_input ? attributes.data() : nullptr;
+                attributes.empty() ? nullptr : attributes.data();
 
             VkPipelineInputAssemblyStateCreateInfo input_assembly{};
             input_assembly.sType = VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO;
@@ -1064,6 +1075,12 @@ public:
         vkCmdBindVertexBuffers(command_buffer_, 0, 1, &handle, &offset);
     }
 
+    void bindInstanceBuffer(Buffer& buffer, std::uint32_t offset) override {
+        const VkBuffer handle = static_cast<VulkanBuffer&>(buffer).handle();
+        const VkDeviceSize byte_offset = offset;
+        vkCmdBindVertexBuffers(command_buffer_, 1, 1, &handle, &byte_offset);
+    }
+
     void bindIndexBuffer(Buffer& buffer) override {
         vkCmdBindIndexBuffer(command_buffer_, static_cast<VulkanBuffer&>(buffer).handle(), 0,
                              VK_INDEX_TYPE_UINT32);
@@ -1131,6 +1148,11 @@ public:
 
     void drawIndexed(std::uint32_t index_count) override {
         vkCmdDrawIndexed(command_buffer_, index_count, 1, 0, 0, 0);
+    }
+
+    void drawIndexedInstanced(std::uint32_t index_count,
+                              std::uint32_t instance_count) override {
+        vkCmdDrawIndexed(command_buffer_, index_count, instance_count, 0, 0, 0);
     }
 
     void draw(std::uint32_t vertex_count) override {

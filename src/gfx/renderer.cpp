@@ -75,11 +75,15 @@ Renderer::Renderer(rhi::Device& device, std::string_view shader_dir,
         }
     }
 
+    ensureInstanceCapacity(kInstanceCapacityInitial);
     opaque_items_.reserve(256);
     transparent_items_.reserve(64);
     skinned_items_.reserve(64);
     transparent_skinned_.reserve(64);
     joint_scratch_.reserve(kMaxJoints);
+    instance_keys_.reserve(256);
+    instance_groups_.reserve(64);
+    instance_matrices_.reserve(kInstanceCapacityInitial);
     OW_LOG_INFO("渲染器就绪：{} 后端（Lambert / PBR / Toon + 透明 pass + GPU 蒙皮）",
                 device.backendName());
 }
@@ -132,6 +136,14 @@ RendererStats Renderer::render(rhi::CommandList& commands, rhi::Extent2D extent,
         item.model_ = entity.transform().matrix();
         // 透明排序用模型原点到相机的距离；对单个网格足够，后续可换成包围盒中心
         item.distance_ = glm::length(glm::vec3(item.model_[3]) - camera_position);
+        // LOD：按距离选择网格（有 LOD 链时忽略基础网格）
+        if (!mesh_component->lod_meshes_.empty()) {
+            const std::size_t lod = selectLod(mesh_component->lod_max_distances_, item.distance_);
+            if (lod < mesh_component->lod_meshes_.size() &&
+                mesh_component->lod_meshes_[lod] != nullptr) {
+                item.mesh_ = mesh_component->lod_meshes_[lod].get();
+            }
+        }
         if (material->transparent()) {
             transparent_items_.push_back(item);
         } else {
@@ -142,11 +154,21 @@ RendererStats Renderer::render(rhi::CommandList& commands, rhi::Extent2D extent,
     // 蒙皮实例：统一分配关节槽位并上传矩阵（renderShadow 独立准备，写入相同槽位）
     prepareSkinnedJoints();
 
-    // 不透明 pass：深度写开，按着色模型 + 单/双面切换管线
+    // 实例化批次：共享网格+材质的不透明物体合并（逐实例矩阵走 binding 1）
+    buildInstanceBatches();
+
+    // 实例化批次优先（减少管线切换）
+    drawInstancedBatches(commands, stats);
+
+    // 不透明 pass：深度写开，按着色模型 + 单/双面切换管线（跳过已实例化的物体）
     ShadingModel opaque_model = ShadingModel::Lambert;
     bool opaque_double_sided = false;
     bool opaque_bound = false;
-    for (const DrawItem& item : opaque_items_) {
+    for (std::size_t item_index = 0; item_index < opaque_items_.size(); ++item_index) {
+        if (item_index < item_in_batch_.size() && item_in_batch_[item_index]) {
+            continue;
+        }
+        const DrawItem& item = opaque_items_[item_index];
         if (!opaque_bound || item.material_->shading_ != opaque_model ||
             item.material_->double_sided_ != opaque_double_sided) {
             opaque_model = item.material_->shading_;
@@ -190,6 +212,112 @@ RendererStats Renderer::render(rhi::CommandList& commands, rhi::Extent2D extent,
     drawTransparentSkinnedItems(commands, stats);
 
     return stats;
+}
+
+void Renderer::setInstancingEnabled(bool enabled) noexcept {
+    instancing_enabled_ = enabled;
+}
+
+bool Renderer::instancingEnabled() const noexcept {
+    return instancing_enabled_;
+}
+
+void Renderer::ensureInstanceCapacity(std::uint32_t instance_count) {
+    if (instance_count <= instance_capacity_) {
+        return;
+    }
+    std::uint32_t capacity = std::max(instance_capacity_, kInstanceCapacityInitial);
+    while (capacity < instance_count) {
+        capacity *= 2;
+    }
+    // 重建两个帧槽的实例缓冲；旧缓冲由 GPU 空闲时回收（帧边界外的旧引用已提交完毕）
+    device_.waitIdle();
+    const std::vector<std::byte> placeholder(static_cast<std::size_t>(capacity) *
+                                             sizeof(glm::mat4));
+    for (auto& buffer : instance_buffers_) {
+        rhi::BufferDesc desc{};
+        desc.usage_ = rhi::BufferUsage::Vertex;
+        desc.data_ = placeholder;
+        desc.dynamic_ = true;
+        buffer = device_.createBuffer(desc);
+    }
+    instance_capacity_ = capacity;
+    OW_LOG_INFO("实例缓冲扩容：{} 个实例（{} KB）", capacity,
+                (capacity * sizeof(glm::mat4)) / 1024);
+}
+
+void Renderer::buildInstanceBatches() {
+    instance_groups_.clear();
+    item_in_batch_.assign(opaque_items_.size(), false);
+    if (!instancing_enabled_ || opaque_items_.size() < 2) {
+        return;
+    }
+
+    instance_keys_.clear();
+    for (const DrawItem& item : opaque_items_) {
+        instance_keys_.push_back(
+            {reinterpret_cast<std::uintptr_t>(item.mesh_),
+             reinterpret_cast<std::uintptr_t>(item.material_)});
+    }
+    buildInstanceGroups(instance_keys_, 2, instance_groups_);
+    if (instance_groups_.empty()) {
+        return;
+    }
+
+    std::size_t total = 0;
+    for (const InstanceGroup& group : instance_groups_) {
+        total += group.items_.size();
+    }
+    ensureInstanceCapacity(static_cast<std::uint32_t>(total));
+    instance_matrices_.resize(total);
+    std::size_t cursor = 0;
+    for (InstanceGroup& group : instance_groups_) {
+        group.start_ = cursor;
+        for (const std::size_t item_index : group.items_) {
+            instance_matrices_[cursor++] = opaque_items_[item_index].model_;
+            item_in_batch_[item_index] = true;
+        }
+    }
+    instance_buffers_[device_.frameSlot()]->updateRange(
+        std::as_bytes(std::span(instance_matrices_)), 0);
+}
+
+void Renderer::drawInstancedBatches(rhi::CommandList& commands, RendererStats& stats) {
+    if (instance_groups_.empty()) {
+        return;
+    }
+    rhi::Buffer& instance_buffer = *instance_buffers_[device_.frameSlot()];
+    bool pipeline_bound = false;
+    ShadingModel bound_model = ShadingModel::Lambert;
+    bool bound_double_sided = false;
+    for (const InstanceGroup& group : instance_groups_) {
+        if (group.items_.empty()) {
+            continue;
+        }
+        const DrawItem& first = opaque_items_[group.items_.front()];
+        const Material& material = *first.material_;
+        if (!pipeline_bound || material.shading_ != bound_model ||
+            material.double_sided_ != bound_double_sided) {
+            const auto& set = instanced_pipelines_[static_cast<std::size_t>(material.shading_)];
+            commands.bindPipeline(material.double_sided_ ? *set.double_ : *set.single_);
+            bound_model = material.shading_;
+            bound_double_sided = material.double_sided_;
+            pipeline_bound = true;
+        }
+        commands.bindUniformBuffer(*frame_uniforms_[device_.frameSlot()]);
+        commands.bindVertexBuffer(first.mesh_->vertexBuffer());
+        commands.bindIndexBuffer(first.mesh_->indexBuffer());
+        commands.bindInstanceBuffer(
+            instance_buffer,
+            static_cast<std::uint32_t>(group.start_ * sizeof(glm::mat4)));
+        const PushConstants push = makePushConstants(material, glm::mat4(1.0f));
+        commands.pushConstants(&push, static_cast<std::uint32_t>(sizeof(push)));
+        bindMaterialTextures(commands, material);
+        commands.drawIndexedInstanced(first.mesh_->indexCount(),
+                                      static_cast<std::uint32_t>(group.items_.size()));
+        ++stats.draw_calls_;
+        stats.opaque_ += static_cast<std::uint32_t>(group.items_.size());
+    }
 }
 
 void Renderer::setSunDirection(const glm::vec3& direction) noexcept {
@@ -719,6 +847,56 @@ void Renderer::createPipelines(rhi::Device& device, std::string_view shader_dir)
         skinned_pipeline_double_ = device.createPipeline(make_skinned_desc(false, false));
         skinned_transparent_ = device.createPipeline(make_skinned_desc(false, true));
         skinned_transparent_culled_ = device.createPipeline(make_skinned_desc(true, true));
+    }
+
+    // 实例化：顶点属性 binding 0，实例模型矩阵 4 列走 binding 1（PER_INSTANCE）
+    {
+        const std::vector<std::byte> instanced_vertex =
+            readBinaryFile(std::format("{}/instanced.vert.spv", shader_dir));
+        const std::vector<std::byte> instanced_fragment =
+            readBinaryFile(std::format("{}/object.frag.spv", shader_dir));
+        const rhi::VertexAttribute instanced_attributes[] = {
+            {.location_ = 0,
+             .offset_ = static_cast<std::uint32_t>(offsetof(Vertex, position_)),
+             .componentCount_ = 3},
+            {.location_ = 1,
+             .offset_ = static_cast<std::uint32_t>(offsetof(Vertex, normal_)),
+             .componentCount_ = 3},
+            {.location_ = 2,
+             .offset_ = static_cast<std::uint32_t>(offsetof(Vertex, uv_)),
+             .componentCount_ = 2},
+            {.location_ = 3,
+             .offset_ = static_cast<std::uint32_t>(offsetof(Vertex, color_)),
+             .componentCount_ = 3},
+            {.location_ = 4, .offset_ = 0, .componentCount_ = 4, .binding_ = 1},
+            {.location_ = 5, .offset_ = 16, .componentCount_ = 4, .binding_ = 1},
+            {.location_ = 6, .offset_ = 32, .componentCount_ = 4, .binding_ = 1},
+            {.location_ = 7, .offset_ = 48, .componentCount_ = 4, .binding_ = 1},
+        };
+        const auto make_instanced_desc = [&](bool cull_back) {
+            rhi::PipelineDesc desc{};
+            desc.vertexShader_ = instanced_vertex;
+            desc.fragmentShader_ = instanced_fragment;
+            desc.vertexLayout_ = {.stride_ = static_cast<std::uint32_t>(sizeof(Vertex)),
+                                  .attributes_ = instanced_attributes,
+                                  .instance_stride_ =
+                                      static_cast<std::uint32_t>(sizeof(glm::mat4))};
+            desc.depthTest_ = true;
+            desc.depthWrite_ = true;
+            desc.cullBack_ = cull_back;
+            desc.pushConstantSize_ = static_cast<std::uint32_t>(sizeof(PushConstants));
+            desc.pushConstantsToFragment_ = true;
+            desc.uniformBuffer_ = true;
+            desc.texture_ = true;
+            if (scene_format_.has_value()) {
+                desc.color_format_ = *scene_format_;
+            }
+            return desc;
+        };
+        for (InstancedPipelineSet& set : instanced_pipelines_) {
+            set.single_ = device.createPipeline(make_instanced_desc(true));
+            set.double_ = device.createPipeline(make_instanced_desc(false));
+        }
     }
 }
 

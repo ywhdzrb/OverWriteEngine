@@ -42,12 +42,14 @@ struct VertexAttribute {
     std::uint32_t offset_ = 0;          // 字节偏移
     std::uint32_t componentCount_ = 3;  // 1..4
     VertexFormat format_ = VertexFormat::Float;
+    std::uint32_t binding_ = 0;  // 0 = 顶点缓冲，1 = 实例缓冲
 };
 
-// 顶点布局（单缓冲绑定）
+// 顶点布局：binding 0 = 顶点缓冲（PER_VERTEX），binding 1 = 实例缓冲（PER_INSTANCE，可选）
 struct VertexLayout {
     std::uint32_t stride_ = 0;
     std::span<const VertexAttribute> attributes_{};
+    std::uint32_t instance_stride_ = 0;  // >0 时启用实例缓冲；实例属性 binding_ 须为 1
 };
 
 // 缓冲用途：Uniform 缓冲由渲染器每帧写入（配合 Device::frameSlot 双缓冲避免写冲突）
@@ -212,6 +214,9 @@ public:
 
     virtual void bindPipeline(Pipeline& pipeline) = 0;
     virtual void bindVertexBuffer(Buffer& buffer) = 0;
+    // binding 1：实例缓冲（PER_INSTANCE）；管线须声明 instance_stride_。
+    // offset 为实例数据起始字节偏移（每批次一段连续实例数据）
+    virtual void bindInstanceBuffer(Buffer& buffer, std::uint32_t offset = 0) = 0;
     virtual void bindIndexBuffer(Buffer& buffer) = 0;
     // set 0 binding 0：帧级 uniform 缓冲（须在 bindPipeline 之后调用）
     virtual void bindUniformBuffer(Buffer& buffer) = 0;
@@ -224,6 +229,9 @@ public:
     // 推送常量：大小上限由后端保证（当前后端保底 128 字节）
     virtual void pushConstants(const void* data, std::uint32_t size) = 0;
     virtual void drawIndexed(std::uint32_t index_count) = 0;
+    // 实例化绘制：一次绘制 instance_count 份几何，实例属性由 binding 1 提供
+    virtual void drawIndexedInstanced(std::uint32_t index_count,
+                                      std::uint32_t instance_count) = 0;
     // 非索引绘制（全屏三角形等无顶点缓冲的几何）
     virtual void draw(std::uint32_t vertex_count) = 0;
 

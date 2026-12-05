@@ -1,0 +1,234 @@
+// 实例化渲染示例：1600 个共享网格+材质的球体 + 三级 LOD。
+// 运行：ow_instancing_demo [--frames N] [--no-validation]
+// 操作：ESC 退出；I 键切换实例化（对比 draw call）。
+// 验证点：开启实例化后 draw call 从数千降到个位数（HUD/日志可见）。
+
+#include <ow/debug/overlay.hpp>
+#include <ow/gfx/camera.hpp>
+#include <ow/gfx/material.hpp>
+#include <ow/gfx/mesh.hpp>
+#include <ow/gfx/mesh_component.hpp>
+#include <ow/gfx/platform.hpp>
+#include <ow/gfx/renderer.hpp>
+#include <ow/gfx/window.hpp>
+#include <ow/input.hpp>
+#include <ow/log.hpp>
+#include <ow/rhi/rhi.hpp>
+#include <ow/rhi/vulkan.hpp>
+#include <ow/scene/scene.hpp>
+#include <ow_engine.hpp>
+
+#include <imgui.h>
+
+#include <glm/glm.hpp>
+#include <glm/gtc/matrix_transform.hpp>
+
+#include <algorithm>
+#include <chrono>
+#include <cmath>
+#include <cstdio>
+#include <cstdlib>
+#include <format>
+#include <memory>
+#include <string>
+#include <string_view>
+#include <thread>
+#include <vector>
+
+#ifndef OW_SHADER_DIR
+#error "OW_SHADER_DIR 未定义：请通过 CMake 构建"
+#endif
+
+namespace {
+
+struct Options {
+    int frames = 0;
+    bool validation = true;
+    bool instancing = true;
+    int entity_count = 1600;
+};
+
+Options parseOptions(int argc, char** argv) {
+    Options options;
+    for (int i = 1; i < argc; ++i) {
+        const std::string_view arg(argv[i]);
+        if (arg == "--frames" && i + 1 < argc) {
+            options.frames = std::atoi(argv[++i]);
+        } else if (arg == "--no-validation") {
+            options.validation = false;
+        } else if (arg == "--count" && i + 1 < argc) {
+            options.entity_count = std::max(1, std::atoi(argv[++i]));
+        } else if (arg == "--no-instancing") {
+            options.instancing = false;
+        } else if (arg == "--help") {
+            std::printf("用法：ow_instancing_demo [--count N] [--frames N] [--no-validation]\n");
+            std::exit(0);
+        }
+    }
+    return options;
+}
+
+} // namespace
+
+int main(int argc, char** argv) {
+    const Options options = parseOptions(argc, argv);
+
+    ow::gfx::Platform platform;
+    ow::gfx::Window window("OverWriteEngine 实例化渲染", 1280, 720);
+    const std::unique_ptr<ow::rhi::Device> device = ow::rhi::createVulkanDevice({
+        .native_window_ = window.nativeHandle(),
+        .enable_validation_ = options.validation,
+    });
+    device->setClearColor({.red_ = 0.05f, .green_ = 0.06f, .blue_ = 0.085f, .alpha_ = 1.0f});
+
+    ow::gfx::Camera camera;
+    camera.setPerspective(55.0f, 0.1f, 300.0f);
+    camera.bindToWindow(window);
+
+    // 三级 LOD 球体（共享资产）+ 单一材质：所有实例可分到少量批次
+    const auto sphere_high = ow::gfx::Mesh::createSphere(*device, 0.42f, 16, 10);
+    const auto sphere_mid = ow::gfx::Mesh::createSphere(*device, 0.42f, 8, 5);
+    const auto sphere_low = ow::gfx::Mesh::createSphere(*device, 0.42f, 5, 3);
+
+    const auto material = std::make_shared<ow::gfx::Material>();
+    material->shading_ = ow::gfx::ShadingModel::Pbr;
+    material->base_color_ = glm::vec3(0.42f, 0.68f, 0.55f);
+    material->metallic_ = 0.15f;
+    material->roughness_ = 0.55f;
+
+    ow::scene::Scene scene;
+
+    // 地面
+    const auto ground_mesh = ow::gfx::Mesh::createCheckerboard(*device, 120.0f, 60);
+    const auto ground_material = std::make_shared<ow::gfx::Material>();
+    ground_material->base_color_ = glm::vec3(0.3f, 0.32f, 0.38f);
+    ground_material->specular_ = 0.08f;
+    ground_material->shininess_ = 12.0f;
+    ground_material->uv_scale_ = glm::vec2(24.0f);
+    const auto ground = scene.createEntity();
+    scene.getEntity(ground)->add<ow::gfx::MeshComponent>(ground_mesh, ground_material, "ground",
+                                                         "ground");
+
+    const auto populate = [&](int count) {
+        const int columns = static_cast<int>(std::ceil(std::sqrt(static_cast<double>(count))));
+        const float spacing = 1.6f;
+        const float half = static_cast<float>(columns - 1) * spacing * 0.5f;
+        for (int i = 0; i < count; ++i) {
+            const int x = i % columns;
+            const int z = i / columns;
+            const auto handle = scene.createEntity();
+            ow::scene::Entity* entity = scene.getEntity(handle);
+            entity->transform().position_ =
+                glm::vec3(static_cast<float>(x) * spacing - half, 0.42f,
+                          static_cast<float>(z) * spacing - half);
+            auto& component = entity->add<ow::gfx::MeshComponent>();
+            component.mesh_ = sphere_high;
+            component.material_ = material;
+            component.lod_meshes_ = {sphere_high, sphere_mid, sphere_low};
+            component.lod_max_distances_ = {20.0f, 34.0f, 1000.0f};
+        }
+    };
+    populate(options.entity_count);
+
+    ow::gfx::Renderer renderer(*device, OW_SHADER_DIR);
+    renderer.setInstancingEnabled(options.instancing);
+    renderer.setSunDirection(glm::normalize(glm::vec3{-0.45f, 0.9f, 0.3f}));
+    renderer.setSunColor({1.0f, 0.95f, 0.86f}, 1.4f);
+    renderer.setAmbient({0.24f, 0.27f, 0.33f});
+
+    ow::input::Input input;
+
+    std::unique_ptr<ow::debug::DebugOverlay> overlay;
+    try {
+        overlay = std::make_unique<ow::debug::DebugOverlay>(*device, window);
+        overlay->setVisible(false);
+        overlay->setHud([&]() {
+            auto* draw = ImGui::GetBackgroundDrawList();
+            const std::string line = std::format(
+                "实体 {} | 实例化 {} | 上次 draw call：见日志/帧统计",
+                scene.entityCount(), renderer.instancingEnabled() ? "开" : "关");
+            draw->AddText({20.0f, 18.0f}, IM_COL32(255, 255, 255, 235), line.c_str());
+            draw->AddText({20.0f, 44.0f}, IM_COL32(190, 200, 215, 210),
+                          "I 切换实例化 | Esc 退出");
+        });
+    } catch (const std::exception& error) {
+        OW_LOG_WARN("调试 UI 不可用：{}", error.what());
+    }
+
+    const auto start_time = std::chrono::steady_clock::now();
+    auto last_time = start_time;
+    auto fps_window = start_time;
+    int frames_since_log = 0;
+    double last_draw_calls = 0.0;
+    int frame = 0;
+
+    while (!window.closeRequested()) {
+        input.beginFrame();
+        ow::gfx::WindowEvent event;
+        while (window.pollEvent(event)) {
+            input.processEvent(event);
+        }
+        if (input.keyPressed(ow::input::Key::Escape)) {
+            window.requestClose();
+            break;
+        }
+        if (input.keyPressed(ow::input::Key::I)) {
+            renderer.setInstancingEnabled(!renderer.instancingEnabled());
+            OW_LOG_INFO("实例化已{}", renderer.instancingEnabled() ? "开启" : "关闭");
+        }
+
+        const auto now = std::chrono::steady_clock::now();
+        float delta_seconds = std::chrono::duration<float>(now - last_time).count();
+        last_time = now;
+        delta_seconds = std::clamp(delta_seconds, 0.0f, 0.1f);
+        (void)delta_seconds;
+
+        const float seconds = std::chrono::duration<float>(now - start_time).count();
+        const float angle = seconds * 0.12f;
+        camera.setPosition({std::sin(angle) * 34.0f, 20.0f, std::cos(angle) * 34.0f});
+        camera.setTarget({0.0f, 1.0f, 0.0f});
+
+        if (!device->beginFrame()) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(8));
+            continue;
+        }
+        renderer.renderShadow(device->commandList(), scene, {0.0f, 0.0f, 0.0f}, 42.0f);
+        device->beginSwapchainPass();
+        if (overlay) {
+            overlay->beginFrame();
+        }
+        const ow::gfx::RendererStats stats =
+            renderer.render(device->commandList(), device->extent(), scene, camera);
+        if (overlay) {
+            const float elapsed = std::chrono::duration<float>(now - fps_window).count();
+            overlay->setStats({.fps_ = elapsed > 0.0f ? frames_since_log / elapsed : 0.0f,
+                               .frame_ms_ = delta_seconds * 1000.0f,
+                               .draw_calls_ = stats.draw_calls_,
+                               .entity_count_ = static_cast<std::uint32_t>(scene.entityCount())});
+            overlay->endFrame(device->commandList());
+        }
+        device->endSwapchainPass();
+        device->endFrame();
+
+        last_draw_calls = stats.draw_calls_;
+        ++frame;
+        ++frames_since_log;
+        const float elapsed = std::chrono::duration<float>(now - fps_window).count();
+        if (elapsed >= 2.0f) {
+            OW_LOG_INFO("FPS {:.1f} | 实体 {} | 实例化 {} | draw call {} | 实例 {}",
+                        frames_since_log / elapsed, scene.entityCount(),
+                        renderer.instancingEnabled() ? "开" : "关",
+                        static_cast<int>(last_draw_calls),
+                        static_cast<int>(stats.opaque_));
+            fps_window = now;
+            frames_since_log = 0;
+        }
+        if (options.frames > 0 && frame >= options.frames) {
+            break;
+        }
+    }
+
+    overlay.reset();
+    device->waitIdle();
+    return 0;
+}

@@ -36,7 +36,8 @@ void AsyncLoader::submit(Work work, Complete complete) {
         return;
     }
 
-    scheduler_.submit([this, request] {
+    // 句柄有意丢弃：完成状态由 in_flight_/ready_ 自行跟踪，无需等待
+    [[maybe_unused]] const TaskHandle handle = scheduler_.submit([this, request] {
         try {
             request->work();
         } catch (...) {
