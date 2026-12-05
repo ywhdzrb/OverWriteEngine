@@ -29,6 +29,7 @@
 #include "ow/gfx/platform.hpp"
 #include "ow/gfx/renderer.hpp"
 #include "ow/gfx/sdf.hpp"
+#include "ow/gfx/texture.hpp"
 #include "ow/gfx/window.hpp"
 #include "ow/rhi/rhi.hpp"
 #include "ow/rhi/vulkan.hpp"
@@ -438,6 +439,93 @@ int main() {
                     near_cube_pixels.size());
         check(diff_red > 0.5, "累积 GI 经材质进入最终画面");
         check(diff_red > diff_green + 0.2, "进入画面的 GI 保留红盒反照率色调");
+
+        // 8. SDF 距离钳制对 GI/AO 的影响（同一帧，钳制 2m vs 未钳制）
+        {
+            const gfx::SdfVolume volume_clamped =
+                gfx::buildSceneSdf(instances, sdf_min, sdf_max, 48, 2.0f);
+            const std::size_t corner = 0;  // 远角体素应被钳制
+            std::printf("[INFO] 钳制对比：远角距离 %.2f -> %.2f\n",
+                        volume.pixels_[corner * 4U], volume_clamped.pixels_[corner * 4U]);
+            check(volume_clamped.pixels_[corner * 4U] < volume.pixels_[corner * 4U],
+                  "距离钳制确实改变远景体素");
+
+            rhi::TextureDesc clamp_desc{};
+            clamp_desc.size_ = {48, 48};
+            clamp_desc.format_ = rhi::TextureFormat::Rgba32Float;
+            clamp_desc.volume_ = true;
+            clamp_desc.depth_ = 48;
+            clamp_desc.generateMipmaps_ = false;
+            const auto make_sdf_texture = [&](const gfx::SdfVolume& source) {
+                clamp_desc.pixels_ = std::as_bytes(std::span(source.pixels_));
+                return std::make_shared<gfx::Texture>(device->createTexture(clamp_desc));
+            };
+            const auto tex_diag = make_sdf_texture(volume);
+            const auto tex_clamped = make_sdf_texture(volume_clamped);
+
+            gfx::GiPass clamp_diag_gi(*device, OW_SHADER_DIR, {kSize, kSize});
+            gfx::GiPass clamp_clamped_gi(*device, OW_SHADER_DIR, {kSize, kSize});
+            const glm::mat4 vp = camera.projectionMatrix() * camera.viewMatrix();
+            device->beginFrame();
+            {
+                rhi::CommandList& cmd = device->commandList();
+                rhi::RenderTarget* targets[] = {color_target.get()};
+                rhi::RenderPassDesc pass{};
+                pass.color_targets_ = targets;
+                pass.depth_target_ = depth_target.get();
+                cmd.beginPass(pass);
+                (void)renderer.render(cmd, {kSize, kSize}, scene, camera);
+                cmd.endPass();
+                clamp_diag_gi.render(cmd, *depth_target, tex_diag->rhiTexture(), sdf_min,
+                                     sdf_max - sdf_min, vp, camera.position());
+                clamp_clamped_gi.render(cmd, *depth_target, tex_clamped->rhiTexture(), sdf_min,
+                                        sdf_max - sdf_min, vp, camera.position());
+            }
+            device->endFrame();
+            device->waitIdle();
+            const std::vector<std::byte> gi_diag =
+                readTextureData(*device, clamp_diag_gi.current());
+            const std::vector<std::byte> gi_clamped_pixels =
+                readTextureData(*device, clamp_clamped_gi.current());
+            double gi_error = 0.0;
+            for (const std::uint32_t index : near_cube_pixels) {
+                gi_error += std::abs(giChannel(gi_diag, index, 0) -
+                                     giChannel(gi_clamped_pixels, index, 0));
+            }
+            gi_error /= static_cast<double>(near_cube_pixels.size());
+
+            const auto render_ao = [&](const std::shared_ptr<gfx::Texture>& texture) {
+                renderer.setSceneSdf(texture, sdf_min, sdf_max);
+                device->beginFrame();
+                {
+                    rhi::CommandList& cmd = device->commandList();
+                    rhi::RenderTarget* targets[] = {color_target.get()};
+                    rhi::RenderPassDesc pass{};
+                    pass.color_targets_ = targets;
+                    pass.depth_target_ = depth_target.get();
+                    cmd.beginPass(pass);
+                    (void)renderer.render(cmd, {kSize, kSize}, scene, camera);
+                    cmd.endPass();
+                }
+                device->endFrame();
+                device->waitIdle();
+                return readTextureData(*device, *color_target);
+            };
+            const std::vector<std::byte> ao_diag = render_ao(tex_diag);
+            const std::vector<std::byte> ao_clamped = render_ao(tex_clamped);
+            double ao_error = 0.0;
+            for (const std::uint32_t index : near_cube_pixels) {
+                ao_error += std::abs(channel(ao_diag, index, 0) - channel(ao_clamped, index, 0)) +
+                            std::abs(channel(ao_diag, index, 1) - channel(ao_clamped, index, 1)) +
+                            std::abs(channel(ao_diag, index, 2) - channel(ao_clamped, index, 2));
+            }
+            ao_error /= static_cast<double>(near_cube_pixels.size()) * 3.0;
+            renderer.clearSceneSdf();
+            std::printf("[INFO] SDF 钳制 2m：GI 平均误差 %.3f/255，AO 平均误差 %.3f/255\n",
+                        gi_error, ao_error);
+            check(gi_error < 1.0, "SDF 钳制 2m 对 GI 影响有界（<1/255）");
+            check(ao_error < 1.0, "SDF 钳制 2m 对 AO 影响有界（<1/255）");
+        }
 
         // 5. 相机横移 + 重投影：对比历史对齐与不对齐
         gfx::GiPass gi_reprojected(*device, OW_SHADER_DIR, {kSize, kSize});
