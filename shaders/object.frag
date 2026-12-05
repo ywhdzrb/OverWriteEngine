@@ -93,14 +93,16 @@ float bayer8x8(vec2 position) {
 }
 
 void main() {
-    // LOD dither 过渡：近级按 fade 概率丢弃、远级按 1-fade 丢弃（互补，无重叠）
-    if (pc.params2.y >= 0.0) {
+    // LOD dither 过渡：近级 z=fade、远级 z=-1-fade（互补丢弃，互不重叠）
+    if (pc.params2.z > -2.5) {
+        const bool second = pc.params2.z < -0.5;
+        const float fade = second ? (-1.0 - pc.params2.z) : pc.params2.z;
         const float threshold = bayer8x8(gl_FragCoord.xy);
-        if (pc.params2.z < 0.5) {
-            if (threshold < pc.params2.y) {
+        if (second) {
+            if (threshold >= fade) {
                 discard;
             }
-        } else if (threshold >= pc.params2.y) {
+        } else if (threshold < fade) {
             discard;
         }
     }

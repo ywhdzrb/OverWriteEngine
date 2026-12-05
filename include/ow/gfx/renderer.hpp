@@ -90,6 +90,9 @@ public:
         float radius_ = 1000.0f;
         std::shared_ptr<Texture> radiance_;
         std::shared_ptr<Texture> irradiance_;  // 可空：回退用 radiance
+        // true = captureEnvironmentProbe 生成的 cube（set7 samplerCube 采样）；
+        // false = equirect 环境贴图（覆盖 set4/5，旧路径）
+        bool cube_ = false;
     };
     void addEnvironmentProbe(EnvironmentProbe probe);
     void clearEnvironmentProbes();
@@ -251,9 +254,13 @@ private:
     std::shared_ptr<Texture> environment_texture_;
     std::shared_ptr<Texture> irradiance_texture_;
     std::vector<EnvironmentProbe> environment_probes_;
+    // 无 cube 探针时的 fallback（全白 1x1 cube），保证 set7 始终有效
+    std::shared_ptr<Texture> probe_fallback_cube_;
     // 最近探针环境选择；无匹配时回退全局环境（可能为空）
     [[nodiscard]] std::pair<Texture*, Texture*> selectEnvironment(
         const glm::vec3& world_position) const noexcept;
+    // 最近 cube 探针（仅 cube_=true 的探针）；无匹配返回 nullptr
+    [[nodiscard]] Texture* selectProbeCube(const glm::vec3& world_position) const noexcept;
     std::unique_ptr<rhi::RenderTarget> shadow_target_;
     std::unique_ptr<rhi::Pipeline> shadow_pipeline_;
     // Toon 几何描边（inverted hull，双面挤出外壳）：逐物体与实例化两条管线

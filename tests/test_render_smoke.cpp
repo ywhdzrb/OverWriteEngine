@@ -769,7 +769,8 @@ int main() {
             renderer.addEnvironmentProbe({.position_ = {0.0f, 0.0f, 0.0f},
                                           .radius_ = 5.0f,
                                           .radiance_ = probe_texture,
-                                          .irradiance_ = probe_texture});
+                                          .irradiance_ = probe_texture,
+                                          .cube_ = true});
             ow::gfx::Camera capture_camera;
             capture_camera.setPerspective(45.0f, 0.1f, 100.0f);
             capture_camera.setAspectRatio(1.0f);
@@ -833,36 +834,39 @@ int main() {
             const auto dir_depth = device->createRenderTarget(dir_depth_desc);
             const auto directional_probe = renderer.captureEnvironmentProbe(
                 directional_scene, glm::vec3(0.0f), *dir_color, *dir_depth, 128);
-            std::vector<std::byte> equirect_pixels;
-            device->readTexture(directional_probe->rhiTexture(), equirect_pixels);
-            const auto equirect_pixel = [&](int x, int y) {
-                const std::size_t index = (static_cast<std::size_t>(y) * 256 + x) * 4;
-                return std::array<int, 3>{static_cast<int>(equirect_pixels[index]),
-                                          static_cast<int>(equirect_pixels[index + 1]),
-                                          static_cast<int>(equirect_pixels[index + 2])};
+            // GPU 6 面渲染：读回 cube 六层，层中心应对应各自方向的彩色立方体
+            std::vector<std::byte> cube_pixels;
+            device->readTexture(directional_probe->rhiTexture(), cube_pixels);
+            constexpr std::uint32_t kFaceSize = 128;
+            constexpr std::size_t kLayerBytes =
+                static_cast<std::size_t>(kFaceSize) * kFaceSize * 4;
+            const auto face_center = [&](std::uint32_t face) {
+                const std::size_t offset = face * kLayerBytes +
+                                           (static_cast<std::size_t>(kFaceSize / 2) *
+                                                kFaceSize +
+                                            kFaceSize / 2) *
+                                               4;
+                return std::array<int, 3>{static_cast<int>(cube_pixels[offset]),
+                                          static_cast<int>(cube_pixels[offset + 1]),
+                                          static_cast<int>(cube_pixels[offset + 2])};
             };
-            // 方向 → equirect 像素：+X(u=0.5,v=0.5), -X(u=0/1), +Z(0.75), -Z(0.25),
-            // +Y(v=0 顶部), -Y(v=1 底部)
-            const auto px_x = equirect_pixel(128, 64);
-            const auto px_neg_x = equirect_pixel(2, 64);
-            const auto px_z = equirect_pixel(192, 64);
-            const auto px_neg_z = equirect_pixel(64, 64);
-            const auto px_y = equirect_pixel(128, 2);
-            const auto px_neg_y = equirect_pixel(128, 126);
-            check(px_x[0] > px_x[1] + 30 && px_x[0] > px_x[2] + 30, "capture +X 面为红色");
-            check(px_neg_x[1] > px_neg_x[0] + 30 && px_neg_x[1] > px_neg_x[2] + 30,
-                  "capture -X 面为绿色");
-            check(px_z[1] > px_z[0] + 30 && px_z[2] > px_z[0] + 30, "capture +Z 面为青色");
-            check(px_neg_z[0] > px_neg_z[1] + 30 && px_neg_z[2] > px_neg_z[1] + 30,
-                  "capture -Z 面为品红");
-            check(px_y[2] > px_y[0] + 30 && px_y[2] > px_y[1] + 30, "capture +Y 面为蓝色");
-            check(px_neg_y[0] > px_neg_y[2] + 30 && px_neg_y[1] > px_neg_y[2] + 30,
-                  "capture -Y 面为黄色");
-            std::printf("[OK] render_smoke 探针方向编码：+X(%d,%d,%d) -X(%d,%d,%d) "
-                        "+Z(%d,%d,%d) -Z(%d,%d,%d) +Y(%d,%d,%d) -Y(%d,%d,%d)\n",
-                        px_x[0], px_x[1], px_x[2], px_neg_x[0], px_neg_x[1], px_neg_x[2],
-                        px_z[0], px_z[1], px_z[2], px_neg_z[0], px_neg_z[1], px_neg_z[2],
-                        px_y[0], px_y[1], px_y[2], px_neg_y[0], px_neg_y[1], px_neg_y[2]);
+            // 层顺序：+X,-X,+Y,-Y,+Z,-Z；颜色：红/绿/蓝/黄/青/品红
+            const auto f0 = face_center(0);
+            const auto f1 = face_center(1);
+            const auto f2 = face_center(2);
+            const auto f3 = face_center(3);
+            const auto f4 = face_center(4);
+            const auto f5 = face_center(5);
+            check(f0[0] > f0[1] + 30 && f0[0] > f0[2] + 30, "cube +X 面中心为红色");
+            check(f1[1] > f1[0] + 30 && f1[1] > f1[2] + 30, "cube -X 面中心为绿色");
+            check(f2[2] > f2[0] + 30 && f2[2] > f2[1] + 30, "cube +Y 面中心为蓝色");
+            check(f3[0] > f3[2] + 30 && f3[1] > f3[2] + 30, "cube -Y 面中心为黄色");
+            check(f4[1] > f4[0] + 30 && f4[2] > f4[0] + 30, "cube +Z 面中心为青色");
+            check(f5[0] > f5[1] + 30 && f5[2] > f5[1] + 30, "cube -Z 面中心为品红");
+            std::printf("[OK] render_smoke 探针方向编码（GPU cube）：+X(%d,%d,%d) "
+                        "-X(%d,%d,%d) +Y(%d,%d,%d) -Y(%d,%d,%d) +Z(%d,%d,%d) -Z(%d,%d,%d)\n",
+                        f0[0], f0[1], f0[2], f1[0], f1[1], f1[2], f2[0], f2[1], f2[2],
+                        f3[0], f3[1], f3[2], f4[0], f4[1], f4[2], f5[0], f5[1], f5[2]);
         }
 
         // 透明实例：2 个重叠的半透明红色立方体，像素应为背景与物体色的混合

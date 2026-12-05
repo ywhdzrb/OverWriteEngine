@@ -92,6 +92,17 @@ Renderer::Renderer(rhi::Device& device, std::string_view shader_dir,
 
     ensureInstanceCapacity(kInstanceCapacityInitial);
     ensureTransparentInstanceCapacity(1024);
+    // 探针 fallback cube：全白 1x1（无 cube 探针时绑定 set7，避免未绑定采样）
+    {
+        std::vector<std::byte> white_cube(6 * 4, std::byte{255});
+        rhi::TextureDesc desc{};
+        desc.size_ = {1, 1};
+        desc.format_ = rhi::TextureFormat::Rgba8Unorm;
+        desc.pixels_ = white_cube;
+        desc.cube_ = true;
+        desc.generateMipmaps_ = false;
+        probe_fallback_cube_ = std::make_shared<Texture>(device_.createTexture(desc));
+    }
     opaque_items_.reserve(256);
     transparent_items_.reserve(64);
     skinned_items_.reserve(64);
@@ -582,9 +593,19 @@ void Renderer::drawInstancedBatches(rhi::CommandList& commands, RendererStats& s
         commands.bindInstanceBuffer(
             instance_buffer,
             static_cast<std::uint32_t>(group.start_ * sizeof(InstanceTransform)));
-        const PushConstants push = makePushConstants(material, glm::mat4(1.0f));
+        PushConstants push = makePushConstants(material, glm::mat4(1.0f));
+        Texture* probe_cube = nullptr;
+        if (material.shading_ == ShadingModel::Pbr) {
+            probe_cube = selectProbeCube(glm::vec3(first.model_[3]));
+            push.params2_.w = probe_cube != nullptr ? 1.0f : 0.0f;
+        }
         commands.pushConstants(&push, static_cast<std::uint32_t>(sizeof(push)));
         bindMaterialTextures(commands, material);
+        if (material.shading_ == ShadingModel::Pbr) {
+            commands.bindTexture(probe_cube != nullptr ? probe_cube->rhiTexture()
+                                                       : probe_fallback_cube_->rhiTexture(),
+                                 rhi::TextureSlot::Probe);
+        }
         if (!environment_probes_.empty()) {
             const auto [radiance, irradiance] =
                 selectEnvironment(glm::vec3(first.model_[3]));
@@ -632,9 +653,19 @@ void Renderer::drawInstancedTransparentBatches(rhi::CommandList& commands,
         commands.bindInstanceBuffer(
             instance_buffer,
             static_cast<std::uint32_t>(group.start_ * sizeof(InstanceTransform)));
-        const PushConstants push = makePushConstants(material, glm::mat4(1.0f));
+        PushConstants push = makePushConstants(material, glm::mat4(1.0f));
+        Texture* probe_cube = nullptr;
+        if (material.shading_ == ShadingModel::Pbr) {
+            probe_cube = selectProbeCube(glm::vec3(first.model_[3]));
+            push.params2_.w = probe_cube != nullptr ? 1.0f : 0.0f;
+        }
         commands.pushConstants(&push, static_cast<std::uint32_t>(sizeof(push)));
         bindMaterialTextures(commands, material);
+        if (material.shading_ == ShadingModel::Pbr) {
+            commands.bindTexture(probe_cube != nullptr ? probe_cube->rhiTexture()
+                                                       : probe_fallback_cube_->rhiTexture(),
+                                 rhi::TextureSlot::Probe);
+        }
         if (!environment_probes_.empty()) {
             const auto [radiance, irradiance] =
                 selectEnvironment(glm::vec3(first.model_[3]));
@@ -726,6 +757,9 @@ std::pair<Texture*, Texture*> Renderer::selectEnvironment(
     Texture* irradiance = irradiance_texture_.get();
     float best_distance = std::numeric_limits<float>::max();
     for (const EnvironmentProbe& probe : environment_probes_) {
+        if (probe.cube_) {
+            continue;  // cube 探针走 set7，不覆盖 equirect 槽位
+        }
         const float distance = glm::length(probe.position_ - world_position);
         if (distance > probe.radius_ || distance >= best_distance) {
             continue;
@@ -738,78 +772,51 @@ std::pair<Texture*, Texture*> Renderer::selectEnvironment(
     return {radiance, irradiance};
 }
 
-namespace {
-// 6 面 cubemap（+X,-X,+Y,-Y,+Z,-Z）→ equirect（2*size x size）。
-// 面内基与捕获相机一致（forward/up 决定 right/up'），方向投影到面基取 uv；
-// 图像行 0 对应相机上方（readTexture 行序与渲染屏幕一致）。
-std::vector<std::byte> cubemapFacesToEquirect(
-    const std::array<std::vector<std::byte>, 6>& faces, std::uint32_t face_size) {
-    const std::uint32_t width = face_size * 2;
-    const std::uint32_t height = face_size;
-    std::vector<std::byte> equirect(static_cast<std::size_t>(width) * height * 4,
-                                    std::byte{0});
-    const glm::vec3 forwards[6] = {{1, 0, 0}, {-1, 0, 0}, {0, 1, 0},
-                                   {0, -1, 0}, {0, 0, 1}, {0, 0, -1}};
-    const glm::vec3 ups[6] = {{0, 1, 0}, {0, 1, 0}, {0, 0, 1},
-                              {0, 0, -1}, {0, 1, 0}, {0, 1, 0}};
-    glm::vec3 rights[6];
-    glm::vec3 camera_ups[6];
-    for (int face = 0; face < 6; ++face) {
-        rights[face] = glm::normalize(glm::cross(forwards[face], ups[face]));
-        camera_ups[face] = glm::cross(rights[face], forwards[face]);
-    }
-    for (std::uint32_t y = 0; y < height; ++y) {
-        const float v = (static_cast<float>(y) + 0.5f) / static_cast<float>(height);
-        const float theta = v * glm::pi<float>();
-        const float sin_theta = std::sin(theta);
-        const float cos_theta = std::cos(theta);
-        for (std::uint32_t x = 0; x < width; ++x) {
-            const float u = (static_cast<float>(x) + 0.5f) / static_cast<float>(width);
-            const float phi = (u - 0.5f) * glm::two_pi<float>();
-            const glm::vec3 direction(sin_theta * std::cos(phi), cos_theta,
-                                      sin_theta * std::sin(phi));
-            const float ax = std::abs(direction.x);
-            const float ay = std::abs(direction.y);
-            const float az = std::abs(direction.z);
-            int face = 0;
-            float major = ax;
-            if (ax >= ay && ax >= az) {
-                face = direction.x >= 0.0f ? 0 : 1;
-                major = ax;
-            } else if (ay >= az) {
-                face = direction.y >= 0.0f ? 2 : 3;
-                major = ay;
-            } else {
-                face = direction.z >= 0.0f ? 4 : 5;
-                major = az;
-            }
-            const float sc = glm::dot(direction, rights[face]) / major;
-            const float tc = glm::dot(direction, camera_ups[face]) / major;
-            const int px = std::clamp(static_cast<int>((0.5f + 0.5f * sc) * face_size), 0,
-                                      static_cast<int>(face_size) - 1);
-            const int py = std::clamp(static_cast<int>((0.5f - 0.5f * tc) * face_size), 0,
-                                      static_cast<int>(face_size) - 1);
-            const std::size_t src = (static_cast<std::size_t>(py) * face_size + px) * 4;
-            const std::size_t dst = (static_cast<std::size_t>(y) * width + x) * 4;
-            equirect[dst + 0] = faces[face][src + 0];
-            equirect[dst + 1] = faces[face][src + 1];
-            equirect[dst + 2] = faces[face][src + 2];
-            equirect[dst + 3] = faces[face][src + 3];
+Texture* Renderer::selectProbeCube(const glm::vec3& world_position) const noexcept {
+    float best_distance = std::numeric_limits<float>::max();
+    Texture* result = nullptr;
+    for (const EnvironmentProbe& probe : environment_probes_) {
+        if (!probe.cube_ || probe.radiance_ == nullptr) {
+            continue;
         }
+        const float distance = glm::length(probe.position_ - world_position);
+        if (distance > probe.radius_ || distance >= best_distance) {
+            continue;
+        }
+        best_distance = distance;
+        result = probe.radiance_.get();
     }
-    return equirect;
+    return result;
 }
-} // namespace
 
 std::shared_ptr<Texture> Renderer::captureEnvironmentProbe(
     const scene::Scene& capture_scene, const glm::vec3& position,
     rhi::RenderTarget& color_target, rhi::RenderTarget& depth_target,
     std::uint32_t face_size) {
+    (void)color_target;  // 面目标直接渲染到 cube（color 参数保留以兼容调用方接口）
+    // cube 格式与场景管线一致（面渲染附件必须匹配管线 color_format_）
+    rhi::TextureFormat capture_format = rhi::TextureFormat::Rgba8Srgb;
+    if (scene_format_.has_value()) {
+        switch (*scene_format_) {
+        case rhi::RenderTargetFormat::Bgra8Srgb:
+        case rhi::RenderTargetFormat::Bgra8Unorm:
+            capture_format = rhi::TextureFormat::Bgra8Srgb;
+            break;
+        default:
+            break;
+        }
+    }
+    rhi::TextureDesc cube_desc{};
+    cube_desc.size_ = {face_size, face_size};
+    cube_desc.format_ = capture_format;
+    cube_desc.generateMipmaps_ = false;
+    cube_desc.cube_ = true;
+    auto cube = device_.createTexture(cube_desc);
+
     const glm::vec3 forwards[6] = {{1, 0, 0}, {-1, 0, 0}, {0, 1, 0},
                                    {0, -1, 0}, {0, 0, 1}, {0, 0, -1}};
     const glm::vec3 ups[6] = {{0, 1, 0}, {0, 1, 0}, {0, 0, 1},
                               {0, 0, -1}, {0, 1, 0}, {0, 1, 0}};
-    std::array<std::vector<std::byte>, 6> faces;
     for (int face = 0; face < 6; ++face) {
         Camera camera;
         camera.setPerspective(90.0f, 0.1f, 1000.0f);
@@ -818,7 +825,8 @@ std::shared_ptr<Texture> Renderer::captureEnvironmentProbe(
         camera.setTarget(position + forwards[face]);
         camera.setUp(ups[face]);
         device_.beginFrame();
-        rhi::RenderTarget* targets[] = {&color_target};
+        const auto face_target = device_.createCubeRenderTargetFace(*cube, face);
+        rhi::RenderTarget* targets[] = {face_target.get()};
         rhi::RenderPassDesc pass{};
         pass.color_targets_ = targets;
         pass.depth_target_ = &depth_target;
@@ -828,10 +836,8 @@ std::shared_ptr<Texture> Renderer::captureEnvironmentProbe(
         device_.commandList().endPass();
         device_.endFrame();
         device_.waitIdle();
-        device_.readTexture(color_target, faces[face]);
     }
-    const std::vector<std::byte> equirect = cubemapFacesToEquirect(faces, face_size);
-    return Texture::create(device_, equirect, face_size * 2, face_size);
+    return std::make_shared<Texture>(std::move(cube));
 }
 
 void Renderer::drawSky(rhi::CommandList& commands) {
@@ -873,8 +879,9 @@ Renderer::PushConstants Renderer::makePushConstants(const Material& material,
         material.metallic_, material.roughness_,
         material.shading_ == ShadingModel::Toon ? material.rim_ : material.ao_,
         material.toon_steps_);
-    // y = LOD 过渡进度（< 0 禁用 dither），z = 远级标记；由 drawItem 覆盖
-    push.params2_ = glm::vec4(material.alpha_cutoff_, -1.0f, 0.0f, 0.0f);
+    // y = PBR 反射强度（reflectivity，pbr.frag 使用）；z = LOD 过渡进度（<0 禁用，
+    // 远级用 -1-fade 编码）；w = 探针 cube 采样标志（0/1），由 drawItem 覆盖
+    push.params2_ = glm::vec4(material.alpha_cutoff_, material.reflectivity_, -3.0f, 0.0f);
     return push;
 }
 
@@ -1270,10 +1277,19 @@ void Renderer::drawTransparentSkinnedItems(rhi::CommandList& commands, RendererS
 
 void Renderer::drawItem(rhi::CommandList& commands, const DrawItem& item) {
     PushConstants push = makePushConstants(*item.material_, item.model_);
-    push.params2_.y = item.lod_fade_;
-    push.params2_.z = item.lod_second_ ? 1.0f : 0.0f;
+    // LOD 过渡：近级 z=fade、远级 z=-1-fade（互补 dither 丢弃）
+    if (item.lod_fade_ >= 0.0f) {
+        push.params2_.z = item.lod_second_ ? (-1.0f - item.lod_fade_) : item.lod_fade_;
+    }
+    Texture* probe_cube = selectProbeCube(glm::vec3(item.model_[3]));
+    push.params2_.w = probe_cube != nullptr ? 1.0f : 0.0f;
     commands.pushConstants(&push, static_cast<std::uint32_t>(sizeof(push)));
     bindMaterialTextures(commands, *item.material_);
+    if (item.material_->shading_ == ShadingModel::Pbr) {
+        commands.bindTexture(probe_cube != nullptr ? probe_cube->rhiTexture()
+                                                   : probe_fallback_cube_->rhiTexture(),
+                             rhi::TextureSlot::Probe);
+    }
     // 探针：按绘制项位置选择最近环境（覆盖全局环境）
     if (!environment_probes_.empty()) {
         const auto [radiance, irradiance] = selectEnvironment(glm::vec3(item.model_[3]));

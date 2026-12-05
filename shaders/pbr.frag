@@ -27,6 +27,7 @@ layout(set = 2, binding = 0) uniform sampler2D normal_texture;
 layout(set = 3, binding = 0) uniform sampler2D metallic_roughness_texture;
 layout(set = 4, binding = 0) uniform sampler2D environment_texture;
 layout(set = 5, binding = 0) uniform sampler2D irradiance_texture;
+layout(set = 7, binding = 0) uniform samplerCube probe_radiance;
 
 layout(push_constant) uniform PushConstants {
     mat4 model;
@@ -136,14 +137,16 @@ float bayer8x8(vec2 position) {
 }
 
 void main() {
-    // LOD dither 过渡：近级按 fade 概率丢弃、远级按 1-fade 丢弃（互补，无重叠）
-    if (pc.params2.y >= 0.0) {
+    // LOD dither 过渡：近级 z=fade、远级 z=-1-fade（互补丢弃，互不重叠）
+    if (pc.params2.z > -2.5) {
+        const bool second = pc.params2.z < -0.5;
+        const float fade = second ? (-1.0 - pc.params2.z) : pc.params2.z;
         const float threshold = bayer8x8(gl_FragCoord.xy);
-        if (pc.params2.z < 0.5) {
-            if (threshold < pc.params2.y) {
+        if (second) {
+            if (threshold >= fade) {
                 discard;
             }
-        } else if (threshold >= pc.params2.y) {
+        } else if (threshold < fade) {
             discard;
         }
     }
@@ -183,12 +186,19 @@ void main() {
     vec3 direct = (diffuse_weight * albedo / PI + specular) * sun * ndotl;
     direct *= shadowFactor(in_world_position);
 
-    // IBL：漫反射 irradiance + 预过滤（mip 由 roughness 选择）环境反射
-    vec3 irradiance = texture(irradiance_texture, directionToEquirectUV(normal)).rgb;
+    // IBL：cube 探针（params2.w>0.5，set7）或全局 equirect 环境
     vec3 reflection = reflect(-view_dir, normal);
-    float max_lod = max(textureQueryLevels(environment_texture) - 1.0, 0.0);
-    vec3 environment = textureLod(environment_texture, directionToEquirectUV(reflection),
-                                  roughness * max_lod).rgb;
+    vec3 irradiance;
+    vec3 environment;
+    if (pc.params2.w > 0.5) {
+        irradiance = texture(probe_radiance, normal).rgb;
+        environment = texture(probe_radiance, reflection).rgb;
+    } else {
+        irradiance = texture(irradiance_texture, directionToEquirectUV(normal)).rgb;
+        float max_lod = max(textureQueryLevels(environment_texture) - 1.0, 0.0);
+        environment = textureLod(environment_texture, directionToEquirectUV(reflection),
+                                 roughness * max_lod).rgb;
+    }
     vec3 ambient_diffuse = albedo * irradiance * ambient_occlusion * (1.0 - metallic);
     vec3 ambient_specular = environment * environmentBRDF(f0, roughness, ndotv) *
                             ambient_occlusion * pc.params2.y;

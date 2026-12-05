@@ -70,6 +70,7 @@ struct BufferDesc {
 enum class TextureFormat {
     Rgba8Unorm,   // 线性数据（法线图、遮罩等）
     Rgba8Srgb,    // 颜色贴图：采样时硬件自动解码到线性空间
+    Bgra8Srgb,    // 与离屏场景颜色一致的 cube 捕获目标
     Rgba32Float,  // HDR/环境贴图（每通道 float，线性）
 };
 
@@ -81,6 +82,7 @@ enum class TextureSlot : std::uint32_t {
     Environment = 3,
     Irradiance = 4,
     Shadow = 5,
+    Probe = 6,  // set7：探针 cube（samplerCube）
 };
 
 // 清屏色（线性空间；sRGB 交换链显示时由后端编码）

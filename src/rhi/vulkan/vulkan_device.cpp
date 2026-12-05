@@ -172,6 +172,8 @@ VkFormat textureFormat(TextureFormat format) noexcept {
     switch (format) {
         case TextureFormat::Rgba8Unorm:
             return VK_FORMAT_R8G8B8A8_UNORM;
+        case TextureFormat::Bgra8Srgb:
+            return VK_FORMAT_B8G8R8A8_SRGB;
         case TextureFormat::Rgba32Float:
             return VK_FORMAT_R32G32B32A32_SFLOAT;
         case TextureFormat::Rgba8Srgb:
@@ -993,13 +995,13 @@ public:
             push_range.size = desc.pushConstantSize_;
             push_stage_flags_ = push_range.stageFlags;
 
-            // set0 = 帧 UBO；set1..6 = 材质/环境/阴影纹理槽位（同一个单 binding layout）
-            const VkDescriptorSetLayout layouts[7] = {
+            // set0 = 帧 UBO；set1..7 = 材质/环境/阴影/探针 cube 纹理槽位
+            const VkDescriptorSetLayout layouts[8] = {
                 set0_layout, set1_layout, set1_layout, set1_layout,
-                set1_layout, set1_layout, set1_layout};
+                set1_layout, set1_layout, set1_layout, set1_layout};
             VkPipelineLayoutCreateInfo layout_info{};
             layout_info.sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO;
-            layout_info.setLayoutCount = 7;
+            layout_info.setLayoutCount = 8;
             layout_info.pSetLayouts = layouts;
             if (desc.pushConstantSize_ > 0) {
                 layout_info.pushConstantRangeCount = 1;
