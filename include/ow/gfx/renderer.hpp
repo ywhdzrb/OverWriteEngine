@@ -336,11 +336,14 @@ private:
     // 复用实体/组件快照，每帧只做视锥测试与绘制项组装。Transform 每帧对比快照：
     // 未变（静态）复用缓存矩阵；变化时重算。粗剔除用实体原点球（半径含局部包围球
     // 中心偏移，旋转无关），不可见实体不构造模型矩阵（10 万动态实体只剩可见的 ~4%）。
+    // 组件/网格/材质替换由 refreshCachedItem 每帧校验并就地重算（实体指针与组件
+    // 存活由 Scene::revision 保证：增删会重建整表）。
     static constexpr std::size_t kLargeSceneThreshold = 5000;
     struct CachedItem {
         life::Handle<scene::Entity> handle_{};
         const scene::Entity* entity_ = nullptr;  // 实体存活期间稳定（revision 保证）
         const MeshComponent* mesh_component_ = nullptr;
+        const Mesh* mesh_ = nullptr;
         const Material* material_ = nullptr;
         glm::vec3 position_{0.0f};  // 构建时的 Transform 快照（未变检测）
         glm::quat rotation_{1.0f, 0.0f, 0.0f, 0.0f};
@@ -350,6 +353,10 @@ private:
         float world_radius_ = 0.0f;
         float coarse_radius_ = 0.0f;  // 实体原点粗剔除球半径（含局部中心偏移）
     };
+    // 缓存项运行时校验：组件/网格/材质被替换时就地重算快照；
+    // 返回 false 表示实体已无网格组件（跳过渲染）
+    [[nodiscard]] bool refreshCachedItem(CachedItem& item);
+
     std::vector<CachedItem> collect_cache_;
     std::size_t collect_cache_entity_count_ = 0;
     std::uint64_t collect_cache_revision_ = 0;

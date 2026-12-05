@@ -45,7 +45,8 @@ void check(bool condition, const char* what) {
 
 const std::string kDir = "/tmp/opencode/forest_stream_cells";
 constexpr float kCellSpacing = 100.0f;
-// 默认 ctest 轻量档；10 万+实体规模用 OW_FOREST_CELLS=20 OW_FOREST_FRAMES=500 手动跑
+// 默认 ctest 轻量档；10 万+实体规模用 OW_FOREST_CELLS=20 OW_FOREST_LOAD_RADIUS=2000 手动跑；
+// 百万同时加载用 OW_FOREST_CELLS=200 OW_FOREST_LOAD_RADIUS=25000 OW_FOREST_WARMUP=120
 int g_cells = 8;
 int g_frames = 1000;
 float g_load_radius = 125.0f;
@@ -247,8 +248,18 @@ int main() {
             return stats;
         };
 
-        for (int i = 0; i < 30; ++i) {
+        // 预加载/挂载预热帧数：百万规模需要更多帧让提交预算排空全部块
+        int warmup_frames = 30;
+        if (const char* env = std::getenv("OW_FOREST_WARMUP")) {
+            warmup_frames = std::max(std::atoi(env), 10);
+        }
+        for (int i = 0; i < warmup_frames; ++i) {
             render_frame(i);
+        }
+        streamer.waitAll();
+        // 队列里未提交的块继续排空（预算 4/帧），确保规模断言覆盖全部块
+        for (int i = 0; i < 40; ++i) {
+            render_frame(warmup_frames + i);
         }
         streamer.waitAll();
         const std::size_t rss_after_warmup = currentRssBytes();
@@ -256,12 +267,17 @@ int main() {
         std::vector<double> frame_ms;
         frame_ms.reserve(g_frames);
         ow::gfx::RendererStats last_stats{};
+        const bool verbose = std::getenv("OW_FOREST_VERBOSE") != nullptr;
         for (int frame = 0; frame < g_frames; ++frame) {
             const auto start = std::chrono::steady_clock::now();
             last_stats = render_frame(frame + 30);
-            frame_ms.push_back(std::chrono::duration<double, std::milli>(
-                                   std::chrono::steady_clock::now() - start)
-                                   .count());
+            const double elapsed = std::chrono::duration<double, std::milli>(
+                                       std::chrono::steady_clock::now() - start)
+                                       .count();
+            frame_ms.push_back(elapsed);
+            if (verbose) {
+                std::printf("[VERBOSE] frame %d: %.1f ms\n", frame, elapsed);
+            }
         }
         streamer.waitAll();
         // 最后一帧可能恰在分块切换间隙（旧块已卸载、新块未挂载，只剩地形）——
@@ -308,7 +324,14 @@ int main() {
         // 中位帧约 30-40ms，p95 为流送切换时的缓存重建帧（约 200ms），预算 250ms
         const double frame_budget = 250.0;
         check(p95_ms < frame_budget, "森林流送帧时 p95 在预算内");
-        check(rss_at_end < rss_after_warmup + 64u * 1024u * 1024u, "RSS 增长 < 64MB");
+        // RSS 预算随实体数缩放：收集缓存约 168B/实体 + 其他运行时开销；
+        // 固定 64MB 只适用于 10 万档，百万档缓存本身即 ~160MB
+        const double rss_budget_mb =
+            64.0 + static_cast<double>(entity_count) * 168.0 / (1024.0 * 1024.0);
+        const double rss_growth_mb =
+            static_cast<double>(rss_at_end - rss_after_warmup) / (1024.0 * 1024.0);
+        check(rss_growth_mb < rss_budget_mb,
+              "RSS 增长在实体数缩放预算内（缓存项约 168B/实体）");
         check(gpu_at_end <= gpu_after_warmup + 1024u * 1024u, "GPU 显式分配无增长");
 
         if (g_failures == 0) {

@@ -168,6 +168,49 @@ int main() {
         check(readCenterRed(*device, *color_target, pixels) > 0,
               "删除实体后缓存重建且渲染正确");
 
+        // 8. 材质替换（MeshComponent::material_ 换指针）：缓存项必须反映新材质。
+        //    Lambert 下红色材质 R 高、G 低；换回白色后 G 恢复
+        auto red_material = std::make_shared<gfx::Material>();
+        red_material->base_color_ = glm::vec3(1.0f, 0.0f, 0.0f);
+        center->get<gfx::MeshComponent>()->material_ = red_material;
+        render_frame();
+        device->readTexture(*color_target, pixels);
+        const std::size_t center_index = (32U * 64U + 32U) * 4U;
+        const int red_g = static_cast<int>(pixels[center_index + 1]);
+        check(static_cast<int>(pixels[center_index]) > 100 && red_g < 50,
+              "材质替换后缓存项使用新材质（红）");
+
+        // 9. 网格替换：换成一个位于相机背后的三角形（实体原点在屏幕中心，
+        //    新网格在 z=+100 被剔除）→ 中心变背景；换回立方体必须恢复。
+        //    恢复用例同时验证 refresh 重算了包围球（否则沿用旧网格球会误剔除）。
+        std::vector<gfx::Vertex> far_vertices(3);
+        far_vertices[0].position_ = {-1.0f, -1.0f, 100.0f};
+        far_vertices[1].position_ = {1.0f, -1.0f, 100.0f};
+        far_vertices[2].position_ = {0.0f, 1.0f, 100.0f};
+        const std::vector<std::uint32_t> far_indices = {0, 1, 2};
+        auto far_mesh =
+            std::make_shared<gfx::Mesh>(*device, far_vertices, far_indices);
+        center->get<gfx::MeshComponent>()->mesh_ = far_mesh;
+        render_frame();
+        check(readCenterRed(*device, *color_target, pixels) == 0,
+              "网格替换为相机背后网格后中心不再渲染");
+
+        center->get<gfx::MeshComponent>()->mesh_ = cube;
+        render_frame();
+        check(readCenterRed(*device, *color_target, pixels) > 0,
+              "网格换回立方体后缓存项重算包围球并恢复渲染");
+
+        // 10. 组件移除 / 重新添加
+        const bool removed = center->remove<gfx::MeshComponent>();
+        render_frame();
+        check(removed && readCenterRed(*device, *color_target, pixels) == 0,
+              "移除 MeshComponent 后缓存路径跳过该实体");
+
+        center->add<gfx::MeshComponent>(cube, center_material, "cube", "center");
+        render_frame();
+        check(readCenterRed(*device, *color_target, pixels) > 0,
+              "重新添加 MeshComponent 后缓存路径恢复渲染");
+
         if (g_failures == 0) {
             std::printf("[OK] collect_cache 全部用例通过\n");
             return 0;

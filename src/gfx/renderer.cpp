@@ -160,10 +160,47 @@ void Renderer::rebuildCollectCache(const scene::Scene& scene) {
         const float coarse_radius = (local_radius + glm::length(local_center)) * world_scale;
         const scene::Transform& transform = entity.transform();
         collect_cache_.push_back(CachedItem{
-            handle, &entity, mesh_component, material,
+            handle, &entity, mesh_component, mesh_component->mesh_.get(), material,
             transform.position_, transform.rotation_, transform.scale_,
             model, world_center, local_radius * world_scale, coarse_radius});
     });
+}
+
+bool Renderer::refreshCachedItem(CachedItem& item) {
+    if (item.entity_ == nullptr) {
+        return false;
+    }
+    const MeshComponent* mesh_component = item.entity_->get<MeshComponent>();
+    if (mesh_component == nullptr || mesh_component->mesh_ == nullptr) {
+        return false;
+    }
+    const Material* material = mesh_component->material_ != nullptr
+                                   ? mesh_component->material_.get()
+                                   : &default_material_;
+    // 快路径：组件/网格/材质均未替换
+    if (mesh_component == item.mesh_component_ && mesh_component->mesh_.get() == item.mesh_ &&
+        material == item.material_) {
+        return true;
+    }
+    // 运行时替换（低频）：就地重算该实体快照，避免整表重建
+    item.mesh_component_ = mesh_component;
+    item.mesh_ = mesh_component->mesh_.get();
+    item.material_ = material;
+    const scene::Transform& transform = item.entity_->transform();
+    item.position_ = transform.position_;
+    item.rotation_ = transform.rotation_;
+    item.scale_ = transform.scale_;
+    item.model_ = transform.matrix();
+    const glm::vec3 local_center = mesh_component->mesh_->boundsCenter();
+    const float local_radius = mesh_component->mesh_->boundsRadius();
+    item.world_center_ = glm::vec3(item.model_ * glm::vec4(local_center, 1.0f));
+    const float world_scale =
+        std::max({glm::length(glm::vec3(item.model_[0])),
+                  glm::length(glm::vec3(item.model_[1])),
+                  glm::length(glm::vec3(item.model_[2]))});
+    item.world_radius_ = local_radius * world_scale;
+    item.coarse_radius_ = (local_radius + glm::length(local_center)) * world_scale;
+    return true;
 }
 
 RendererStats Renderer::render(rhi::CommandList& commands, rhi::Extent2D extent,
@@ -208,8 +245,11 @@ RendererStats Renderer::render(rhi::CommandList& commands, rhi::Extent2D extent,
             item.transparent_ = material->transparent();
             skinned_items_.push_back(item);
         });
-        for (const CachedItem& cached : collect_cache_) {
-            if (cached.entity_ == nullptr || !cached.entity_->visible()) {
+        for (CachedItem& cached : collect_cache_) {
+            if (!refreshCachedItem(cached)) {
+                continue;
+            }
+            if (!cached.entity_->visible()) {
                 continue;
             }
             const Mesh& cached_mesh = *cached.mesh_component_->mesh_;
@@ -1681,8 +1721,11 @@ void Renderer::renderShadow(rhi::CommandList& commands, const scene::Scene& scen
         Frustum::fromMatrix(camera.projectionMatrix() * camera.viewMatrix());
     if (ensureCollectCache(scene)) {
         // 大场景：直接消费收集缓存（Transform 未变时复用矩阵，粗剔除挡住视锥外实体）
-        for (const CachedItem& cached : collect_cache_) {
-            if (cached.entity_ == nullptr || !cached.entity_->visible()) {
+        for (CachedItem& cached : collect_cache_) {
+            if (!refreshCachedItem(cached)) {
+                continue;
+            }
+            if (!cached.entity_->visible()) {
                 continue;
             }
             if (cached.material_->alpha_ < 1.0f) {
