@@ -350,10 +350,12 @@ public:
         }
         pixel_bytes_ = texturePixelBytes(desc.format_);
         cube_ = desc.cube_;
+        volume_ = desc.volume_ || desc.depth_ > 1;
+        depth_ = volume_ ? (desc.depth_ > 0 ? desc.depth_ : 1U) : 1U;
         const std::size_t layer_bytes =
             static_cast<std::size_t>(desc.size_.width_) *
             static_cast<std::size_t>(desc.size_.height_) * pixel_bytes_;
-        const std::size_t expected = layer_bytes * (cube_ ? 6U : 1U);
+        const std::size_t expected = layer_bytes * (cube_ ? 6U : 1U) * depth_;
         if (!desc.pixels_.empty() && desc.pixels_.size() < expected) {
             throw std::runtime_error("纹理像素数据长度不足");
         }
@@ -370,7 +372,7 @@ public:
         }
 
         mip_levels_ = 1;
-        if (desc.generateMipmaps_) {
+        if (desc.generateMipmaps_ && !volume_) {
             const std::uint32_t max_dimension = std::max(desc.size_.width_, desc.size_.height_);
             mip_levels_ = static_cast<std::uint32_t>(std::floor(std::log2(max_dimension))) + 1;
             // 浮点格式不一定支持 blit（mipmap 生成），不支持时退回单级
@@ -498,8 +500,8 @@ private:
     void createImage(Extent2D size, std::uint32_t mip_levels) {
         VkImageCreateInfo image_info{};
         image_info.sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO;
-        image_info.imageType = VK_IMAGE_TYPE_2D;
-        image_info.extent = {size.width_, size.height_, 1};
+        image_info.imageType = volume_ ? VK_IMAGE_TYPE_3D : VK_IMAGE_TYPE_2D;
+        image_info.extent = {size.width_, size.height_, depth_};
         image_info.mipLevels = mip_levels;
         image_info.arrayLayers = cube_ ? 6U : 1U;
         image_info.flags = cube_ ? VK_IMAGE_CREATE_CUBE_COMPATIBLE_BIT : 0U;
@@ -527,7 +529,9 @@ private:
         VkImageViewCreateInfo view_info{};
         view_info.sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO;
         view_info.image = image_;
-        view_info.viewType = cube_ ? VK_IMAGE_VIEW_TYPE_CUBE : VK_IMAGE_VIEW_TYPE_2D;
+        view_info.viewType = volume_ ? VK_IMAGE_VIEW_TYPE_3D
+                             : cube_ ? VK_IMAGE_VIEW_TYPE_CUBE
+                                     : VK_IMAGE_VIEW_TYPE_2D;
         view_info.format = format_;
         view_info.subresourceRange.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
         view_info.subresourceRange.baseMipLevel = 0;
@@ -563,7 +567,7 @@ private:
                 }
                 VkBufferImageCopy copy{};
                 copy.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 6};
-                copy.imageExtent = {size.width_, size.height_, 1};
+                copy.imageExtent = {size.width_, size.height_, depth_};
                 vkCmdCopyBufferToImage(commands, staging.buffer_, image_,
                                        VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &copy);
                 for (std::uint32_t layer = 0; layer < 6; ++layer) {
@@ -605,7 +609,8 @@ private:
             return;
         }
         const VkDeviceSize byte_size = static_cast<VkDeviceSize>(size.width_) *
-                                       static_cast<VkDeviceSize>(size.height_) * pixel_bytes_;
+                                       static_cast<VkDeviceSize>(size.height_) * pixel_bytes_ *
+                                       depth_;
         RawBuffer staging = createRawBuffer(context_, byte_size, VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
                                             VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT |
                                                 VK_MEMORY_PROPERTY_HOST_COHERENT_BIT);
@@ -633,7 +638,7 @@ private:
                 copy.imageSubresource.mipLevel = 0;
                 copy.imageSubresource.baseArrayLayer = 0;
                 copy.imageSubresource.layerCount = 1;
-                copy.imageExtent = {size.width_, size.height_, 1};
+                copy.imageExtent = {size.width_, size.height_, depth_};
                 vkCmdCopyBufferToImage(commands, staging.buffer_, image_,
                                        VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &copy);
 
@@ -763,6 +768,8 @@ private:
     std::uint32_t mip_levels_ = 1;
     std::uint32_t pixel_bytes_ = 4;
     bool cube_ = false;
+    bool volume_ = false;
+    std::uint32_t depth_ = 1;
 };
 
 // ===== 离屏渲染目标 =====
@@ -1082,14 +1089,14 @@ public:
             push_range.size = desc.pushConstantSize_;
             push_stage_flags_ = push_range.stageFlags;
 
-            // set0 = 帧 UBO；set1..12 = 材质/环境/阴影/探针/splat/自发光/AO 纹理槽位
-            const VkDescriptorSetLayout layouts[13] = {
+            // set0 = 帧 UBO；set1..13 = 材质/环境/阴影/探针/splat/自发光/AO/SDF 纹理槽位
+            const VkDescriptorSetLayout layouts[14] = {
                 set0_layout, set1_layout, set1_layout, set1_layout, set1_layout,
                 set1_layout, set1_layout, set1_layout, set1_layout, set1_layout,
-                set1_layout, set1_layout, set1_layout};
+                set1_layout, set1_layout, set1_layout, set1_layout};
             VkPipelineLayoutCreateInfo layout_info{};
             layout_info.sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO;
-            layout_info.setLayoutCount = 13;
+            layout_info.setLayoutCount = 14;
             layout_info.pSetLayouts = layouts;
             if (desc.pushConstantSize_ > 0) {
                 layout_info.pushConstantRangeCount = 1;

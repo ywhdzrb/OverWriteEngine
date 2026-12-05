@@ -26,6 +26,32 @@ layout(set = 8, binding = 0) uniform sampler2D layer1_texture;
 layout(set = 9, binding = 0) uniform sampler2D layer2_texture;
 layout(set = 10, binding = 0) uniform sampler2D splat_texture;
 layout(set = 11, binding = 0) uniform sampler2D emissive_texture;
+layout(set = 13, binding = 0) uniform sampler3D sdf_texture;
+
+// 场景 SDF 采样（阶段 1：世界范围固定 [-8, 8]^3）
+float sampleSceneSdf(vec3 world_position) {
+    const vec3 kMin = vec3(-8.0);
+    const vec3 kSize = vec3(16.0);
+    const vec3 uv = (world_position - kMin) / kSize;
+    if (any(lessThan(uv, vec3(0.0))) || any(greaterThan(uv, vec3(1.0)))) {
+        return 1000.0;
+    }
+    return texture(sdf_texture, uv).r;
+}
+
+// SDF 环境光遮蔽：沿法线逐步采样，表面附近距离越小遮蔽越强（Lumen 风格软光追的 AO 部分）
+float sdfAmbientOcclusion(vec3 world_position, vec3 normal) {
+    float occlusion = 0.0;
+    float scale = 1.0;
+    for (int i = 1; i <= 5; ++i) {
+        const float h = 0.02 + 0.06 * float(i);
+        const float d = sampleSceneSdf(world_position + normal * h);
+        occlusion += max(h - d, 0.0) * scale;
+        scale *= 0.8;
+    }
+    return clamp(1.0 - 2.5 * occlusion, 0.0, 1.0);
+}
+
 
 layout(push_constant) uniform PushConstants {
     mat4 model;
@@ -133,7 +159,8 @@ void main() {
     vec3 diffuse = albedo * frame.sun_color.rgb * frame.sun_direction.w * ndotl;
     // 环境漫反射：IBL irradiance 让阴影里保留天空光
     vec3 irradiance = texture(irradiance_texture, directionToEquirectUV(normal)).rgb;
-    vec3 ambient = albedo * (frame.ambient_color.rgb + irradiance * 0.55);
+    vec3 ambient = albedo * (frame.ambient_color.rgb + irradiance * 0.55) *
+                   sdfAmbientOcclusion(in_world_position, normalize(in_normal));
 
     vec3 half_vector = normalize(light_dir + view_dir);
     float specular = pow(max(dot(normal, half_vector), 0.0), max(pc.params0.y, 1.0)) *

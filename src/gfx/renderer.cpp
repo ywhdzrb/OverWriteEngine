@@ -67,6 +67,18 @@ Renderer::Renderer(rhi::Device& device, std::string_view shader_dir,
                                                 /*srgb=*/false);
     irradiance_texture_ = Texture::createSolid(device, {0.25f, 0.28f, 0.32f, 1.0f},
                                                /*srgb=*/false);
+    {
+        // 默认场景 SDF：1x1x1 3D 纹理，距离 1000（AO 恒为 1，无遮蔽）
+        const std::array<float, 4> far_distance{1000.0f, 1000.0f, 1000.0f, 1000.0f};
+        rhi::TextureDesc desc{};
+        desc.size_ = {1, 1};
+        desc.format_ = rhi::TextureFormat::Rgba32Float;
+        desc.pixels_ = std::as_bytes(std::span(far_distance));
+        desc.volume_ = true;
+        desc.depth_ = 1;
+        desc.generateMipmaps_ = false;
+        sdf_texture_ = std::make_shared<Texture>(device_.createTexture(desc));
+    }
     default_material_.albedo_ = white_texture_;
     default_material_.normal_ = normal_texture_;
     default_material_.metallic_roughness_ = orm_texture_;
@@ -1253,6 +1265,8 @@ void Renderer::bindMaterialTextures(rhi::CommandList& commands, const Material& 
     bindTexture(material.emissive_, black_texture_, rhi::TextureSlot::Emissive);
     // 环境光遮蔽：缺省白纹理（白色 = 无遮蔽）
     bindTexture(material.occlusion_, white_texture_, rhi::TextureSlot::Occlusion);
+    // 场景 SDF（采样器 3D；默认远距离纹理 → AO 为 1）
+    commands.bindTexture(sdf_texture_->rhiTexture(), rhi::TextureSlot::Sdf);
     commands.bindTexture(environment_texture_->rhiTexture(), rhi::TextureSlot::Environment);
     commands.bindTexture(irradiance_texture_->rhiTexture(), rhi::TextureSlot::Irradiance);
     if (shadow_ready_ && shadow_target_ != nullptr) {

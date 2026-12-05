@@ -146,6 +146,10 @@ public:
     // 调试：读回某实体最近一次 GPU 剔除的可见 cluster 数（需 waitIdle 后调用）
     [[nodiscard]] std::uint32_t debugClusterVisibleCount(life::Handle<scene::Entity> handle);
 
+    // 场景 SDF（3D 纹理，R 通道 = 世界空间距离；世界范围固定 [-8, 8]^3）。
+    // 空指针恢复默认（无遮蔽）距离纹理。
+    void setSdfTexture(std::shared_ptr<Texture> texture) { sdf_texture_ = std::move(texture); }
+
     // 生成 cluster 遮挡剔除用的 HZB（32x32 缩减深度）。
     // 必须在场景 pass 的 endPass 之后、该深度目标被下一帧复用之前调用。
     void generateClusterHzb(rhi::CommandList& commands, rhi::Texture& depth_texture,
@@ -290,6 +294,7 @@ private:
     std::unique_ptr<rhi::Pipeline> cluster_cull_pipeline_;
     std::unique_ptr<rhi::Pipeline> cluster_hzb_pipeline_;
     std::unique_ptr<rhi::Buffer> cluster_hzb_buffer_;
+    std::shared_ptr<Texture> sdf_texture_;  // 场景 SDF（默认 1x1x1 远距离 = 无遮蔽）
     std::vector<std::unique_ptr<rhi::Buffer>> cluster_planes_buffers_;
     std::unordered_map<life::Handle<scene::Entity>, ClusterGpuResources, EntityHandleHash>
         cluster_resources_;

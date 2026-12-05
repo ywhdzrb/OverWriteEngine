@@ -29,6 +29,32 @@ layout(set = 2, binding = 0) uniform sampler2D normal_texture;
 layout(set = 3, binding = 0) uniform sampler2D metallic_roughness_texture;
 layout(set = 4, binding = 0) uniform sampler2D environment_texture;
 layout(set = 5, binding = 0) uniform sampler2D irradiance_texture;
+layout(set = 13, binding = 0) uniform sampler3D sdf_texture;
+
+// 场景 SDF 采样（阶段 1：世界范围固定 [-8, 8]^3）
+float sampleSceneSdf(vec3 world_position) {
+    const vec3 kMin = vec3(-8.0);
+    const vec3 kSize = vec3(16.0);
+    const vec3 uv = (world_position - kMin) / kSize;
+    if (any(lessThan(uv, vec3(0.0))) || any(greaterThan(uv, vec3(1.0)))) {
+        return 1000.0;
+    }
+    return texture(sdf_texture, uv).r;
+}
+
+// SDF 环境光遮蔽：沿法线逐步采样，表面附近距离越小遮蔽越强（Lumen 风格软光追的 AO 部分）
+float sdfAmbientOcclusion(vec3 world_position, vec3 normal) {
+    float occlusion = 0.0;
+    float scale = 1.0;
+    for (int i = 1; i <= 5; ++i) {
+        const float h = 0.02 + 0.06 * float(i);
+        const float d = sampleSceneSdf(world_position + normal * h);
+        occlusion += max(h - d, 0.0) * scale;
+        scale *= 0.8;
+    }
+    return clamp(1.0 - 2.5 * occlusion, 0.0, 1.0);
+}
+
 layout(set = 7, binding = 0) uniform samplerCube probe_radiance;
 
 layout(push_constant) uniform PushConstants {
@@ -204,7 +230,8 @@ void main() {
         environment = textureLod(environment_texture, directionToEquirectUV(reflection),
                                  roughness * max_lod).rgb;
     }
-    vec3 ambient_diffuse = albedo * irradiance * ambient_occlusion * (1.0 - metallic);
+    vec3 ambient_diffuse = albedo * irradiance * ambient_occlusion * (1.0 - metallic) *
+                           sdfAmbientOcclusion(in_world_position, normal);
     vec3 ambient_specular = environment * environmentBRDF(f0, roughness, ndotv) *
                             ambient_occlusion * pc.params2.y;
 

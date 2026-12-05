@@ -420,6 +420,14 @@ if(BUILD_TESTING)
     )
     add_test(NAME test_collect_cache COMMAND test_collect_cache)
 
+    add_executable(test_sdf_ao tests/test_sdf_ao.cpp)
+    target_link_libraries(test_sdf_ao PRIVATE ow_engine)
+    target_compile_options(test_sdf_ao PRIVATE ${OW_WARNINGS})
+    target_compile_definitions(test_sdf_ao PRIVATE
+        OW_SHADER_DIR="${OW_SHADER_DIR}"
+    )
+    add_test(NAME test_sdf_ao COMMAND test_sdf_ao)
+
     add_executable(test_hzb tests/test_hzb.cpp)
     target_link_libraries(test_hzb PRIVATE ow_engine)
     target_compile_options(test_hzb PRIVATE ${OW_WARNINGS})

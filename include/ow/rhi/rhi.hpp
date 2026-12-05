@@ -88,6 +88,7 @@ enum class TextureSlot : std::uint32_t {
     SplatMap = 9,  // set10：地形 splat 权重图
     Emissive = 10, // set11：自发光贴图
     Occlusion = 11, // set12：环境光遮蔽贴图（R 通道）
+    Sdf = 12,       // set13：场景 SDF（sampler3D，R 通道 = 世界空间距离）
 };
 
 // 清屏色（线性空间；sRGB 交换链显示时由后端编码）
@@ -108,6 +109,10 @@ struct TextureDesc {
     // cube 纹理：6 层（pixels 为 6 层连续数据，长度 = 6×宽×高×像素字节）。
     // cube 暂不支持 mip 链（generateMipmaps_ 被忽略）。
     bool cube_ = false;
+    // 3D 纹理：volume_ = true 时 depth_ 为层数（pixels 为 depth 层连续数据，mip 链忽略）。
+    // depth_ > 1 也自动视为 3D。
+    bool volume_ = false;
+    std::uint32_t depth_ = 1;
 };
 
 // 离屏渲染目标格式
