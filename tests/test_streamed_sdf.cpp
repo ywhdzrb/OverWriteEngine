@@ -339,7 +339,17 @@ int main() {
             streamer.waitAll();
             SettleResult result;
             std::vector<double> samples;
+            struct FrameTrace {
+                double ms_ = 0.0;
+                std::size_t assets_before_ = 0;
+                std::size_t assets_after_ = 0;
+                std::size_t loaded_before_ = 0;
+                std::size_t loaded_after_ = 0;
+            };
+            std::vector<FrameTrace> traces;
             while (streamer.stats().loaded_cells_ < expected_cells && result.frames_ < 300) {
+                const std::size_t assets_before = assets.count();
+                const std::size_t loaded_before = streamer.stats().loaded_cells_;
                 const auto start = std::chrono::steady_clock::now();
                 streamer.update(camera, 12.0f, 12.0f, 20.0f);
                 const double ms = std::chrono::duration<double, std::milli>(
@@ -348,7 +358,17 @@ int main() {
                 result.max_update_ms_ = std::max(result.max_update_ms_, ms);
                 result.total_update_ms_ += ms;
                 samples.push_back(ms);
+                traces.push_back({ms, assets_before, assets.count(), loaded_before,
+                                  streamer.stats().loaded_cells_});
                 ++result.frames_;
+            }
+            std::sort(traces.begin(), traces.end(),
+                      [](const FrameTrace& a, const FrameTrace& b) { return a.ms_ > b.ms_; });
+            for (std::size_t i = 0; i < std::min<std::size_t>(3, traces.size()); ++i) {
+                const FrameTrace& trace = traces[i];
+                std::printf("[TRACE] 慢帧 #%zu：%.2f ms，资产 %zu->%zu，已挂载 %zu->%zu\n", i,
+                            trace.ms_, trace.assets_before_, trace.assets_after_,
+                            trace.loaded_before_, trace.loaded_after_);
             }
             if (!samples.empty()) {
                 std::sort(samples.begin(), samples.end());
