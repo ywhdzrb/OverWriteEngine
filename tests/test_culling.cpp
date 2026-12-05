@@ -125,6 +125,35 @@ int main() {
             computeFrustumCorners(glm::vec3(0.0f, 3.0f, 8.0f), glm::normalize(glm::vec3(0.0f, -0.2f, -1.0f)),
                                   glm::vec3(0.0f, 1.0f, 0.0f), glm::radians(60.0f), 16.0f / 9.0f,
                                   0.1f, 40.0f);
+
+    // 级联半径量化：相近半径（不跨 0.5 步长）应得到相同的正交尺度
+    {
+        const auto make_corners = [](float radius) {
+            FrustumCorners corners{};
+            corners.corners_ = {glm::vec3(radius, 0.0f, 0.0f), glm::vec3(-radius, 0.0f, 0.0f),
+                                glm::vec3(0.0f, radius, 0.0f), glm::vec3(0.0f, -radius, 0.0f),
+                                glm::vec3(0.0f, 0.0f, radius), glm::vec3(0.0f, 0.0f, -radius),
+                                glm::vec3(0.0f), glm::vec3(0.0f)};
+            return corners;
+        };
+        const glm::mat4 a = makeLightOrtho(make_corners(10.1f), glm::vec3(0.3f, 0.9f, 0.2f));
+        const glm::mat4 b = makeLightOrtho(make_corners(10.3f), glm::vec3(0.3f, 0.9f, 0.2f));
+        const glm::mat4 c = makeLightOrtho(make_corners(10.6f), glm::vec3(0.3f, 0.9f, 0.2f));
+        check(near(a[0][0], b[0][0]), "相近级联半径量化后正交尺度一致");
+        check(!near(a[0][0], c[0][0]), "跨步长边界的半径得到不同尺度");
+        // 量化必须向上取整：半径 10.1 的角点仍在光空间内
+        const FrustumCorners corners = make_corners(10.1f);
+        const glm::mat4 m = makeLightOrtho(corners, glm::vec3(0.3f, 0.9f, 0.2f));
+        bool inside = true;
+        for (const glm::vec3& corner : corners.corners_) {
+            const glm::vec3 ndc = glm::vec3(m * glm::vec4(corner, 1.0f));
+            if (std::abs(ndc.x) > 1.001f || std::abs(ndc.y) > 1.001f) {
+                inside = false;
+            }
+        }
+        check(inside, "量化后的光空间仍覆盖原角点");
+    }
+
         const glm::mat4 light_vp = makeLightOrtho(corners, glm::vec3(0.3f, 0.9f, 0.2f));
         bool all_inside = true;
         for (const glm::vec3& corner : corners.corners_) {

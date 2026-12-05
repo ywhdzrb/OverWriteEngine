@@ -478,6 +478,76 @@ int main() {
                         skin_stats.draw_calls_);
         }
 
+        // 蒙皮槽位共享：不同 Animator 对象播放同一 clip 的同一时刻应共享关节槽位
+        // （实例化 1 draw）；时间不同则各自槽位（2 draw）
+        {
+            const auto shared_model = std::make_shared<ow::gfx::SkeletalModel>(
+                ow::gfx::loadSkeletalModel(std::string(OW_ASSET_DIR) + "/models/FbxArm.fbx"));
+            const auto shared_skinned_mesh =
+                ow::gfx::SkinnedMesh::create(*device, shared_model->parts_.front());
+            const auto shared_material = std::make_shared<ow::gfx::Material>();
+            shared_material->base_color_ = glm::vec3(0.9f, 0.9f, 0.9f);
+
+            const auto build_animator = [&](float time_seconds) {
+                const auto animator = std::make_shared<ow::anim::Animator>();
+                animator->setBoneCount(shared_model->skeleton_.boneCount());
+                animator->play(&shared_model->clips_.front(), 0.0f);
+                animator->update(time_seconds);
+                return animator;
+            };
+            ow::scene::Scene shared_scene;
+            for (int i = 0; i < 2; ++i) {
+                const auto handle = shared_scene.createEntity();
+                ow::scene::Entity* entity = shared_scene.getEntity(handle);
+                entity->transform().position_ = glm::vec3(static_cast<float>(i) * 0.7f, 0.0f, 0.0f);
+                auto& component = entity->add<ow::gfx::SkinnedMeshComponent>();
+                component.mesh_ = shared_skinned_mesh;
+                component.model_ = shared_model;
+                component.animator_ = build_animator(0.4f);
+                component.material_ = shared_material;
+            }
+            ow::scene::Scene staggered_scene;
+            for (int i = 0; i < 2; ++i) {
+                const auto handle = staggered_scene.createEntity();
+                ow::scene::Entity* entity = staggered_scene.getEntity(handle);
+                entity->transform().position_ = glm::vec3(static_cast<float>(i) * 0.7f, 0.0f, 0.0f);
+                auto& component = entity->add<ow::gfx::SkinnedMeshComponent>();
+                component.mesh_ = shared_skinned_mesh;
+                component.model_ = shared_model;
+                component.animator_ = build_animator(i == 0 ? 0.4f : 0.7f);
+                component.material_ = shared_material;
+            }
+            ow::gfx::Camera slot_camera;
+            slot_camera.setPerspective(45.0f, 0.1f, 100.0f);
+            slot_camera.setAspectRatio(1.0f);
+            slot_camera.setPosition({0.0f, 1.5f, 4.0f});
+            slot_camera.setTarget({0.0f, 1.2f, 0.0f});
+            const auto render_slot_scene = [&](ow::scene::Scene& target) {
+                device->beginFrame();
+                ow::rhi::RenderTarget* targets[] = {color_target.get()};
+                ow::rhi::RenderPassDesc pass{};
+                pass.color_targets_ = targets;
+                pass.depth_target_ = depth_target.get();
+                pass.clear_color_ = {.red_ = 0.05f, .green_ = 0.06f, .blue_ = 0.08f,
+                                     .alpha_ = 1.0f};
+                device->commandList().beginPass(pass);
+                const ow::gfx::RendererStats slot_stats =
+                    renderer.render(device->commandList(), {256, 256}, target, slot_camera);
+                device->commandList().endPass();
+                device->endFrame();
+                device->waitIdle();
+                return slot_stats;
+            };
+            const ow::gfx::RendererStats shared_stats = render_slot_scene(shared_scene);
+            const ow::gfx::RendererStats staggered_stats = render_slot_scene(staggered_scene);
+            check(shared_stats.draw_calls_ == 1,
+                  "不同 Animator 同时刻共享关节槽位（合批 1 draw）");
+            check(staggered_stats.draw_calls_ == 2,
+                  "不同 Animator 不同时刻各自槽位（2 draw）");
+            std::printf("[OK] render_smoke 蒙皮槽位共享：同时刻 draw=%u，不同时刻 draw=%u\n",
+                        shared_stats.draw_calls_, staggered_stats.draw_calls_);
+        }
+
         // 透明蒙皮实例化：多实例走实例化，且像素与逐物体路径一致
         {
             const auto skeletal_model = std::make_shared<ow::gfx::SkeletalModel>(

@@ -39,6 +39,9 @@ public:
     // 非循环剪辑播放到尾部（之后 pose 停在最后一帧）
     [[nodiscard]] bool finished() const noexcept;
 
+    // 是否处于交叉淡化过渡中（过渡期姿态逐帧变化，不能被其他 Animator 共享槽位）
+    [[nodiscard]] bool blending() const noexcept { return fade_elapsed_ < fade_duration_; }
+
 private:
     void sampleClip(const AnimationClip* clip, float time, Pose& out) const;
 

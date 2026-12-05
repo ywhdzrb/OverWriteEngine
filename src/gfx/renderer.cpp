@@ -10,6 +10,7 @@
 #include <format>
 #include <fstream>
 #include <map>
+#include <tuple>
 #include <stdexcept>
 #include <vector>
 
@@ -664,16 +665,40 @@ void Renderer::prepareSkinnedJoints() {
         return;
     }
     std::uint32_t slot = 0;
-    // 同一骨架 + 同一动画状态（animator 指针或共享 model 的静止姿态）复用关节槽位，
-    // 为实例化蒙皮提供共享骨骼矩阵
-    std::map<std::pair<const void*, const void*>, std::uint32_t> shared_slots;
+    // 槽位共享键：同一骨架 + 相同的可复现动画状态。
+    // 稳定播放时按 (clip, 量化到 1/60s 的时间) 共享——不同 Animator 对象只要
+    // 采样结果相同就复用骨骼矩阵；交叉淡化中/停止/显式 pose 覆盖按对象独立。
+    struct SlotKey {
+        const void* model_ = nullptr;
+        const void* source_ = nullptr;   // pose_override / 淡化中的 animator / 静止姿态
+        const void* clip_ = nullptr;     // 稳定播放的剪辑
+        std::uint64_t time_key_ = 0;     // animator->time() * 60 四舍五入
+
+        [[nodiscard]] bool operator<(const SlotKey& other) const noexcept {
+            return std::tie(model_, source_, clip_, time_key_) <
+                   std::tie(other.model_, other.source_, other.clip_, other.time_key_);
+        }
+    };
+    std::map<SlotKey, std::uint32_t> shared_slots;
     for (SkinnedDrawItem& item : skinned_items_) {
         item.ready_ = false;
-        const void* model_key = item.component_->model_.get();
-        const void* pose_key = item.component_->animator_ != nullptr
-                                   ? static_cast<const void*>(item.component_->animator_.get())
-                                   : static_cast<const void*>(item.component_->model_.get());
-        const auto it = shared_slots.find({model_key, pose_key});
+        SlotKey key;
+        key.model_ = item.component_->model_.get();
+        if (item.component_->pose_override_ != nullptr) {
+            key.source_ = item.component_->pose_override_;
+        } else if (item.component_->animator_ != nullptr) {
+            const anim::Animator& animator = *item.component_->animator_;
+            if (animator.blending() || animator.clip() == nullptr) {
+                key.source_ = &animator;  // 过渡/停止：姿态逐帧变化，独立槽位
+            } else {
+                key.clip_ = animator.clip();
+                key.time_key_ = static_cast<std::uint64_t>(
+                    static_cast<double>(animator.time()) * 60.0 + 0.5);
+            }
+        } else {
+            key.source_ = item.component_->model_.get();  // 静止姿态按骨架共享
+        }
+        const auto it = shared_slots.find(key);
         if (it != shared_slots.end()) {
             item.slot_ = it->second;
             item.ready_ = true;
@@ -693,7 +718,7 @@ void Renderer::prepareSkinnedJoints() {
         }
         item.slot_ = slot;
         item.ready_ = true;
-        shared_slots.emplace(std::make_pair(model_key, pose_key), slot);
+        shared_slots.emplace(key, slot);
         ++slot;
     }
 }

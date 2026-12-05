@@ -9,6 +9,18 @@
 
 namespace ow::gfx {
 
+namespace {
+// 级联光空间半径量化步长（世界单位）：向上取整到 0.5 的倍数。
+// 半径随相机/角点连续微变会导致正交尺度与阴影纹素尺寸抖动，
+// 量化后相邻帧只要不跨步长边界，投影尺度完全一致。
+constexpr float kCascadeRadiusQuantum = 0.5f;
+
+float quantizeCascadeRadius(float radius) {
+    return std::ceil(radius / kCascadeRadiusQuantum) * kCascadeRadiusQuantum;
+}
+} // namespace
+
+
 std::vector<float> computeCascadeSplits(float near_plane, float far_plane, std::size_t count,
                                         float lambda) {
     std::vector<float> splits;
@@ -98,6 +110,7 @@ glm::mat4 makeLightOrthoSnapped(const FrustumCorners& corners, const glm::vec3& 
     glm::vec3 center(0.0f);
     float radius = 0.0f;
     computeCornersBounds(corners, center, radius);
+    radius = quantizeCascadeRadius(radius);  // 稳定纹素尺寸（向上取整保证覆盖角点）
     const glm::vec3 light = glm::normalize(light_dir);
     const glm::vec3 up = std::abs(glm::dot(light, glm::vec3(0.0f, 1.0f, 0.0f))) > 0.99f
                              ? glm::vec3(0.0f, 0.0f, 1.0f)
@@ -113,6 +126,7 @@ glm::mat4 makeLightOrtho(const FrustumCorners& corners, const glm::vec3& light_d
     glm::vec3 center(0.0f);
     float radius = 0.0f;
     computeCornersBounds(corners, center, radius);
+    radius = quantizeCascadeRadius(radius);  // 与 snapped 版本一致
 
     const glm::vec3 light = glm::normalize(light_dir);
     // 光源方向接近竖直时换 up，避免 lookAt 退化
