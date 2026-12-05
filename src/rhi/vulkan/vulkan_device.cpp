@@ -1404,15 +1404,17 @@ private:
 class VulkanComputePipeline final : public Pipeline {
 public:
     VulkanComputePipeline(Context& context, VkDescriptorSetLayout texture_layout,
-                          const ComputePipelineDesc& desc)
+                          const ComputePipelineDesc& desc, std::uint32_t frame_slot_count)
         : context_(context) {
         if (desc.storage_buffer_count_ == 0 && desc.storage_image_count_ == 0) {
             throw std::runtime_error("计算管线至少需要 1 个 storage buffer 或 storage image");
         }
         storage_count_ = desc.storage_buffer_count_;
         image_count_ = desc.storage_image_count_;
-        const std::uint32_t max_sets = std::max(desc.max_descriptor_sets_, 1U);
-        set_count_ = max_sets;
+        // 描述符集按帧槽分区：跨帧录制时不会更新到仍处于 pending 状态的集合
+        sets_per_frame_ = std::max(desc.max_descriptor_sets_, 1U);
+        frame_slot_count_ = std::max(frame_slot_count, 1U);
+        set_count_ = sets_per_frame_ * frame_slot_count_;
         VkShaderModule module = createShaderModule(desc.computeShader_);
         try {
             const std::uint32_t binding_count = storage_count_ + image_count_;
@@ -1442,29 +1444,29 @@ public:
             std::uint32_t pool_size_count = 0;
             if (storage_count_ > 0) {
                 pool_sizes[pool_size_count].type = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
-                pool_sizes[pool_size_count].descriptorCount = storage_count_ * max_sets;
+                pool_sizes[pool_size_count].descriptorCount = storage_count_ * set_count_;
                 ++pool_size_count;
             }
             if (image_count_ > 0) {
                 pool_sizes[pool_size_count].type = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE;
-                pool_sizes[pool_size_count].descriptorCount = image_count_ * max_sets;
+                pool_sizes[pool_size_count].descriptorCount = image_count_ * set_count_;
                 ++pool_size_count;
             }
             VkDescriptorPoolCreateInfo pool_info{};
             pool_info.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO;
-            pool_info.maxSets = max_sets;
+            pool_info.maxSets = set_count_;
             pool_info.poolSizeCount = pool_size_count;
             pool_info.pPoolSizes = pool_sizes;
             requireSuccess(vkCreateDescriptorPool(context_.device(), &pool_info, nullptr, &pool_),
                            "计算描述符池创建");
 
-            std::vector<VkDescriptorSetLayout> layouts(max_sets, set_layout_);
+            std::vector<VkDescriptorSetLayout> layouts(set_count_, set_layout_);
             VkDescriptorSetAllocateInfo alloc_info{};
             alloc_info.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO;
             alloc_info.descriptorPool = pool_;
-            alloc_info.descriptorSetCount = max_sets;
+            alloc_info.descriptorSetCount = set_count_;
             alloc_info.pSetLayouts = layouts.data();
-            sets_.resize(max_sets, VK_NULL_HANDLE);
+            sets_.resize(set_count_, VK_NULL_HANDLE);
             requireSuccess(vkAllocateDescriptorSets(context_.device(), &alloc_info, sets_.data()),
                            "计算描述符集分配");
 
@@ -1555,6 +1557,8 @@ public:
 
     [[nodiscard]] VkPipeline handle() const noexcept { return pipeline_; }
     [[nodiscard]] VkPipelineLayout layout() const noexcept { return layout_; }
+    [[nodiscard]] std::uint32_t setsPerFrame() const noexcept { return sets_per_frame_; }
+    [[nodiscard]] std::uint32_t frameSlotCount() const noexcept { return frame_slot_count_; }
     [[nodiscard]] VkDescriptorSet descriptorSet(std::uint32_t set_slot) const noexcept {
         return sets_[set_slot];
     }
@@ -1595,6 +1599,8 @@ private:
     std::uint32_t storage_count_ = 0;
     std::uint32_t image_count_ = 0;
     std::uint32_t set_count_ = 0;
+    std::uint32_t sets_per_frame_ = 1;
+    std::uint32_t frame_slot_count_ = 1;
     VkDescriptorSetLayout set_layout_ = VK_NULL_HANDLE;
     VkDescriptorPool pool_ = VK_NULL_HANDLE;
     std::vector<VkDescriptorSet> sets_;
@@ -1627,9 +1633,11 @@ private:
 
 class VulkanCommandList final : public CommandList {
 public:
-    void setCommandBuffer(VkCommandBuffer command_buffer, VkDevice device) noexcept {
+    void setCommandBuffer(VkCommandBuffer command_buffer, VkDevice device,
+                          std::uint32_t frame_slot) noexcept {
         command_buffer_ = command_buffer;
         device_ = device;
+        frame_slot_ = frame_slot;
     }
 
     // 帧槽对应的 uniform 描述符集（每槽一个，避免覆盖在途帧）
@@ -1775,9 +1783,13 @@ public:
         if (compute_pipeline_ == nullptr) {
             throw std::runtime_error("绑定计算 storage buffer 前必须先绑定计算管线");
         }
+        const std::uint32_t absolute_slot =
+            (frame_slot_ % compute_pipeline_->frameSlotCount()) *
+                compute_pipeline_->setsPerFrame() +
+            set_slot;
         compute_pipeline_->bindBuffer(static_cast<VulkanBuffer&>(buffer).handle(), binding,
-                                      set_slot);
-        const VkDescriptorSet set = compute_pipeline_->descriptorSet(set_slot);
+                                      absolute_slot);
+        const VkDescriptorSet set = compute_pipeline_->descriptorSet(absolute_slot);
         vkCmdBindDescriptorSets(command_buffer_, VK_PIPELINE_BIND_POINT_COMPUTE,
                                 compute_pipeline_->layout(), 0, 1, &set, 0, nullptr);
     }
@@ -1809,8 +1821,12 @@ public:
         } else {
             throw std::runtime_error("storage image 必须是纹理（非渲染目标）");
         }
-        compute_pipeline_->bindImage(view, binding, set_slot);
-        const VkDescriptorSet set = compute_pipeline_->descriptorSet(set_slot);
+        const std::uint32_t absolute_slot =
+            (frame_slot_ % compute_pipeline_->frameSlotCount()) *
+                compute_pipeline_->setsPerFrame() +
+            set_slot;
+        compute_pipeline_->bindImage(view, binding, absolute_slot);
+        const VkDescriptorSet set = compute_pipeline_->descriptorSet(absolute_slot);
         vkCmdBindDescriptorSets(command_buffer_, VK_PIPELINE_BIND_POINT_COMPUTE,
                                 compute_pipeline_->layout(), 0, 1, &set, 0, nullptr);
     }
@@ -1929,6 +1945,7 @@ public:
 private:
     VkCommandBuffer command_buffer_ = VK_NULL_HANDLE;
     VkDevice device_ = VK_NULL_HANDLE;
+    std::uint32_t frame_slot_ = 0;
     VulkanComputePipeline* compute_pipeline_ = nullptr;
     VkPipelineLayout current_layout_ = VK_NULL_HANDLE;
     VkShaderStageFlags current_push_stage_ = VK_SHADER_STAGE_VERTEX_BIT;
@@ -1985,7 +2002,8 @@ public:
         in_frame_ = ok;
         joint_buffer_bound_ = false;
         if (ok) {
-            command_list_.setCommandBuffer(swapchain_.commandBuffer(), context_.device());
+            command_list_.setCommandBuffer(swapchain_.commandBuffer(), context_.device(),
+                                           swapchain_.frameSlot());
             command_list_.setUniformDescriptorSet(uniform_sets_[swapchain_.frameSlot()]);
         }
         return ok;
@@ -2196,7 +2214,8 @@ public:
 
     [[nodiscard]] std::unique_ptr<Pipeline> createComputePipeline(
         const ComputePipelineDesc& desc) override {
-        return std::make_unique<VulkanComputePipeline>(context_, texture_layout_, desc);
+        return std::make_unique<VulkanComputePipeline>(context_, texture_layout_, desc,
+                                                       std::max(frameSlotCount(), 1U));
     }
 
     [[nodiscard]] std::unique_ptr<Texture> createTexture(const TextureDesc& desc) override {

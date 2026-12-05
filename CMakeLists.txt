@@ -319,6 +319,15 @@ target_compile_definitions(ow_gi_demo PRIVATE
     OW_SHADER_DIR="${OW_SHADER_DIR}"
 )
 
+# 虚拟大世界：流送分块 + cluster 几何 + GPU 剔除 + SDF clipmap + GI
+add_executable(ow_virtual_world_demo examples/virtual_world_demo/main.cpp)
+target_link_libraries(ow_virtual_world_demo PRIVATE ow_engine)
+target_compile_options(ow_virtual_world_demo PRIVATE ${OW_WARNINGS})
+add_dependencies(ow_virtual_world_demo ow_shaders)
+target_compile_definitions(ow_virtual_world_demo PRIVATE
+    OW_SHADER_DIR="${OW_SHADER_DIR}"
+)
+
 add_executable(ow_offscreen examples/offscreen_demo/main.cpp)
 target_link_libraries(ow_offscreen PRIVATE ow_engine imgui)
 target_compile_options(ow_offscreen PRIVATE ${OW_WARNINGS})
@@ -699,9 +708,10 @@ if(BUILD_TESTING)
     ow_test(test_example_first_person ow_first_person --frames 60 --no-validation)
     ow_test(test_example_forest_demo ow_forest_demo --frames 60 --no-validation)
     ow_test(test_example_gi_demo ow_gi_demo --frames 240)
+    ow_test(test_example_virtual_world ow_virtual_world_demo --frames 90)
     set_tests_properties(test_example_first_person test_example_forest_demo
-        test_example_gi_demo PROPERTIES
-        TIMEOUT 180
+        test_example_gi_demo test_example_virtual_world PROPERTIES
+        TIMEOUT 240
         PASS_REGULAR_EXPRESSION "关闭|closed|退出"
     )
 

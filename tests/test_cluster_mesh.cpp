@@ -203,8 +203,10 @@ int main() {
                 }
             }
             renderer.setGpuClusterCulling(true);
-            (void)render_frame();  // 首帧 GPU dispatch 结果要到下一帧才能回读
-            const gfx::RendererStats gpu_stats = render_frame();
+            gfx::RendererStats gpu_stats{};
+            for (int i = 0; i < 4; ++i) {
+                gpu_stats = render_frame();
+            }
             device->readTexture(*color_target, pixels);
             check(renderer.debugClusterVisibleCount(handle) == expected_visible,
                   "GPU 剔除计数与 CPU 视锥预期一致");

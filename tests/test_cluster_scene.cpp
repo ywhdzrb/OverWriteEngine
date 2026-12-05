@@ -179,9 +179,11 @@ int main() {
             expected_visible.push_back(count);
         }
 
-        // 默认 GPU 路径：第一帧 dispatch，第二帧回读统计
-        (void)render_frame();
-        const gfx::RendererStats gpu_stats = render_frame();
+        // 默认 GPU 路径：4 帧覆盖全部帧槽（命令/计数按帧槽隔离）
+        gfx::RendererStats gpu_stats{};
+        for (int i = 0; i < 4; ++i) {
+            gpu_stats = render_frame();
+        }
         const std::vector<std::byte> gpu_pixels = pixels;
         for (std::size_t i = 0; i < handles.size(); ++i) {
             const std::uint32_t actual = renderer.debugClusterVisibleCount(handles[i]);

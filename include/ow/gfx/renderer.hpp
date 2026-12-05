@@ -324,8 +324,9 @@ private:
     };
     struct ClusterGpuResources {
         std::unique_ptr<rhi::Buffer> clusters_;
-        std::unique_ptr<rhi::Buffer> commands_;
-        std::unique_ptr<rhi::Buffer> count_;
+        // 命令/计数按帧槽独立：GPU 写入与主机清零不能跨在途帧共享
+        std::vector<std::unique_ptr<rhi::Buffer>> commands_;
+        std::vector<std::unique_ptr<rhi::Buffer>> count_;
         std::size_t cluster_count_ = 0;
         const Mesh* mesh_ = nullptr;
     };
@@ -356,6 +357,9 @@ private:
     bool clusters_prepared_ = false;
     // 上一帧 GPU 剔除的可见 cluster 总数（count 缓冲主机回读，滞后一帧）
     std::uint32_t last_gpu_cluster_visible_ = 0;
+    // 最近一次 prepareClusterCulling 使用的帧槽（endFrame 后 frameSlot 会前进，
+    // 调试回读必须读当时写入的槽位）
+    std::uint32_t last_cluster_prepared_slot_ = 0;
     std::unique_ptr<rhi::Pipeline> cluster_cull_pipeline_;
     std::unique_ptr<rhi::Pipeline> cluster_hzb_pipeline_;
     std::unique_ptr<rhi::Buffer> cluster_hzb_buffer_;
@@ -547,8 +551,6 @@ private:
     };
     static_assert(sizeof(ClusterIndirectCommand) == 20, "间接绘制命令必须 20 字节");
     // 每帧槽的间接命令缓冲（单实体可见 cluster 上限）
-    static constexpr std::uint32_t kClusterIndirectCapacity = 8192;
-    std::vector<std::unique_ptr<rhi::Buffer>> cluster_indirect_buffers_;
     std::vector<ClusterIndirectCommand> cluster_commands_;
     std::array<InstancedPipelineSet, 3> instanced_pipelines_{};
     std::vector<std::unique_ptr<rhi::Buffer>> instance_buffers_;

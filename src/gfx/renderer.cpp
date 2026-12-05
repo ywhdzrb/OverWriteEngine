@@ -125,19 +125,6 @@ Renderer::Renderer(rhi::Device& device, std::string_view shader_dir,
 
     ensureInstanceCapacity(kInstanceCapacityInitial);
     ensureTransparentInstanceCapacity(1024);
-    // 虚拟几何间接绘制命令缓冲：每帧槽一份，容量 = 单实体可见 cluster 上限
-    {
-        std::vector<std::byte> placeholder(static_cast<std::size_t>(kClusterIndirectCapacity) *
-                                           sizeof(ClusterIndirectCommand));
-        cluster_indirect_buffers_.resize(device_.frameSlotCount());
-        for (auto& buffer : cluster_indirect_buffers_) {
-            rhi::BufferDesc desc{};
-            desc.usage_ = rhi::BufferUsage::Indirect;
-            desc.data_ = placeholder;
-            desc.dynamic_ = true;
-            buffer = device_.createBuffer(desc);
-        }
-    }
     // GPU 剔除：compute 管线（set0 = cluster/planes/commands/count）+ 每帧槽视锥平面
     try {
         const std::vector<std::byte> code =
@@ -1905,7 +1892,7 @@ void Renderer::drawClusterItems(rhi::CommandList& commands, const Frustum& view_
     }
     // 未在 pass 前预计算（或未启用 GPU 剔除）：CPU 路径，避免 pass 内 compute dispatch
     clusters_prepared_ = false;
-    rhi::Buffer* indirect = cluster_indirect_buffers_[device_.frameSlot()].get();
+    const std::size_t frame_slot = device_.frameSlot();
     bool bound = false;
     ShadingModel bound_model = ShadingModel::Lambert;
     bool bound_double = false;
@@ -1967,11 +1954,16 @@ void Renderer::drawClusterItems(rhi::CommandList& commands, const Frustum& view_
                 commands.bindTexture(irradiance->rhiTexture(), rhi::TextureSlot::Irradiance);
             }
         }
+        // 每个 cluster 项独立的间接命令缓冲：CPU 录制下一项时不能覆盖
+        // 仍在同一 command buffer 中待执行的上一项命令（否则 GPU 读到同一份数据）
+        ClusterGpuResources& resources =
+            ensureClusterResources(clusterKey(item), clusterMeshOf(item), clusters);
+        rhi::Buffer& resource_commands = *resources.commands_[frame_slot];
+        resource_commands.updateRange(std::as_bytes(std::span(cluster_commands_)), 0);
         commands.bindVertexBuffer(item.mesh_->vertexBuffer());
         commands.bindIndexBuffer(item.mesh_->indexBuffer());
-        indirect->updateRange(std::as_bytes(std::span(cluster_commands_)), 0);
         commands.drawIndexedIndirect(
-            *indirect, 0, static_cast<std::uint32_t>(cluster_commands_.size()),
+            resource_commands, 0, static_cast<std::uint32_t>(cluster_commands_.size()),
             static_cast<std::uint32_t>(sizeof(ClusterIndirectCommand)));
         ++stats.draw_calls_;
         ++stats.opaque_;
@@ -2035,14 +2027,20 @@ Renderer::ClusterGpuResources& Renderer::ensureClusterResources(
     command_desc.usage_ = rhi::BufferUsage::StorageIndirect;
     command_desc.data_ = std::as_bytes(std::span(commands));
     command_desc.dynamic_ = true;  // 调试读回/主机可写
-    resources.commands_ = device_.createBuffer(command_desc);
-
     const std::uint32_t zero = 0;
-    rhi::BufferDesc count_desc{};
-    count_desc.usage_ = rhi::BufferUsage::StorageIndirect;
-    count_desc.data_ = std::as_bytes(std::span(&zero, 1));
-    count_desc.dynamic_ = true;
-    resources.count_ = device_.createBuffer(count_desc);
+    resources.commands_.clear();
+    resources.count_.clear();
+    resources.commands_.resize(device_.frameSlotCount());
+    resources.count_.resize(device_.frameSlotCount());
+    for (std::uint32_t frame_slot = 0; frame_slot < device_.frameSlotCount();
+         ++frame_slot) {
+        resources.commands_[frame_slot] = device_.createBuffer(command_desc);
+        rhi::BufferDesc count_desc{};
+        count_desc.usage_ = rhi::BufferUsage::StorageIndirect;
+        count_desc.data_ = std::as_bytes(std::span(&zero, 1));
+        count_desc.dynamic_ = true;
+        resources.count_[frame_slot] = device_.createBuffer(count_desc);
+    }
 
     resources.cluster_count_ = cluster_count;
     resources.mesh_ = mesh;
@@ -2059,11 +2057,14 @@ std::uint32_t Renderer::debugClusterVisibleCount(life::Handle<scene::Entity> han
     key.handle_ = handle;
     key.submesh_ = submesh;
     const auto it = cluster_resources_.find(key);
-    if (it == cluster_resources_.end() || it->second.count_ == nullptr) {
+    const std::size_t frame_slot = last_cluster_prepared_slot_;
+    if (it == cluster_resources_.end() || it->second.count_.empty() ||
+        frame_slot >= it->second.count_.size() ||
+        it->second.count_[frame_slot] == nullptr) {
         return 0;
     }
     std::uint32_t count = 0;
-    it->second.count_->readRange(std::as_writable_bytes(std::span(&count, 1)), 0);
+    it->second.count_[frame_slot]->readRange(std::as_writable_bytes(std::span(&count, 1)), 0);
     return count;
 }
 
@@ -2089,6 +2090,7 @@ void Renderer::prepareClusterCulling(rhi::CommandList& commands, const scene::Sc
         return;
     }
     last_gpu_cluster_visible_ = 0;
+    last_cluster_prepared_slot_ = device_.frameSlot();
     const glm::mat4 view_projection = camera.projectionMatrix() * camera.viewMatrix();
     const Frustum view_frustum = Frustum::fromMatrix(view_projection);
     rhi::Buffer& planes = *cluster_planes_buffers_[device_.frameSlot()];
@@ -2112,17 +2114,18 @@ void Renderer::prepareClusterCulling(rhi::CommandList& commands, const scene::Sc
                 return;
             }
             ClusterGpuResources& resources = ensureClusterResources(key, mesh, clusters);
-            // 先读上一帧 dispatch 的可见计数，再清零给本帧 compute 使用
+            const std::size_t frame_slot = device_.frameSlot();
+            // 读该帧槽上一次使用的可见计数，再清零给本帧 compute 使用
             std::uint32_t previous_visible = 0;
-            resources.count_->readRange(
+            resources.count_[frame_slot]->readRange(
                 std::as_writable_bytes(std::span(&previous_visible, 1)), 0);
             last_gpu_cluster_visible_ += previous_visible;
             const std::uint32_t zero = 0;
-            resources.count_->updateRange(std::as_bytes(std::span(&zero, 1)), 0);
+            resources.count_[frame_slot]->updateRange(std::as_bytes(std::span(&zero, 1)), 0);
             commands.bindComputeStorageBuffer(*resources.clusters_, 0, slot);
             commands.bindComputeStorageBuffer(planes, 1, slot);
-            commands.bindComputeStorageBuffer(*resources.commands_, 2, slot);
-            commands.bindComputeStorageBuffer(*resources.count_, 3, slot);
+            commands.bindComputeStorageBuffer(*resources.commands_[frame_slot], 2, slot);
+            commands.bindComputeStorageBuffer(*resources.count_[frame_slot], 3, slot);
             if (cluster_hzb_buffer_ != nullptr) {
                 commands.bindComputeStorageBuffer(*cluster_hzb_buffer_, 4, slot);
             }
@@ -2181,39 +2184,6 @@ void Renderer::drawClusterItemsGpu(rhi::CommandList& commands, const Frustum& vi
         return;
     }
 
-    if (!clusters_prepared_) {
-        // 视锥平面上传（所有实体共享）
-        rhi::Buffer& planes = *cluster_planes_buffers_[device_.frameSlot()];
-        const std::array<glm::vec4, 6> plane_data = view_frustum.planes_;
-        planes.updateRange(std::as_bytes(std::span(plane_data)), 0);
-
-        // 第一遍：GPU 剔除（每实体独立描述符集槽位，避免录制中互相覆盖）
-        commands.bindComputePipeline(*cluster_cull_pipeline_);
-        std::uint32_t slot = 0;
-        for (const DrawItem* item : items) {
-        ClusterGpuResources& resources =
-            ensureClusterResources(clusterKey(*item), clusterMeshOf(*item),
-                                   clusterListOf(*item));
-        const std::uint32_t zero = 0;
-        resources.count_->updateRange(std::as_bytes(std::span(&zero, 1)), 0);
-        commands.bindComputeStorageBuffer(*resources.clusters_, 0, slot);
-        commands.bindComputeStorageBuffer(planes, 1, slot);
-        commands.bindComputeStorageBuffer(*resources.commands_, 2, slot);
-        commands.bindComputeStorageBuffer(*resources.count_, 3, slot);
-        if (cluster_hzb_buffer_ != nullptr) {
-            commands.bindComputeStorageBuffer(*cluster_hzb_buffer_, 4, slot);
-        }
-        struct ClusterCullPush {
-            glm::mat4 view_projection_;
-            glm::mat4 model_;
-        };
-        const ClusterCullPush cull_push{view_projection, item->model_};
-            commands.pushConstants(&cull_push, static_cast<std::uint32_t>(sizeof(cull_push)));
-            commands.dispatch(1, 1, 1);
-            ++slot;
-        }
-        commands.computeBarrier();
-    }
     clusters_prepared_ = false;
 
     // 第二遍：按材质状态绘制（可见数量由 GPU 计数决定）
@@ -2222,6 +2192,7 @@ void Renderer::drawClusterItemsGpu(rhi::CommandList& commands, const Frustum& vi
     bool bound_double = false;
     for (const DrawItem* item : items) {
         ClusterGpuResources& resources = cluster_resources_[clusterKey(*item)];
+        const std::size_t frame_slot = device_.frameSlot();
         if (!bound || item->material_->shading_ != bound_model ||
             item->material_->double_sided_ != bound_double) {
             bound_model = item->material_->shading_;
@@ -2254,7 +2225,7 @@ void Renderer::drawClusterItemsGpu(rhi::CommandList& commands, const Frustum& vi
         commands.bindVertexBuffer(item->mesh_->vertexBuffer());
         commands.bindIndexBuffer(item->mesh_->indexBuffer());
         commands.drawIndexedIndirectCount(
-            *resources.commands_, 0, *resources.count_, 0,
+            *resources.commands_[frame_slot], 0, *resources.count_[frame_slot], 0,
             static_cast<std::uint32_t>(resources.cluster_count_),
             static_cast<std::uint32_t>(sizeof(ClusterIndirectCommand)));
         ++stats.draw_calls_;
