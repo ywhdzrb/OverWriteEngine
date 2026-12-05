@@ -495,8 +495,19 @@ RendererStats Renderer::render(rhi::CommandList& commands, rhi::Extent2D extent,
             }
             const MeshComponent* mesh_component = cached.mesh_component_;
             if (!mesh_component->submeshes_.empty()) {
+                const float sub_scale =
+                    std::max({glm::length(glm::vec3(model[0])),
+                              glm::length(glm::vec3(model[1])),
+                              glm::length(glm::vec3(model[2]))});
                 for (const MeshComponent::SubMesh& sub : mesh_component->submeshes_) {
                     if (sub.mesh_ == nullptr) {
+                        continue;
+                    }
+                    const glm::vec3 sub_center =
+                        glm::vec3(model * glm::vec4(sub.mesh_->boundsCenter(), 1.0f));
+                    if (!view_frustum.intersectsSphere(
+                            sub_center, sub.mesh_->boundsRadius() * sub_scale)) {
+                        ++stats.culled_;
                         continue;
                     }
                     DrawItem sub_item{};
@@ -646,8 +657,19 @@ RendererStats Renderer::render(rhi::CommandList& commands, rhi::Extent2D extent,
             return;
         }
         if (!mesh_component->submeshes_.empty()) {
+            const float sub_scale =
+                std::max({glm::length(glm::vec3(item.model_[0])),
+                          glm::length(glm::vec3(item.model_[1])),
+                          glm::length(glm::vec3(item.model_[2]))});
             for (const MeshComponent::SubMesh& sub : mesh_component->submeshes_) {
                 if (sub.mesh_ == nullptr) {
+                    continue;
+                }
+                const glm::vec3 sub_center = glm::vec3(
+                    item.model_ * glm::vec4(sub.mesh_->boundsCenter(), 1.0f));
+                if (!view_frustum.intersectsSphere(sub_center,
+                                                   sub.mesh_->boundsRadius() * sub_scale)) {
+                    ++stats.culled_;
                     continue;
                 }
                 DrawItem sub_item{};
@@ -2292,9 +2314,19 @@ void Renderer::renderShadow(rhi::CommandList& commands, const scene::Scene& scen
                 return;
             }
             if (!cached.mesh_component_->submeshes_.empty()) {
+                const float sub_scale =
+                    std::max({glm::length(glm::vec3(model[0])),
+                              glm::length(glm::vec3(model[1])),
+                              glm::length(glm::vec3(model[2]))});
                 for (const MeshComponent::SubMesh& sub : cached.mesh_component_->submeshes_) {
                     if (sub.mesh_ == nullptr ||
                         (sub.material_ != nullptr && sub.material_->alpha_ < 1.0f)) {
+                        continue;
+                    }
+                    const glm::vec3 sub_center =
+                        glm::vec3(model * glm::vec4(sub.mesh_->boundsCenter(), 1.0f));
+                    if (!view_frustum.intersectsSphere(
+                            sub_center, sub.mesh_->boundsRadius() * sub_scale)) {
                         continue;
                     }
                     shadow_item_meshes_.push_back(sub.mesh_.get());
@@ -2342,9 +2374,19 @@ void Renderer::renderShadow(rhi::CommandList& commands, const scene::Scene& scen
                 return;
             }
             if (!mesh_component->submeshes_.empty()) {
+                const float sub_scale =
+                    std::max({glm::length(glm::vec3(model[0])),
+                              glm::length(glm::vec3(model[1])),
+                              glm::length(glm::vec3(model[2]))});
                 for (const MeshComponent::SubMesh& sub : mesh_component->submeshes_) {
                     if (sub.mesh_ == nullptr ||
                         (sub.material_ != nullptr && sub.material_->alpha_ < 1.0f)) {
+                        continue;
+                    }
+                    const glm::vec3 sub_center =
+                        glm::vec3(model * glm::vec4(sub.mesh_->boundsCenter(), 1.0f));
+                    if (!view_frustum.intersectsSphere(
+                            sub_center, sub.mesh_->boundsRadius() * sub_scale)) {
                         continue;
                     }
                     shadow_item_meshes_.push_back(sub.mesh_.get());

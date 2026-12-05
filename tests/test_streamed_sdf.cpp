@@ -872,6 +872,22 @@ int main() {
             multi_render_camera.setAspectRatio(1.0f);
             multi_render_camera.setPosition(multi_camera);
             multi_render_camera.setTarget({multi_camera.x, 0.6f, 0.0f});
+            // 第二个实体共享相同子网格资产：验证实例化合批减少 draw call
+            gfx::MeshComponent* source_component = nullptr;
+            scene.forEachEntity([&](life::Handle<scene::Entity>, scene::Entity& entity) {
+                auto* component = entity.get<gfx::MeshComponent>();
+                if (component != nullptr && !component->submeshes_.empty()) {
+                    source_component = component;
+                }
+            });
+            const auto second_entity = scene.createEntity();
+            auto& second_component =
+                scene.getEntity(second_entity)->add<gfx::MeshComponent>();
+            second_component.submeshes_ = source_component->submeshes_;
+            second_component.mesh_ = source_component->mesh_;
+            second_component.material_ = source_component->material_;
+            scene.getEntity(second_entity)->transform().position_ = {152.0f, 0.6f, 0.0f};
+
             device->beginFrame();
             {
                 rhi::CommandList& cmd = device->commandList();
@@ -883,11 +899,15 @@ int main() {
                 const gfx::RendererStats stats =
                     renderer.render(cmd, {256, 256}, scene, multi_render_camera);
                 cmd.endPass();
-                (void)stats;
-                check(stats.opaque_ >= 2, "Renderer 绘制两个子网格");
+                std::printf("[INFO] 子网格实例化：draw_calls=%u opaque=%u\n",
+                            stats.draw_calls_, stats.opaque_);
+                check(stats.opaque_ >= 3, "Renderer 绘制子网格实例组");
+                check(stats.draw_calls_ <= 3, "子网格实例化合批减少 draw call");
             }
             device->endFrame();
             device->waitIdle();
+            scene.destroyEntity(second_entity);
+            scene.collect();
 
             (void)settle({200.0f, 1.6f, 3.2f}, 0);
             check(assets.find<gfx::Mesh>(multi_gltf + "#0") == nullptr &&
