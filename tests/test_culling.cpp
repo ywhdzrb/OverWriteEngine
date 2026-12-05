@@ -155,6 +155,19 @@ int main() {
     }
 
         const glm::mat4 light_vp = makeLightOrtho(corners, glm::vec3(0.3f, 0.9f, 0.2f));
+        // 远距离相机（世界 x=600）的视锥仍应包含正前方物体（浮点精度回归）
+        {
+            const glm::mat4 far_view = glm::lookAt(glm::vec3(600.0f, 0.0f, 30.0f),
+                                                   glm::vec3(600.0f, 0.0f, 0.0f),
+                                                   glm::vec3(0.0f, 1.0f, 0.0f));
+            glm::mat4 far_projection =
+                glm::perspective(glm::radians(50.0f), 1.0f, 0.1f, 300.0f);
+            far_projection[1][1] *= -1.0f;  // 与引擎相机一致（Vulkan Y 向下）
+            const Frustum far_frustum =
+                Frustum::fromMatrix(far_projection * far_view);
+            check(far_frustum.intersectsSphere(glm::vec3(600.0f, 0.0f, 0.0f), 10.0f),
+                  "远距离相机视锥包含正前方物体");
+        }
         bool all_inside = true;
         for (const glm::vec3& corner : corners.corners_) {
             const glm::vec4 clip = light_vp * glm::vec4(corner, 1.0f);

@@ -66,11 +66,13 @@ std::size_t currentRssBytes() {
 
 void makeCell(int index) {
     ow::scene::Scene temp;
+    // 实体写世界坐标（含分块偏移）：流送挂载不叠加 cell center
+    const float cell_offset = static_cast<float>(index) * kCellSpacing;
     for (int i = 0; i < kEntitiesPerCell; ++i) {
         const auto handle = temp.createEntity();
         ow::scene::Entity* entity = temp.getEntity(handle);
         entity->transform().position_ =
-            glm::vec3(static_cast<float>(i % 16) * 0.9f - 7.0f,
+            glm::vec3(cell_offset + static_cast<float>(i % 16) * 0.9f - 7.0f,
                       static_cast<float>(i / 16) * 0.9f - 7.0f, 0.0f);
         entity->transform().scale_ = glm::vec3(0.4f);
         entity->add<ow::gfx::MeshComponent>(nullptr, nullptr, "cube", "mat");
@@ -226,8 +228,23 @@ int main() {
               "GPU 显式分配字节无增长（<1MB 容差）");
         // 流送稳定性：当前块挂载后实体数不超过 2 个分块（预热不产生实体）
         const std::size_t entity_count = scene.entityCount();
-        check(entity_count <= static_cast<std::size_t>(2 * kEntitiesPerCell),
-              "流送实体数受控（无累积泄漏）");
+        int with_mesh = 0;
+        int invisible = 0;
+        scene.forEachEntity([&](ow::life::Handle<ow::scene::Entity>, ow::scene::Entity& entity) {
+            if (!entity.visible()) {
+                ++invisible;
+            }
+            if (const auto* mesh = entity.get<ow::gfx::MeshComponent>();
+                mesh != nullptr && mesh->mesh_ != nullptr) {
+                ++with_mesh;
+            }
+        });
+        std::printf("[INFO] gpu_soak 稳态：实体=%zu 有网格=%d 不可见=%d opaque=%u "
+                    "culled=%u draw=%u\n",
+                    entity_count, with_mesh, invisible, final_stats.opaque_,
+                    final_stats.culled_, final_stats.draw_calls_);
+        check(entity_count <= static_cast<std::size_t>(3 * kEntitiesPerCell),
+              "流送实体数受控（unload 250 最多 3 块）");
         check(entity_count >= static_cast<std::size_t>(kEntitiesPerCell),
               "稳态下当前分块已挂载");
         check(final_stats.draw_calls_ >= 1, "稳态帧产生绘制调用");
