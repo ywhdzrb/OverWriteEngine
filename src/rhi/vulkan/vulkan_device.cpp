@@ -1217,10 +1217,16 @@ public:
             blend_attachment.colorWriteMask = VK_COLOR_COMPONENT_R_BIT | VK_COLOR_COMPONENT_G_BIT |
                                               VK_COLOR_COMPONENT_B_BIT | VK_COLOR_COMPONENT_A_BIT;
 
+            const std::uint32_t color_count =
+                desc.color_attachment_ ? std::clamp(desc.color_attachment_count_, 1U, 2U) : 0U;
+            std::array<VkPipelineColorBlendAttachmentState, 2> blend_attachments{};
+            for (std::uint32_t i = 0; i < color_count; ++i) {
+                blend_attachments[i] = blend_attachment;
+            }
             VkPipelineColorBlendStateCreateInfo color_blend{};
             color_blend.sType = VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO;
-            color_blend.attachmentCount = 1;
-            color_blend.pAttachments = &blend_attachment;
+            color_blend.attachmentCount = color_count;
+            color_blend.pAttachments = blend_attachments.data();
 
             const VkDynamicState dynamic_states[] = {VK_DYNAMIC_STATE_VIEWPORT,
                                                      VK_DYNAMIC_STATE_SCISSOR};
@@ -1229,11 +1235,12 @@ public:
             dynamic.dynamicStateCount = 2;
             dynamic.pDynamicStates = dynamic_states;
 
+            std::array<VkFormat, 2> color_formats{color_format, color_format};
             VkPipelineRenderingCreateInfo rendering{};
             rendering.sType = VK_STRUCTURE_TYPE_PIPELINE_RENDERING_CREATE_INFO;
-            rendering.colorAttachmentCount = desc.color_attachment_ ? 1U : 0U;
+            rendering.colorAttachmentCount = color_count;
             rendering.pColorAttachmentFormats =
-                desc.color_attachment_ ? &color_format : nullptr;
+                color_count > 0 ? color_formats.data() : nullptr;
             rendering.depthAttachmentFormat = Swapchain::DEPTH_FORMAT;
 
             VkGraphicsPipelineCreateInfo pipeline_info{};

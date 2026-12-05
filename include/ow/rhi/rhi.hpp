@@ -152,6 +152,8 @@ struct PipelineDesc {
     bool blend_ = false;
     // 颜色附件数量：阴影等 depth-only 管线为 false
     bool color_attachment_ = true;
+    // 颜色附件个数（MRT；<= 2，格式都取 color_format_）
+    std::uint32_t color_attachment_count_ = 1;
     // 采样数覆盖（0 = 跟随交换链；depth-only 阴影管线用 1）
     std::uint32_t sample_count_ = 0;
     // 输出颜色格式覆盖（默认跟随交换链）。绘制到 HDR 离屏目标时必须与附件一致
