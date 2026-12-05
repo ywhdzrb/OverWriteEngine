@@ -47,6 +47,9 @@ struct Material {
     float roughness_ = 0.5f;
     float ao_ = 1.0f;
 
+    // 顶点风摆强度（0 = 静止；树/草用，Lambert/Toon 生效，PBR 不参与）
+    float wind_strength_ = 0.0f;
+
     // NPR（Toon）
     float rim_ = 0.6f;        // 边缘光强度
     float toon_steps_ = 3.0f;  // 光照色阶数量

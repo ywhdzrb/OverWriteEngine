@@ -61,6 +61,10 @@ public:
     [[nodiscard]] RendererStats render(rhi::CommandList& commands, rhi::Extent2D extent,
                                        const scene::Scene& scene, const Camera& camera);
 
+    // 时间（秒）：写入帧 UBO 的 sun_color.w，供顶点风摆等时间驱动效果使用
+    void setTime(float seconds) noexcept;
+    [[nodiscard]] float time() const noexcept;
+
     // CSM 覆盖距离（世界单位）：级联 splits 与相机 far 解耦，far 之外不投影。
     // 默认 80；降低提高近处阴影分辨率，提高扩大覆盖范围。
     void setShadowDistance(float distance);
@@ -153,7 +157,7 @@ private:
         glm::mat4 view_projection_;
         glm::vec4 camera_position_;  // xyz = 世界坐标，w 未用
         glm::vec4 sun_direction_;    // xyz = 指向太阳的方向，w = 强度
-        glm::vec4 sun_color_;        // rgb = 颜色
+        glm::vec4 sun_color_;        // rgb = 颜色，w = 时间（秒，风摆用）
         glm::vec4 ambient_color_;    // rgb = 环境光
         std::array<glm::mat4, 4> light_view_projections_{};  // 每级联光源投影（含图集映射）
         glm::vec4 shadow_params_;    // x = 启用, y = bias, z = 1/图集尺寸, w = 级联数
@@ -306,6 +310,7 @@ private:
     std::array<glm::mat4, kCascadeCount> cascade_matrices_{};
     glm::vec4 cascade_splits_{0.0f};
     float shadow_distance_ = 80.0f;
+    float time_seconds_ = 0.0f;
     std::optional<rhi::RenderTargetFormat> scene_format_;
     bool shadow_ready_ = false;
     Material default_material_;

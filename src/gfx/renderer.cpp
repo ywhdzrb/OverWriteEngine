@@ -688,6 +688,14 @@ void Renderer::setSunDirection(const glm::vec3& direction) noexcept {
     sun_direction_ = length > 1e-6f ? direction / length : glm::vec3{0.0f, 1.0f, 0.0f};
 }
 
+void Renderer::setTime(float seconds) noexcept {
+    time_seconds_ = seconds;
+}
+
+float Renderer::time() const noexcept {
+    return time_seconds_;
+}
+
 void Renderer::setShadowDistance(float distance) {
     shadow_distance_ = std::max(distance, 1.0f);
 }
@@ -855,7 +863,8 @@ void Renderer::uploadFrameUniforms(const Camera& camera) {
     uniforms.view_projection_ = camera.projectionMatrix() * camera.viewMatrix();
     uniforms.camera_position_ = glm::vec4(camera.position(), 1.0f);
     uniforms.sun_direction_ = glm::vec4(sun_direction_, sun_intensity_);
-    uniforms.sun_color_ = glm::vec4(sun_color_, 0.0f);
+    // sun_color.w 复用为时间（秒），供顶点风摆采样（sun_color.rgb 不受影响）
+    uniforms.sun_color_ = glm::vec4(sun_color_, time_seconds_);
     uniforms.ambient_color_ = glm::vec4(ambient_, 0.0f);
     uniforms.light_view_projections_ = cascade_matrices_;
     uniforms.shadow_params_ = glm::vec4(shadow_ready_ ? 1.0f : 0.0f, 0.0015f,
@@ -881,7 +890,8 @@ Renderer::PushConstants Renderer::makePushConstants(const Material& material,
         material.toon_steps_);
     // y = PBR 反射强度（reflectivity，pbr.frag 使用）；z = LOD 过渡进度（<0 禁用，
     // 远级用 -1-fade 编码）；w = 探针 cube 采样标志（0/1），由 drawItem 覆盖
-    push.params2_ = glm::vec4(material.alpha_cutoff_, material.reflectivity_, -3.0f, 0.0f);
+    push.params2_ = glm::vec4(material.alpha_cutoff_, material.reflectivity_, -3.0f,
+                              material.wind_strength_);
     return push;
 }
 
@@ -1281,8 +1291,11 @@ void Renderer::drawItem(rhi::CommandList& commands, const DrawItem& item) {
     if (item.lod_fade_ >= 0.0f) {
         push.params2_.z = item.lod_second_ ? (-1.0f - item.lod_fade_) : item.lod_fade_;
     }
-    Texture* probe_cube = selectProbeCube(glm::vec3(item.model_[3]));
-    push.params2_.w = probe_cube != nullptr ? 1.0f : 0.0f;
+    Texture* probe_cube = nullptr;
+    if (item.material_->shading_ == ShadingModel::Pbr) {
+        probe_cube = selectProbeCube(glm::vec3(item.model_[3]));
+        push.params2_.w = probe_cube != nullptr ? 1.0f : 0.0f;  // PBR 的 w = 探针标志
+    }
     commands.pushConstants(&push, static_cast<std::uint32_t>(sizeof(push)));
     bindMaterialTextures(commands, *item.material_);
     if (item.material_->shading_ == ShadingModel::Pbr) {

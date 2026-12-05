@@ -39,6 +39,15 @@ layout(location = 3) out vec3 out_color;
 void main() {
     mat4 model = mat4(in_model_0, in_model_1, in_model_2, in_model_3);
     vec4 world_position = model * vec4(in_position, 1.0);
+    // 风摆：params2.w = 强度（0 = 静止），时间在 sun_color.w（与逐物体路径一致）
+    const float wind = pc.params2.w;
+    if (wind > 0.0) {
+        const float time = frame.sun_color.w;
+        const float height_factor = max(in_position.y + 0.5, 0.0);
+        const float phase = dot(world_position.xz, vec2(0.15, 0.17)) + time * 1.6;
+        world_position.x += sin(phase) * wind * height_factor * 0.12;
+        world_position.z += cos(phase * 0.8) * wind * height_factor * 0.08;
+    }
     out_world_position = world_position.xyz;
     // 逆转置法线矩阵（每实例由 CPU 计算）：非均匀缩放精确
     const mat3 normal_matrix = mat3(in_normal_0.xyz, in_normal_1.xyz, in_normal_2.xyz);

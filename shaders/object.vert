@@ -31,6 +31,16 @@ layout(location = 3) out vec3 out_color;
 
 void main() {
     vec4 world_position = pc.model * vec4(in_position, 1.0);
+    // 风摆：params2.w = 强度（0 = 静止），时间在 sun_color.w。
+    // 局部高度加权（底部不动），世界 xz 决定相位，避免整片同相。
+    const float wind = pc.params2.w;
+    if (wind > 0.0) {
+        const float time = frame.sun_color.w;
+        const float height_factor = max(in_position.y + 0.5, 0.0);
+        const float phase = dot(world_position.xz, vec2(0.15, 0.17)) + time * 1.6;
+        world_position.x += sin(phase) * wind * height_factor * 0.12;
+        world_position.z += cos(phase * 0.8) * wind * height_factor * 0.08;
+    }
     out_world_position = world_position.xyz;
     // 法线经逆转置变换：非均匀缩放下仍保持垂直于表面
     out_normal = mat3(transpose(inverse(pc.model))) * in_normal;

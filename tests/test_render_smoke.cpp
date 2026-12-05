@@ -869,6 +869,76 @@ int main() {
                         f3[0], f3[1], f3[2], f4[0], f4[1], f4[2], f5[0], f5[1], f5[2]);
         }
 
+        // 风摆：wind_strength=1 的树在时间推进时顶点移动（像素变化），无风材质完全一致
+        {
+            ow::scene::Scene wind_scene;
+            {
+                const auto wind_material = std::make_shared<ow::gfx::Material>();
+                wind_material->base_color_ = glm::vec3(0.3f, 0.6f, 0.25f);
+                wind_material->wind_strength_ = 1.0f;
+                const auto handle = wind_scene.createEntity();
+                ow::scene::Entity* entity = wind_scene.getEntity(handle);
+                entity->transform().position_ = glm::vec3(0.0f, 2.0f, 0.0f);
+                entity->transform().scale_ = glm::vec3(0.8f, 4.0f, 0.8f);
+                entity->add<ow::gfx::MeshComponent>(cube, wind_material, "cube", "red");
+            }
+            ow::scene::Scene still_scene;
+            {
+                const auto still_material = std::make_shared<ow::gfx::Material>();
+                still_material->base_color_ = glm::vec3(0.3f, 0.6f, 0.25f);
+                still_material->wind_strength_ = 0.0f;
+                const auto handle = still_scene.createEntity();
+                ow::scene::Entity* entity = still_scene.getEntity(handle);
+                entity->transform().position_ = glm::vec3(0.0f, 2.0f, 0.0f);
+                entity->transform().scale_ = glm::vec3(0.8f, 4.0f, 0.8f);
+                entity->add<ow::gfx::MeshComponent>(cube, still_material, "cube", "red");
+            }
+            ow::gfx::Camera wind_camera;
+            wind_camera.setPerspective(45.0f, 0.1f, 100.0f);
+            wind_camera.setAspectRatio(1.0f);
+            wind_camera.setPosition({0.0f, 2.0f, 6.0f});
+            wind_camera.setTarget({0.0f, 2.0f, 0.0f});
+            const auto render_wind = [&](ow::scene::Scene& target, float time_seconds) {
+                renderer.setTime(time_seconds);
+                device->beginFrame();
+                ow::rhi::RenderTarget* targets[] = {color_target.get()};
+                ow::rhi::RenderPassDesc pass{};
+                pass.color_targets_ = targets;
+                pass.depth_target_ = depth_target.get();
+                pass.clear_color_ = {.red_ = 0.05f, .green_ = 0.06f, .blue_ = 0.08f,
+                                     .alpha_ = 1.0f};
+                device->commandList().beginPass(pass);
+                (void)renderer.render(device->commandList(), {256, 256}, target, wind_camera);
+                device->commandList().endPass();
+                device->endFrame();
+                device->waitIdle();
+                std::vector<std::byte> image;
+                device->readTexture(*color_target, image);
+                return image;
+            };
+            const std::vector<std::byte> wind_time0 = render_wind(wind_scene, 0.0f);
+            const std::vector<std::byte> wind_time1 = render_wind(wind_scene, 0.5f);
+            const std::vector<std::byte> still_time0 = render_wind(still_scene, 0.0f);
+            const std::vector<std::byte> still_time1 = render_wind(still_scene, 0.5f);
+            renderer.setTime(0.0f);  // 恢复，避免影响后续段
+            const auto max_channel_diff = [](const std::vector<std::byte>& a,
+                                             const std::vector<std::byte>& b) {
+                int max_diff = 0;
+                for (std::size_t i = 0; i < a.size(); ++i) {
+                    max_diff = std::max(max_diff,
+                                        std::abs(static_cast<int>(a[i]) -
+                                                 static_cast<int>(b[i])));
+                }
+                return max_diff;
+            };
+            const int wind_diff = max_channel_diff(wind_time0, wind_time1);
+            const int still_diff = max_channel_diff(still_time0, still_time1);
+            check(wind_diff > 30, "风摆使顶点随时间移动（像素变化）");
+            check(still_diff == 0, "无风材质两次渲染完全一致");
+            std::printf("[OK] render_smoke 风摆：有时间差 %d，无风差 %d\n", wind_diff,
+                        still_diff);
+        }
+
         // 透明实例：2 个重叠的半透明红色立方体，像素应为背景与物体色的混合
         {
             ow::scene::Scene transparent_scene;
