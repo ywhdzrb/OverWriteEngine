@@ -410,6 +410,15 @@ if(BUILD_TESTING)
     target_compile_options(test_hot_reload PRIVATE ${OW_WARNINGS})
     add_test(NAME test_hot_reload COMMAND test_hot_reload)
 
+    add_executable(test_fbx_emissive tests/test_fbx_emissive.cpp)
+    target_link_libraries(test_fbx_emissive PRIVATE ow_engine)
+    target_compile_options(test_fbx_emissive PRIVATE ${OW_WARNINGS})
+    target_compile_definitions(test_fbx_emissive PRIVATE
+        OW_SHADER_DIR="${OW_SHADER_DIR}"
+        OW_ASSET_DIR="${CMAKE_CURRENT_SOURCE_DIR}/examples/assets"
+    )
+    add_test(NAME test_fbx_emissive COMMAND test_fbx_emissive)
+
     add_executable(test_forest_soak tests/test_forest_soak.cpp)
     target_link_libraries(test_forest_soak PRIVATE ow_engine)
     target_compile_options(test_forest_soak PRIVATE ${OW_WARNINGS})
