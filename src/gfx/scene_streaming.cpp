@@ -86,10 +86,25 @@ void SceneStreamer::submitLoad(std::size_t index) {
             temp.forEachEntity([&](life::Handle<scene::Entity>, const scene::Entity& entity) {
                 MountSpec spec;
                 spec.transform_ = entity.transform();
-                if (const auto* mesh_component = entity.get<MeshComponent>()) {
-                    spec.mesh_asset_ = mesh_component->asset_name_;
-                    spec.material_asset_ = mesh_component->material_name_;
-                }
+                spec.visible_ = entity.visible();
+                // 通用组件提取：按注册表编解码序列化为 JSON 文本，
+                // 后台只做纯 CPU 转换，不触碰 GPU/主场景
+                entity.forEachComponent([&](const scene::Component& component) {
+                    const scene::ComponentRegistry::Info info =
+                        scene::ComponentRegistry::describe(component);
+                    if (info.name_.empty() || info.codec_.save_ == nullptr) {
+                        OW_LOG_WARN("场景分块跳过不可序列化组件：{}",
+                                    info.name_.empty() ? "未注册" : info.name_);
+                        return;
+                    }
+                    try {
+                        spec.components_.emplace_back(std::string(info.name_),
+                                                      info.codec_.save_(component));
+                    } catch (const std::exception& error) {
+                        OW_LOG_WARN("场景分块组件序列化失败（{}）：{}", info.name_,
+                                    error.what());
+                    }
+                });
                 specs->push_back(std::move(spec));
             });
         },
@@ -108,29 +123,30 @@ void SceneStreamer::submitLoad(std::size_t index) {
 void SceneStreamer::mount(std::size_t index, const std::vector<MountSpec>& specs) {
     Cell& cell = *cells_[index];
     for (const MountSpec& spec : specs) {
-        std::shared_ptr<Mesh> mesh;
-        std::shared_ptr<Material> material;
-        if (!spec.mesh_asset_.empty()) {
-            mesh = assets_.find<Mesh>(spec.mesh_asset_);
-            if (mesh == nullptr) {
-                OW_LOG_WARN("场景分块引用缺失网格资产：{}", spec.mesh_asset_);
-            }
-        }
-        if (!spec.material_asset_.empty()) {
-            material = assets_.find<Material>(spec.material_asset_);
-            if (material == nullptr) {
-                OW_LOG_WARN("场景分块引用缺失材质资产：{}", spec.material_asset_);
-            }
-        }
         const life::Handle<scene::Entity> handle = scene_.createEntity();
         scene::Entity* entity = scene_.getEntity(handle);
         if (entity == nullptr) {
             continue;
         }
         entity->transform() = spec.transform_;
-        // shared_ptr 交给组件持有：引用计数随实体生死自动增减
-        entity->add<MeshComponent>(std::move(mesh), std::move(material), spec.mesh_asset_,
-                                   spec.material_asset_);
+        entity->setVisible(spec.visible_);
+        // 按注册名重建组件并恢复字段（序列化只保存资产名，指针由解析补充）
+        for (const auto& [name, text] : spec.components_) {
+            scene::Component* component = entity->createComponent(name);
+            if (component == nullptr) {
+                OW_LOG_WARN("场景分块组件类型未注册：{}", name);
+                continue;
+            }
+            const scene::ComponentRegistry::Info info =
+                scene::ComponentRegistry::describe(*component);
+            if (info.codec_.load_ == nullptr) {
+                OW_LOG_WARN("场景分块组件缺少反序列化编解码：{}", name);
+                continue;
+            }
+            info.codec_.load_(*component, text);
+        }
+        // 共享资产引用按资产名解析：引用计数随实体生死自动增减
+        gfx::resolveEntityAssets(*entity, assets_);
         cell.entities_.push_back(handle);
     }
     cell.state_ = CellState::Loaded;

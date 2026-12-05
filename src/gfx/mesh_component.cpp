@@ -30,24 +30,28 @@ void fromJson(MeshComponent& component, const scene::Json& json) {
     component.material_name_ = json.value("material", std::string{});
 }
 
+void resolveEntityAssets(scene::Entity& entity, const asset::AssetManager& assets) {
+    auto* component = entity.get<MeshComponent>();
+    if (component == nullptr) {
+        return;
+    }
+    if (!component->asset_name_.empty()) {
+        component->mesh_ = assets.find<Mesh>(component->asset_name_);
+        if (component->mesh_ == nullptr) {
+            OW_LOG_WARN("实体引用的网格资产不存在：{}", component->asset_name_);
+        }
+    }
+    if (!component->material_name_.empty()) {
+        component->material_ = assets.find<Material>(component->material_name_);
+        if (component->material_ == nullptr) {
+            OW_LOG_WARN("实体引用的材质资产不存在：{}", component->material_name_);
+        }
+    }
+}
+
 void resolveSceneAssets(scene::Scene& scene, const asset::AssetManager& assets) {
     scene.forEachEntity([&](life::Handle<scene::Entity>, scene::Entity& entity) {
-        auto* component = entity.get<MeshComponent>();
-        if (component == nullptr) {
-            return;
-        }
-        if (!component->asset_name_.empty()) {
-            component->mesh_ = assets.find<Mesh>(component->asset_name_);
-            if (component->mesh_ == nullptr) {
-                OW_LOG_WARN("实体引用的网格资产不存在：{}", component->asset_name_);
-            }
-        }
-        if (!component->material_name_.empty()) {
-            component->material_ = assets.find<Material>(component->material_name_);
-            if (component->material_ == nullptr) {
-                OW_LOG_WARN("实体引用的材质资产不存在：{}", component->material_name_);
-            }
-        }
+        resolveEntityAssets(entity, assets);
     });
 }
 

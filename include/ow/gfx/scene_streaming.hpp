@@ -3,8 +3,10 @@
 // 设计：
 //   - 分块 = 中心/触发半径/场景 JSON 文件（saveScene 格式）
 //   - update() 主线程按距离决定加载/卸载；加载中（Loading）不重复提交
-//   - 后台：loadSceneFile 到临时 Scene 并提取实体模板（纯 CPU，不触碰 GPU/主场景）
-//   - 主线程：按资产名解析共享资产、创建实体、持有 shared_ptr（引用计数）
+//   - 后台：loadSceneFile 到临时 Scene，按 ComponentRegistry 编解码提取每个实体的
+//     全部已注册组件（JSON 文本，纯 CPU，不触碰 GPU/主场景）；未注册/无编解码的组件
+//     跳过并告警
+//   - 主线程：按注册名重建组件、恢复字段，再按资产名解析网格/材质引用（引用计数）
 //   - 卸载：destroyEntity 全部实体并清空引用；引用归零时资产随 shared_ptr 释放
 //   - 加载失败：状态回到 Unloaded，下个 update 可重试
 // 线程安全：update/addCell 主线程调用；后台任务经 AsyncLoader 完成回调在主线程执行。
@@ -16,6 +18,7 @@
 #include <exception>
 #include <memory>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include <glm/glm.hpp>
@@ -68,8 +71,10 @@ public:
 private:
     struct MountSpec {
         scene::Transform transform_;
-        std::string mesh_asset_;
-        std::string material_asset_;
+        bool visible_ = true;
+        // 组件注册名 → 序列化 JSON 文本（后台按 ComponentRegistry 编解码提取，
+        // 主线程按注册名重建；不再假设只有 MeshComponent）
+        std::vector<std::pair<std::string, std::string>> components_;
     };
 
     enum class CellState { Unloaded, Loading, Loaded };

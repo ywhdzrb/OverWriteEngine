@@ -40,6 +40,9 @@ struct MeshComponent final : scene::Component {
           asset_name_(std::move(asset_name)), material_name_(std::move(material_name)) {}
 };
 
+// 单实体资产解析：按资产名解析网格/材质引用（流送挂载单个实体时使用）
+void resolveEntityAssets(scene::Entity& entity, const asset::AssetManager& assets);
+
 // 场景加载后按资产名解析网格/材质引用；缺失时保留空指针并记录警告。
 // 引擎不假设资产命名策略，解析入口由应用显式调用。
 void resolveSceneAssets(scene::Scene& scene, const asset::AssetManager& assets);

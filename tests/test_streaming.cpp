@@ -10,6 +10,7 @@
 #include <ow/task.hpp>
 
 #include <atomic>
+#include <cmath>
 #include <cstdio>
 #include <filesystem>
 #include <fstream>
@@ -27,6 +28,24 @@ void check(bool condition, const char* what) {
     }
 }
 
+// 测试专用第二组件：与 MeshComponent 一起验证通用组件流送
+struct StreamProbeComponent final : ow::scene::Component {
+    float value_ = 0.0f;
+    std::string tag_;
+};
+
+void toJson(const StreamProbeComponent& component, ow::scene::Json& json) {
+    json["value"] = component.value_;
+    json["tag"] = component.tag_;
+}
+
+void fromJson(StreamProbeComponent& component, const ow::scene::Json& json) {
+    component.value_ = json.at("value").get<float>();
+    component.tag_ = json.at("tag").get<std::string>();
+}
+
+OW_REGISTER_COMPONENT_SERIALIZED(stream_probe, StreamProbeComponent);
+
 const std::string kDir = "/tmp/opencode/streaming_test";
 
 std::string makeCellFile(const std::string& name, int entity_count,
@@ -39,6 +58,9 @@ std::string makeCellFile(const std::string& name, int entity_count,
             offset + glm::vec3(static_cast<float>(i % 4) * 2.0f, 0.5f,
                                static_cast<float>(i / 4) * 2.0f);
         entity->add<ow::gfx::MeshComponent>(nullptr, nullptr, "cube", "mat");
+        StreamProbeComponent& probe = entity->add<StreamProbeComponent>();
+        probe.value_ = static_cast<float>(i) * 1.5f;
+        probe.tag_ = "probe_" + std::to_string(i);
     }
     const std::string path = kDir + "/" + name;
     ow::scene::saveSceneFile(temp, path);
@@ -75,6 +97,45 @@ int main() {
         // 1. 相机在 A：仅 A 加载
         streamer.update({0.0f, 0.0f, 0.0f}, 20.0f, 30.0f);
         check(streamer.stats().loading_cells_ == 1, "A 进入加载中");
+        streamer.waitAll();
+        {
+            // 两种组件类型都必须随流送恢复：MeshComponent（资产名）+ StreamProbeComponent
+            int mesh_count = 0;
+            int probe_count = 0;
+            bool fields_ok = true;
+            scene.forEachEntity([&](ow::life::Handle<ow::scene::Entity>, ow::scene::Entity& entity) {
+                const auto* mesh = entity.get<ow::gfx::MeshComponent>();
+                const auto* probe = entity.get<StreamProbeComponent>();
+                if (mesh != nullptr) {
+                    ++mesh_count;
+                    if (mesh->asset_name_ != "cube" || mesh->material_name_ != "mat") {
+                        fields_ok = false;
+                    }
+                }
+                if (probe != nullptr) {
+                    ++probe_count;
+                }
+                if (mesh != nullptr && probe == nullptr) {
+                    fields_ok = false;
+                }
+            });
+            check(mesh_count == 8, "A 挂载 8 个 MeshComponent");
+            check(probe_count == 8, "A 挂载 8 个 StreamProbeComponent");
+            check(fields_ok, "MeshComponent 资产名字段恢复");
+            // 逐实体核对 probe 值（位置与值一一对应）
+            int probe_values_ok = 0;
+            scene.forEachEntity([&](ow::life::Handle<ow::scene::Entity>, ow::scene::Entity& entity) {
+                const auto* probe = entity.get<StreamProbeComponent>();
+                if (probe == nullptr) {
+                    return;
+                }
+                const int index = static_cast<int>(std::lround(probe->value_ / 1.5f));
+                if (probe->tag_ == "probe_" + std::to_string(index)) {
+                    ++probe_values_ok;
+                }
+            });
+            check(probe_values_ok == 8, "StreamProbeComponent 字段值恢复");
+        }
         // 重复 update 不重复提交
         streamer.update({0.0f, 0.0f, 0.0f}, 20.0f, 30.0f);
         streamer.waitAll();
