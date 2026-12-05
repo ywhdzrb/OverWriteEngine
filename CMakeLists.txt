@@ -395,7 +395,14 @@ if(BUILD_TESTING)
     add_executable(test_log tests/test_log.cpp)
     target_link_libraries(test_log PRIVATE ow_engine)
     target_compile_options(test_log PRIVATE ${OW_WARNINGS})
-    ow_test(test_log test_log)
+    # 测试窗口默认隐藏（Window 读取 OW_HIDDEN），避免 ctest 运行时弹窗打扰；
+# 手动运行示例不带该环境变量，窗口正常显示。
+function(ow_test NAME)
+    add_test(NAME ${NAME} COMMAND ${ARGN})
+    set_tests_properties(${NAME} PROPERTIES ENVIRONMENT "OW_HIDDEN=1")
+endfunction()
+
+ow_test(test_log test_log)
 
     add_executable(test_life tests/test_life.cpp)
     target_link_libraries(test_life PRIVATE ow_engine)
