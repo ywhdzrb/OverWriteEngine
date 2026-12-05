@@ -193,6 +193,7 @@ private:
     void drawSkinnedItems(rhi::CommandList& commands, RendererStats& stats);
     void drawTransparentSkinnedItems(rhi::CommandList& commands, RendererStats& stats);
     void ensureSkinnedInstanceCapacity(std::uint32_t instance_count);
+    void ensureTransparentSkinnedInstanceCapacity(std::uint32_t instance_count);
     void ensureInstanceCapacity(std::uint32_t instance_count);
     void buildInstanceBatches();
     void drawInstancedBatches(rhi::CommandList& commands, RendererStats& stats);
@@ -226,11 +227,18 @@ private:
     std::unique_ptr<rhi::Pipeline> skinned_transparent_culled_;
     std::unique_ptr<rhi::Pipeline> skinned_instanced_;
     std::unique_ptr<rhi::Pipeline> skinned_instanced_double_;
+    // 透明蒙皮实例化：与透明蒙皮管线同样的混合/深度状态，顶点走 skinned_instanced.vert
+    std::unique_ptr<rhi::Pipeline> skinned_instanced_transparent_;
+    std::unique_ptr<rhi::Pipeline> skinned_instanced_transparent_culled_;
     std::unique_ptr<rhi::Pipeline> skinned_pbr_;
     std::unique_ptr<rhi::Pipeline> skinned_pbr_double_;
     std::vector<std::unique_ptr<rhi::Buffer>> skinned_instance_buffers_;
     std::uint32_t skinned_instance_capacity_ = 0;
     std::vector<glm::mat4> skinned_instance_matrices_;
+    // 透明蒙皮使用独立实例缓冲：同帧不透明/透明批次各自上传，避免相互覆盖
+    std::vector<std::unique_ptr<rhi::Buffer>> transparent_skinned_instance_buffers_;
+    std::uint32_t transparent_skinned_instance_capacity_ = 0;
+    std::vector<glm::mat4> transparent_skinned_instance_matrices_;
     std::unique_ptr<rhi::Pipeline> skinned_shadow_pipeline_;
     std::unique_ptr<rhi::Pipeline> shadow_instanced_pipeline_;
     std::vector<std::unique_ptr<rhi::Buffer>> shadow_instance_buffers_;

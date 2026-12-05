@@ -239,6 +239,106 @@ int main() {
                         skin_stats.draw_calls_);
         }
 
+        // 透明蒙皮实例化：多实例走实例化，且像素与逐物体路径一致
+        {
+            const auto skeletal_model = std::make_shared<ow::gfx::SkeletalModel>(
+                ow::gfx::loadSkeletalModel(std::string(OW_ASSET_DIR) + "/models/FbxArm.fbx"));
+            const auto skinned_mesh =
+                ow::gfx::SkinnedMesh::create(*device, skeletal_model->parts_.front());
+            const auto animator = std::make_shared<ow::anim::Animator>();
+            animator->setBoneCount(skeletal_model->skeleton_.boneCount());
+            animator->play(&skeletal_model->clips_.front(), 0.0f);
+            animator->update(0.4f);
+            const auto transparent_skin_material = std::make_shared<ow::gfx::Material>();
+            transparent_skin_material->base_color_ = glm::vec3(0.9f, 0.9f, 0.9f);
+            transparent_skin_material->alpha_ = 0.5f;  // 透明：混合且不写深度
+
+            ow::scene::Scene transparent_skinned_scene;
+            for (int i = 0; i < 3; ++i) {
+                const auto handle = transparent_skinned_scene.createEntity();
+                ow::scene::Entity* entity = transparent_skinned_scene.getEntity(handle);
+                // 轻微错开且互相重叠，覆盖排序路径
+                entity->transform().position_ =
+                    glm::vec3(static_cast<float>(i) * 0.35f - 0.35f, 0.0f, 0.0f);
+                auto& component = entity->add<ow::gfx::SkinnedMeshComponent>();
+                component.mesh_ = skinned_mesh;
+                component.model_ = skeletal_model;
+                component.animator_ = animator;
+                component.material_ = transparent_skin_material;
+            }
+            ow::gfx::Camera transparent_camera;
+            transparent_camera.setPerspective(45.0f, 0.1f, 100.0f);
+            transparent_camera.setAspectRatio(1.0f);
+            transparent_camera.setPosition({0.0f, 1.5f, 4.0f});
+            transparent_camera.setTarget({0.0f, 1.2f, 0.0f});
+
+            const auto render_transparent_skinned =
+                [&](bool instancing) -> std::pair<std::vector<std::byte>, ow::gfx::RendererStats> {
+                renderer.setInstancingEnabled(instancing);
+                device->beginFrame();
+                ow::rhi::RenderTarget* targets[] = {color_target.get()};
+                ow::rhi::RenderPassDesc pass{};
+                pass.color_targets_ = targets;
+                pass.depth_target_ = depth_target.get();
+                pass.clear_color_ = {.red_ = 0.05f, .green_ = 0.06f, .blue_ = 0.08f,
+                                     .alpha_ = 1.0f};
+                device->commandList().beginPass(pass);
+                const ow::gfx::RendererStats render_stats = renderer.render(
+                    device->commandList(), {256, 256}, transparent_skinned_scene,
+                    transparent_camera);
+                device->commandList().endPass();
+                device->endFrame();
+                device->waitIdle();
+                std::vector<std::byte> image;
+                device->readTexture(*color_target, image);
+                return {std::move(image), render_stats};
+            };
+
+            const auto [instanced_pixels, instanced_stats] = render_transparent_skinned(true);
+            const auto [per_object_pixels, per_object_stats] =
+                render_transparent_skinned(false);
+            renderer.setInstancingEnabled(true);  // 恢复默认，避免影响后续测试段
+
+            int non_background = 0;
+            for (std::size_t i = 0; i + 3 < instanced_pixels.size(); i += 4) {
+                const int red = static_cast<int>(instanced_pixels[i]);
+                const int green = static_cast<int>(instanced_pixels[i + 1]);
+                const int blue = static_cast<int>(instanced_pixels[i + 2]);
+                if (red > 20 || green > 20 || blue > 20) {
+                    ++non_background;
+                }
+            }
+            check(non_background > 1000, "透明蒙皮实例可见");
+            check(instanced_stats.draw_calls_ < per_object_stats.draw_calls_,
+                  "透明蒙皮多实例走实例化（draw call 更少）");
+            check(instanced_stats.transparent_ == 3, "三个透明蒙皮实例都被统计");
+            // 两条路径的透明排序都按距离降序，像素应几乎一致；留少量容差吸收
+            // GPU 同 draw 内实例光栅化顺序差异
+            long long total_diff = 0;
+            int max_diff = 0;
+            int diff_pixels = 0;
+            for (std::size_t i = 0; i + 3 < instanced_pixels.size(); i += 4) {
+                for (std::size_t channel = 0; channel < 3; ++channel) {
+                    const int diff = static_cast<int>(instanced_pixels[i + channel]) -
+                                     static_cast<int>(per_object_pixels[i + channel]);
+                    total_diff += std::abs(diff);
+                    max_diff = std::max(max_diff, std::abs(diff));
+                    if (std::abs(diff) > 8) {
+                        ++diff_pixels;
+                    }
+                }
+            }
+            const double average_diff =
+                static_cast<double>(total_diff) /
+                static_cast<double>(instanced_pixels.size() / 4 * 3);
+            check(average_diff < 3.0, "透明蒙皮实例化与逐物体路径平均像素差 < 3");
+            check(max_diff < 128, "透明蒙皮实例化与逐物体路径单像素差在容差内");
+            std::printf("[OK] render_smoke 透明蒙皮实例化：draw calls %u -> %u，"
+                        "平均差 %.2f，最大差 %d，超差像素 %d\n",
+                        per_object_stats.draw_calls_, instanced_stats.draw_calls_, average_diff,
+                        max_diff, diff_pixels);
+        }
+
         // 带贴图蒙皮：FBX 基础色贴图（红白格子）应出现在渲染结果中
         {
             const auto textured_model = std::make_shared<ow::gfx::SkeletalModel>(
