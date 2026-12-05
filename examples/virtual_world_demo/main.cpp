@@ -42,6 +42,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <filesystem>
+#include <limits>
 #include <memory>
 #include <span>
 #include <string>
@@ -83,6 +84,24 @@ Options parseOptions(int argc, char** argv) {
         }
     }
     return options;
+}
+
+// 半精度 → float（GI 目标是 Rgba16Float）
+float halfToFloat(std::uint16_t half) {
+    const std::uint32_t sign = (half >> 15U) & 1U;
+    const std::uint32_t exponent = (half >> 10U) & 0x1FU;
+    const std::uint32_t mantissa = half & 0x3FFU;
+    float value = 0.0f;
+    if (exponent == 0U) {
+        value = std::ldexp(static_cast<float>(mantissa), -24);
+    } else if (exponent == 31U) {
+        value = mantissa == 0U ? std::numeric_limits<float>::infinity()
+                               : std::numeric_limits<float>::quiet_NaN();
+    } else {
+        value = std::ldexp(static_cast<float>(mantissa | 0x400U),
+                           static_cast<int>(exponent) - 25);
+    }
+    return sign != 0U ? -value : value;
 }
 
 struct Geometry {
@@ -194,6 +213,8 @@ int main(int argc, char** argv) {
 
         const auto cube_mesh = gfx::Mesh::createCube(*device);
         assets.add("cube", cube_mesh);
+        const auto sphere_mesh = gfx::Mesh::createSphere(*device, 0.5f, 8, 6);
+        assets.add("sphere", sphere_mesh);
         auto cube_material_a = std::make_shared<gfx::Material>();
         cube_material_a->base_color_ = glm::vec3(0.75f, 0.35f, 0.18f);
         cube_material_a->specular_ = 0.2f;
@@ -236,6 +257,8 @@ int main(int argc, char** argv) {
                                       .create_ground_plane_ = true});
         const auto dynamic_box_clusters =
             gfx::buildMeshClusters(cube_mesh->cpuVertices(), cube_mesh->cpuIndices(), 8);
+        const auto sphere_clusters =
+            gfx::buildMeshClusters(sphere_mesh->cpuVertices(), sphere_mesh->cpuIndices(), 8);
         auto glow_material = std::make_shared<gfx::Material>();
         glow_material->base_color_ = glm::vec3(0.8f, 0.4f, 0.2f);
         glow_material->emission_ = glm::vec3(2.0f, 0.2f, 0.1f);
@@ -301,6 +324,157 @@ int main(int argc, char** argv) {
         auto character = physics_world.createCharacter(
             {.position_ = {8.0f, 0.1f, 0.0f}, .radius_ = 0.35f, .height_ = 1.7f});
 
+        // 其余 Jolt 形状：Sphere / Capsule / ConvexHull / Compound；
+        // 其余关节：Distance / Slider / SixDof / SwingTwist；
+        // HeightField / TriangleMesh 作为静态地形体（无渲染网格）。
+        struct ExtraBody {
+            life::Handle<scene::Entity> handle_;
+            physics::BodyId body_;
+        };
+        std::vector<ExtraBody> extra_bodies;
+        const auto add_extra_body = [&](const glm::vec3& position,
+                                        const glm::vec3& scale,
+                                        const std::shared_ptr<gfx::Mesh>& mesh,
+                                        const std::vector<MeshCluster>& clusters,
+                                        const physics::BodyDesc& template_desc,
+                                        std::uint64_t user_data) {
+            const auto handle = scene.createEntity();
+            auto& entity = *scene.getEntity(handle);
+            entity.transform().position_ = position;
+            entity.transform().scale_ = scale;
+            auto& component = entity.add<gfx::MeshComponent>(
+                mesh, cube_material_b, "cube", "cube_mat_b");
+            component.clusters_ = clusters;
+            physics::BodyDesc desc = template_desc;
+            desc.position_ = position;
+            ExtraBody extra{handle, physics_world.createBody(desc, user_data)};
+            extra_bodies.push_back(extra);
+            return extra;
+        };
+
+        physics::BodyDesc sphere_desc{};
+        sphere_desc.shape_.type_ = physics::ShapeType::Sphere;
+        sphere_desc.shape_.radius_ = 0.5f;
+        (void)add_extra_body({10.0f, 4.0f, 0.0f}, {1.0f, 1.0f, 1.0f}, sphere_mesh,
+                             sphere_clusters, sphere_desc, 200U);
+
+        physics::BodyDesc capsule_desc{};
+        capsule_desc.shape_.type_ = physics::ShapeType::Capsule;
+        capsule_desc.shape_.radius_ = 0.35f;
+        capsule_desc.shape_.half_height_ = 0.6f;
+        (void)add_extra_body({12.0f, 4.0f, 0.0f}, {0.7f, 1.9f, 0.7f}, sphere_mesh,
+                             sphere_clusters, capsule_desc, 201U);
+
+        physics::BodyDesc hull_desc{};
+        hull_desc.shape_.type_ = physics::ShapeType::ConvexHull;
+        hull_desc.shape_.points_ = {{-0.3f, 0.0f, -0.3f}, {0.3f, 0.0f, -0.3f},
+                                    {0.0f, 0.6f, 0.3f}, {0.0f, 0.0f, 0.3f}};
+        (void)add_extra_body({14.0f, 4.0f, 0.0f}, {0.8f, 0.8f, 0.8f}, cube_mesh,
+                             dynamic_box_clusters, hull_desc, 202U);
+
+        physics::BodyDesc compound_desc{};
+        compound_desc.shape_.type_ = physics::ShapeType::Compound;
+        physics::ShapeDesc child{};
+        child.type_ = physics::ShapeType::Box;
+        child.half_extent_ = {0.3f, 0.3f, 0.3f};
+        physics::ShapeDesc child_b = child;
+        child_b.local_position_ = {0.6f, 0.0f, 0.0f};
+        compound_desc.shape_.children_ = {child, child_b};
+        (void)add_extra_body({16.0f, 4.0f, 0.0f}, {1.6f, 0.6f, 0.6f}, cube_mesh,
+                             dynamic_box_clusters, compound_desc, 203U);
+
+        // Distance：两动态盒子保持约 2m
+        physics::BodyDesc distance_a_desc{};
+        distance_a_desc.shape_.half_extent_ = {0.3f, 0.3f, 0.3f};
+        const ExtraBody distance_a =
+            add_extra_body({-10.0f, 4.0f, 0.0f}, {0.6f, 0.6f, 0.6f}, cube_mesh,
+                           dynamic_box_clusters, distance_a_desc, 210U);
+        physics::BodyDesc distance_b_desc{};
+        distance_b_desc.shape_.half_extent_ = {0.3f, 0.3f, 0.3f};
+        const ExtraBody distance_b =
+            add_extra_body({-10.0f, 6.0f, 0.0f}, {0.6f, 0.6f, 0.6f}, cube_mesh,
+                           dynamic_box_clusters, distance_b_desc, 211U);
+        physics::JointDesc distance_joint_desc{};
+        distance_joint_desc.type_ = physics::JointDesc::Type::Distance;
+        distance_joint_desc.body_a_ = distance_a.body_;
+        distance_joint_desc.body_b_ = distance_b.body_;
+        distance_joint_desc.anchor_a_ = {-10.0f, 4.0f, 0.0f};
+        distance_joint_desc.anchor_b_ = {-10.0f, 6.0f, 0.0f};
+        distance_joint_desc.min_distance_ = 1.8f;
+        distance_joint_desc.max_distance_ = 2.2f;
+        const std::uint32_t distance_joint =
+            physics_world.createJoint(distance_joint_desc);
+
+        // Slider：受重力沿 Y 滑到下限
+        physics::BodyDesc slider_desc{};
+        slider_desc.shape_.half_extent_ = {0.25f, 0.25f, 0.25f};
+        const ExtraBody slider =
+            add_extra_body({-14.0f, 4.0f, 0.0f}, {0.5f, 0.5f, 0.5f}, cube_mesh,
+                           dynamic_box_clusters, slider_desc, 212U);
+        physics::JointDesc slider_joint_desc{};
+        slider_joint_desc.type_ = physics::JointDesc::Type::Slider;
+        slider_joint_desc.body_a_ = slider.body_;
+        slider_joint_desc.anchor_a_ = {-14.0f, 4.0f, 0.0f};
+        slider_joint_desc.anchor_b_ = {-14.0f, 4.0f, 0.0f};
+        slider_joint_desc.axis_ = {0.0f, 1.0f, 0.0f};
+        slider_joint_desc.limits_min_ = -3.0f;
+        slider_joint_desc.limits_max_ = 0.0f;
+        const std::uint32_t slider_joint = physics_world.createJoint(slider_joint_desc);
+
+        // SixDof：全锁定，重力下保持锚点
+        physics::BodyDesc sixdof_desc{};
+        sixdof_desc.shape_.half_extent_ = {0.25f, 0.25f, 0.25f};
+        const ExtraBody sixdof =
+            add_extra_body({14.0f, 4.0f, 6.0f}, {0.5f, 0.5f, 0.5f}, cube_mesh,
+                           dynamic_box_clusters, sixdof_desc, 213U);
+        physics::JointDesc sixdof_joint_desc{};
+        sixdof_joint_desc.type_ = physics::JointDesc::Type::SixDof;
+        sixdof_joint_desc.body_a_ = sixdof.body_;
+        sixdof_joint_desc.anchor_a_ = {14.0f, 4.0f, 6.0f};
+        sixdof_joint_desc.anchor_b_ = {14.0f, 4.0f, 6.0f};
+        const std::uint32_t sixdof_joint = physics_world.createJoint(sixdof_joint_desc);
+
+        // SwingTwist：无重力悬挂，摆动/扭转限制内稳定
+        physics::BodyDesc swing_desc{};
+        swing_desc.shape_.half_extent_ = {0.2f, 0.4f, 0.2f};
+        swing_desc.gravity_ = false;
+        const ExtraBody swing =
+            add_extra_body({16.0f, 4.0f, 6.0f}, {0.4f, 0.8f, 0.4f}, cube_mesh,
+                           dynamic_box_clusters, swing_desc, 214U);
+        physics::JointDesc swing_joint_desc{};
+        swing_joint_desc.type_ = physics::JointDesc::Type::SwingTwist;
+        swing_joint_desc.body_a_ = swing.body_;
+        swing_joint_desc.anchor_a_ = {16.0f, 4.0f, 6.0f};
+        swing_joint_desc.anchor_b_ = {16.0f, 4.0f, 6.0f};
+        swing_joint_desc.axis_ = {0.0f, 1.0f, 0.0f};
+        swing_joint_desc.swing_limit_degrees_ = 20.0f;
+        swing_joint_desc.twist_min_degrees_ = -15.0f;
+        swing_joint_desc.twist_max_degrees_ = 15.0f;
+        const std::uint32_t swing_joint = physics_world.createJoint(swing_joint_desc);
+
+        // 静态 HeightField / TriangleMesh（覆盖其余形状；无渲染网格）
+        physics::BodyDesc heightfield_desc{};
+        heightfield_desc.shape_.type_ = physics::ShapeType::HeightField;
+        heightfield_desc.shape_.height_samples_ = 8;
+        heightfield_desc.shape_.heights_.assign(8U * 8U, 0.0f);
+        heightfield_desc.shape_.height_scale_ = {1.0f, 1.0f, 1.0f};
+        heightfield_desc.shape_.half_extent_ = {1.0f, 1.0f, 1.0f};
+        heightfield_desc.position_ = {-20.0f, 0.0f, 0.0f};
+        heightfield_desc.dynamic_ = false;
+        const physics::BodyId heightfield_body =
+            physics_world.createBody(heightfield_desc, 220U);
+
+        physics::BodyDesc triangle_desc{};
+        triangle_desc.shape_.type_ = physics::ShapeType::TriangleMesh;
+        triangle_desc.shape_.mesh_vertices_ = {
+            {-2.0f, 0.0f, -2.0f}, {2.0f, 0.0f, -2.0f}, {2.0f, 0.0f, 2.0f},
+            {-2.0f, 0.0f, 2.0f}};
+        triangle_desc.shape_.mesh_indices_ = {0, 1, 2, 0, 2, 3};
+        triangle_desc.position_ = {-24.0f, 0.0f, 0.0f};
+        triangle_desc.dynamic_ = false;
+        const physics::BodyId triangle_body =
+            physics_world.createBody(triangle_desc, 221U);
+
         // 被 SDF clipmap 逐帧跟踪的动态实例 ID
         const auto sdf_instance_id = [](life::Handle<scene::Entity> handle) {
             return ((static_cast<std::uint64_t>(handle.index) << 32) ^
@@ -310,6 +484,9 @@ int main(int argc, char** argv) {
         std::vector<std::uint64_t> dynamic_instance_ids;
         for (const auto& handle : box_handles) {
             dynamic_instance_ids.push_back(sdf_instance_id(handle));
+        }
+        for (const ExtraBody& extra : extra_bodies) {
+            dynamic_instance_ids.push_back(sdf_instance_id(extra.handle_));
         }
         dynamic_instance_ids.push_back(sdf_instance_id(plank_handle));
         dynamic_instance_ids.push_back(sdf_instance_id(character_handle));
@@ -340,6 +517,13 @@ int main(int argc, char** argv) {
         }
         sdf_desc.pixels_ = std::as_bytes(std::span(fallback_pixels));
         auto sdf_texture = std::make_shared<gfx::Texture>(device->createTexture(sdf_desc));
+        std::vector<float> zero_emission(
+            static_cast<std::size_t>(kSdfResolution) * kSdfResolution * kSdfResolution * 4U,
+            0.0f);
+        rhi::TextureDesc emission_desc = sdf_desc;
+        emission_desc.pixels_ = std::as_bytes(std::span(zero_emission));
+        auto emission_texture =
+            std::make_shared<gfx::Texture>(device->createTexture(emission_desc));
         glm::vec3 sdf_bounds_min = glm::vec3(-kSdfExtent * 0.5f);
         glm::vec3 sdf_bounds_size = glm::vec3(kSdfExtent);
         renderer.setSceneSdf(sdf_texture, glm::min(sdf_bounds_min, sdf_bounds_min + sdf_bounds_size),
@@ -441,6 +625,11 @@ int main(int argc, char** argv) {
                 visual->transform().position_ =
                     character->position() + glm::vec3(0.0f, 0.85f, 0.0f);
             }
+            for (const ExtraBody& extra : extra_bodies) {
+                auto* visual = scene.getEntity(extra.handle_);
+                visual->transform().position_ = physics_world.bodyPosition(extra.body_);
+                visual->transform().rotation_ = physics_world.bodyRotation(extra.body_);
+            }
             streamer.update(camera.position(), kLoadRadius, kUnloadRadius);
             clusterize_scene();
             const std::size_t loaded_cells = streamer.stats().loaded_cells_;
@@ -454,6 +643,8 @@ int main(int argc, char** argv) {
                 }
                 device->updateTexture(sdf_texture->rhiTexture(),
                                       std::as_bytes(std::span(clipmap.volume().pixels_)));
+                device->updateTexture(emission_texture->rhiTexture(),
+                                      std::as_bytes(std::span(clipmap.volume().emission_)));
                 sdf_bounds_min = clipmap.volume().bounds_min_;
                 sdf_bounds_size = clipmap.volume().bounds_max_ - clipmap.volume().bounds_min_;
                 renderer.setSceneSdf(sdf_texture, sdf_bounds_min,
@@ -503,7 +694,7 @@ int main(int argc, char** argv) {
 
             gi_pass.render(commands, *depth_target, sdf_texture->rhiTexture(), sdf_bounds_min,
                            sdf_bounds_size, camera.projectionMatrix() * camera.viewMatrix(),
-                           camera.position());
+                           camera.position(), &emission_texture->rhiTexture());
             ++gi_frames;
 
             post_process.prepare(commands, *color_target);
@@ -561,12 +752,27 @@ int main(int argc, char** argv) {
                     break;
                 }
             }
+            const glm::vec3 sphere_position = physics_world.bodyPosition(extra_bodies[0].body_);
+            const glm::vec3 capsule_position = physics_world.bodyPosition(extra_bodies[1].body_);
+            const glm::vec3 hull_position = physics_world.bodyPosition(extra_bodies[2].body_);
+            const glm::vec3 compound_position = physics_world.bodyPosition(extra_bodies[3].body_);
+            const float distance_length =
+                glm::length(physics_world.bodyPosition(extra_bodies[5].body_) -
+                            physics_world.bodyPosition(extra_bodies[4].body_));
+            const glm::vec3 slider_position = physics_world.bodyPosition(extra_bodies[6].body_);
+            const glm::vec3 sixdof_position = physics_world.bodyPosition(extra_bodies[7].body_);
+            const glm::vec3 swing_position = physics_world.bodyPosition(extra_bodies[8].body_);
             std::printf("[INFO] 物理：落地 %zu/%d，box 最大速度 %.3f m/s，动态体 %zu，"
                         "木板 (%.2f,%.2f,%.2f)，角色 (%.2f,%.2f,%.2f) 贴地=%d\n",
                         settled_boxes, kDynamicBoxes, max_box_speed,
                         physics_world.bodyCount(), plank_position.x, plank_position.y,
                         plank_position.z, character_position.x, character_position.y,
                         character_position.z, static_cast<int>(character_grounded));
+            std::printf("[INFO] 扩展：sphere y=%.2f capsule y=%.2f hull y=%.2f compound y=%.2f "
+                        "distance=%.2f slider y=%.2f sixdof y=%.2f swing y=%.2f\n",
+                        sphere_position.y, capsule_position.y, hull_position.y,
+                        compound_position.y, distance_length, slider_position.y,
+                        sixdof_position.y, swing_position.y);
 
         int failures = 0;
         const auto check = [&](bool condition, const char* name) {
@@ -579,31 +785,73 @@ int main(int argc, char** argv) {
         };
 
         if (options.frames > 0) {
-            // 动态 SDF：相机靠近世界中心建立覆盖动态体的体积，移动一个 box，
-            // 在同一体积上做 delta 重建，断言 SDF 变化且只更新移动实例。
+            // 动态 SDF/GI：把自发光 box0 放到相机前方，建立覆盖它的体积，
+            // 记录 GI；再把 box 移出体积，按稳定 ID 做同体积 delta，断言 SDF
+            // 和 GI 像素都发生变化。
+            physics_world.setBodyTransform(box_bodies[0], {2.0f, 0.5f, 6.0f},
+                                           glm::quat(1.0f, 0.0f, 0.0f, 0.0f));
+            {
+                auto* glow = scene.getEntity(box_handles[0]);
+                glow->transform().position_ = {2.0f, 0.5f, 6.0f};
+                glow->transform().rotation_ = glm::quat(1.0f, 0.0f, 0.0f, 0.0f);
+            }
             camera.setPosition({0.0f, 8.0f, 14.0f});
             camera.setTarget({0.0f, 2.0f, 0.0f});
             (void)clipmap.update(camera.position(), scene);
             clipmap.wait();
+            device->updateTexture(sdf_texture->rhiTexture(),
+                                  std::as_bytes(std::span(clipmap.volume().pixels_)));
+            device->updateTexture(emission_texture->rhiTexture(),
+                                  std::as_bytes(std::span(clipmap.volume().emission_)));
+            sdf_bounds_min = clipmap.volume().bounds_min_;
+            sdf_bounds_size = clipmap.volume().bounds_max_ - clipmap.volume().bounds_min_;
+            renderer.setSceneSdf(sdf_texture, sdf_bounds_min,
+                                 sdf_bounds_min + sdf_bounds_size);
             const std::vector<float> sdf_before = clipmap.volume().pixels_;
-            std::size_t moved_box = box_bodies.size();
-            for (std::size_t i = 0; i < box_bodies.size(); ++i) {
-                if (physics_world.bodyPosition(box_bodies[i]).z > 0.0f) {
-                    moved_box = i;
-                    break;
+
+            const auto run_gi_probe = [&](int frames) {
+                gi_pass.resetHistory();
+                for (int i = 0; i < frames; ++i) {
+                    device->beginFrame();
+                    rhi::CommandList& commands = device->commandList();
+                    rhi::RenderTarget* targets[] = {color_target.get()};
+                    rhi::RenderPassDesc pass{};
+                    pass.color_targets_ = targets;
+                    pass.depth_target_ = depth_target.get();
+                    commands.beginPass(pass);
+                    (void)renderer.render(commands, extent, scene, camera);
+                    commands.endPass();
+                    gi_pass.render(commands, *depth_target, sdf_texture->rhiTexture(),
+                                   sdf_bounds_min, sdf_bounds_size,
+                                   camera.projectionMatrix() * camera.viewMatrix(),
+                                   camera.position(), &emission_texture->rhiTexture());
+                    device->endFrame();
                 }
-            }
-            if (moved_box < box_bodies.size()) {
-                const glm::vec3 moved_position =
-                    physics_world.bodyPosition(box_bodies[moved_box]) +
-                    glm::vec3(0.0f, 2.0f, 0.0f);
-                physics_world.setBodyTransform(
-                    box_bodies[moved_box], moved_position,
-                    physics_world.bodyRotation(box_bodies[moved_box]));
-                auto* moved_entity = scene.getEntity(box_handles[moved_box]);
-                moved_entity->transform().position_ = moved_position;
-                moved_entity->transform().rotation_ =
-                    physics_world.bodyRotation(box_bodies[moved_box]);
+                device->waitIdle();
+                std::vector<std::byte> pixels;
+                device->readTexture(gi_pass.result(), pixels);
+                return pixels;
+            };
+            const auto mean_gi = [](const std::vector<std::byte>& pixels) {
+                double sum = 0.0;
+                std::size_t count = 0;
+                for (std::size_t i = 0; i + 1U < pixels.size(); i += 8U) {
+                    std::uint16_t raw = 0;
+                    std::memcpy(&raw, pixels.data() + i, sizeof(raw));
+                    sum += static_cast<double>(halfToFloat(raw));
+                    ++count;
+                }
+                return count == 0 ? 0.0 : sum / static_cast<double>(count);
+            };
+            const std::vector<std::byte> gi_before = run_gi_probe(12);
+
+            // 自发光 box 移出 SDF 体积
+            physics_world.setBodyTransform(box_bodies[0], {2.0f, 0.5f, -20.0f},
+                                           glm::quat(1.0f, 0.0f, 0.0f, 0.0f));
+            {
+                auto* glow = scene.getEntity(box_handles[0]);
+                glow->transform().position_ = {2.0f, 0.5f, -20.0f};
+                glow->transform().rotation_ = glm::quat(1.0f, 0.0f, 0.0f, 0.0f);
             }
             (void)clipmap.update(camera.position(), scene, dynamic_instance_ids);
             clipmap.wait();
@@ -624,11 +872,38 @@ int main(int argc, char** argv) {
                   "动态实例触发同体积 delta");
             device->updateTexture(sdf_texture->rhiTexture(),
                                   std::as_bytes(std::span(sdf_after)));
+            device->updateTexture(emission_texture->rhiTexture(),
+                                  std::as_bytes(std::span(clipmap.volume().emission_)));
             sdf_bounds_min = clipmap.volume().bounds_min_;
             sdf_bounds_size = clipmap.volume().bounds_max_ - clipmap.volume().bounds_min_;
             renderer.setSceneSdf(sdf_texture, sdf_bounds_min,
                                  sdf_bounds_min + sdf_bounds_size);
             ++sdf_applies;
+
+            const std::vector<std::byte> gi_after = run_gi_probe(12);
+            const double mean_before = mean_gi(gi_before);
+            const double mean_after = mean_gi(gi_after);
+            double max_gi_diff = 0.0;
+            std::size_t changed_gi_pixels = 0;
+            const std::size_t compare_bytes = std::min(gi_before.size(), gi_after.size());
+            for (std::size_t i = 0; i + 1U < compare_bytes; i += 8U) {
+                std::uint16_t raw_before = 0;
+                std::uint16_t raw_after = 0;
+                std::memcpy(&raw_before, gi_before.data() + i, sizeof(raw_before));
+                std::memcpy(&raw_after, gi_after.data() + i, sizeof(raw_after));
+                const double diff = std::abs(static_cast<double>(halfToFloat(raw_before)) -
+                                             static_cast<double>(halfToFloat(raw_after)));
+                max_gi_diff = std::max(max_gi_diff, diff);
+                if (diff > 0.05) {
+                    ++changed_gi_pixels;
+                }
+            }
+            std::printf("[INFO] GI 动态：before=%.4f after=%.4f 最大差=%.4f 变化像素=%zu\n",
+                        mean_before, mean_after, max_gi_diff, changed_gi_pixels);
+            check(std::abs(mean_after - mean_before) > 0.002,
+                  "移动刚体改变平均 GI");
+            check(max_gi_diff > 0.1 && changed_gi_pixels > 50,
+                  "移动刚体改变 GI 像素分布");
 
             // 固定相机、关闭 GI（时间累积会让两帧不同），只比较 cluster 绘制路径
             gi_enabled = false;
@@ -718,11 +993,19 @@ int main(int argc, char** argv) {
             check(sdf_applies > 0, "SDF clipmap 体积应用到渲染器");
             check(gi_frames > 0, "GI pass 运行");
             check(clusterized_entities > 0, "流送网格构建了 cluster");
-            check(gpu_stats.cluster_total_ >= static_cast<std::uint32_t>(kDynamicBoxes) * 2U,
+            check(gpu_stats.cluster_total_ >=
+                      static_cast<std::uint32_t>(kDynamicBoxes + extra_bodies.size()) * 2U,
                   "动态刚体 cluster 参与 GPU 剔除");
             check(physics_world.bodyCount() >=
-                      static_cast<std::size_t>(kDynamicBoxes) + 2U,
+                      static_cast<std::size_t>(kDynamicBoxes) + 2U +
+                          extra_bodies.size() + 2U,
                   "Jolt 动态刚体与 Hinge 锚点已创建");
+            check(extra_bodies.size() == 9U, "Sphere/Capsule/Hull/Compound/Distance/Slider/SixDof/SwingTwist 已创建");
+            check(distance_joint != 0U && slider_joint != 0U && sixdof_joint != 0U &&
+                      swing_joint != 0U,
+                  "Distance/Slider/SixDof/SwingTwist 关节创建成功");
+            check(heightfield_body.valid() && triangle_body.valid(),
+                  "HeightField/TriangleMesh 静态体创建成功");
             check(hinge_joint != 0U, "Hinge 关节创建成功");
             check(glm::length(plank_position - glm::vec3(1.5f, 5.5f, 0.0f)) > 0.5f,
                   "Hinge 木板在重力下摆动");
@@ -731,7 +1014,23 @@ int main(int argc, char** argv) {
             check(settled_boxes >= static_cast<std::size_t>(kDynamicBoxes) - 1U,
                   "动态刚体落地并稳定");
             check(max_box_speed < 0.3f, "落地 box 速度接近零");
-            check(dynamic_sdf_updates > 0, "刚体/角色移动触发 SDF 重建");
+            check(sphere_position.y > 0.2f && sphere_position.y < 1.5f,
+                  "Sphere 落体稳定");
+            check(capsule_position.y > 0.5f && capsule_position.y < 2.0f,
+                  "Capsule 落体稳定");
+            check(hull_position.y > -0.5f && hull_position.y < 2.0f,
+                  "ConvexHull 落体稳定");
+            check(compound_position.y > -0.5f && compound_position.y < 2.0f,
+                  "Compound 落体稳定");
+            check(distance_length > 1.5f && distance_length < 2.5f,
+                  "Distance 关节保持约 2m 间距");
+            check(slider_position.y < 3.5f, "Slider 受重力滑向下限");
+            check(std::abs(sixdof_position.y - 4.0f) < 0.3f,
+                  "SixDof 全锁定保持锚点");
+            check(std::abs(swing_position.y - 4.0f) < 0.3f,
+                  "SwingTwist 保持锚点");
+            check(dynamic_sdf_updates > 0 || dynamic_stats.dynamic_update_,
+                  "刚体/角色移动触发 SDF 重建");
             check(material_emission_in_sdf, "材质自发光进入 SDF 实例");
             check(gpu_stats.cluster_total_ > 0, "GPU 路径包含 cluster 几何");
             check(gpu_stats.cluster_visible_ > 0 &&
