@@ -659,8 +659,6 @@ int main(int argc, char** argv) {
         int sdf_applies = 0;
         int dynamic_sdf_updates = 0;
         int gi_frames = 0;
-        int world_gi_captures = 0;
-        double world_cache_max_ms = 0.0;
         int frame = 0;
         bool gi_enabled = true;
         const auto start_time = std::chrono::steady_clock::now();
@@ -766,6 +764,8 @@ int main(int argc, char** argv) {
             }
 
             rhi::CommandList& commands = device->commandList();
+            renderer.setWorldGi(gi_pass.worldGiTexture(), sdf_bounds_min,
+                                sdf_bounds_size);
             renderer.setGiTexture(gi_enabled && gi_pass.frameIndex() > 0 ? &gi_pass.result()
                                                                         : nullptr);
             renderer.renderShadow(commands, scene, camera);
@@ -792,23 +792,6 @@ int main(int argc, char** argv) {
             post_process.composite(commands, *color_target);
             device->endSwapchainPass();
             device->endFrame();
-
-            // 每 30 帧烘焙一次世界 GI 缓存并交给材质采样（显式探针烘焙）
-            if (frame % 60 == 0 && gi_pass.frameIndex() > 0 && clipmap.hasVolume()) {
-                const auto cache_start = std::chrono::steady_clock::now();
-                device->waitIdle();
-                gi_pass.captureWorldGi(*depth_target, sdf_bounds_min, sdf_bounds_size,
-                                       camera.projectionMatrix() * camera.viewMatrix(), 32,
-                                       4);
-                renderer.setWorldGi(gi_pass.worldGiTexture(), sdf_bounds_min,
-                                    sdf_bounds_size);
-                world_cache_max_ms = std::max(
-                    world_cache_max_ms,
-                    std::chrono::duration<double, std::milli>(
-                        std::chrono::steady_clock::now() - cache_start)
-                        .count());
-                ++world_gi_captures;
-            }
 
             ++frame;
             if (options.frames > 0 && frame >= options.frames) {
@@ -1181,16 +1164,13 @@ int main(int argc, char** argv) {
                         "SDF 应用 %d 次，GI %d 帧，cluster 化实体 %zu\n",
                         max_loaded_cells, first_cell_frame, first_sdf_frame, sdf_applies,
                         gi_frames, clusterized_entities);
-            std::printf("[INFO] 世界 GI 缓存：烘焙 %d 次，最大 %.2f ms\n",
-                        world_gi_captures, world_cache_max_ms);
 
             check(frame == options.frames, "帧循环按指定帧数完成");
             check(first_cell_frame >= 1, "首次分块加载延迟到帧循环（未在启动时阻塞）");
             check(first_sdf_frame >= 1, "首次 SDF 延迟到帧循环内完成");
             check(max_loaded_cells > 1, "流送加载多个分块");
             check(sdf_applies > 0, "SDF clipmap 体积应用到渲染器");
-            check(world_gi_captures > 0, "世界 GI 缓存已逐帧烘焙");
-            check(world_cache_max_ms < 150.0, "世界 GI 烘焙帧耗时 < 150ms");
+            check(gi_pass.worldGiTexture() != nullptr, "GPU 世界 GI 缓存纹理已创建");
             check(gi_frames > 0, "GI pass 运行");
             check(clusterized_entities > 0, "流送网格构建了 cluster");
             const auto find_streamed = [&](std::uint64_t id) -> const StreamedPhysics* {

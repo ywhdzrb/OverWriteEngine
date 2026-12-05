@@ -1,0 +1,46 @@
+#version 450
+// 世界 GI 缓存第一阶段：深度 → 世界体素索引（屏幕分辨率）。
+// 输出无效时写 0xFFFFFFFF，供第二阶段跳过天空/远平面。
+
+layout(local_size_x = 8, local_size_y = 8) in;
+
+layout(set = 1, binding = 0) uniform sampler2D depth_texture;
+layout(set = 0, binding = 0) writeonly buffer Voxels {
+    uint voxels[];
+};
+
+layout(push_constant) uniform Push {
+    mat4 inv_view_projection;
+    vec4 bounds_min;
+    vec4 bounds_size;
+    uvec2 extent;
+    uint resolution;
+} push;
+
+void main() {
+    const ivec2 pixel = ivec2(gl_GlobalInvocationID.xy);
+    if (pixel.x >= int(push.extent.x) || pixel.y >= int(push.extent.y)) {
+        return;
+    }
+    const vec2 uv = (vec2(pixel) + 0.5) / vec2(push.extent);
+    const float depth = texelFetch(depth_texture, pixel, 0).r;
+    uint index = 0xFFFFFFFFu;
+    if (depth > 0.0 && depth < 0.99999) {
+        vec4 clip = vec4(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0, depth, 1.0);
+        vec4 world = push.inv_view_projection * clip;
+        if (abs(world.w) > 1e-6) {
+            world /= world.w;
+            const vec3 local =
+                (world.xyz - push.bounds_min.xyz) / push.bounds_size.xyz;
+            if (all(greaterThanEqual(local, vec3(0.0))) &&
+                all(lessThanEqual(local, vec3(1.0)))) {
+                const ivec3 voxel =
+                    ivec3(local * float(push.resolution));
+                index = uint((voxel.z * int(push.resolution) + voxel.y) *
+                                 int(push.resolution) +
+                             voxel.x);
+            }
+        }
+    }
+    voxels[pixel.y * int(push.extent.x) + pixel.x] = index;
+}

@@ -953,24 +953,12 @@ int main() {
                 device->waitIdle();
             };
             render_cache_frames(16);
-            cache_gi.captureWorldGi(*depth_target, cache_min, cache_max - cache_min, cache_vp,
-                                    32);
-            const glm::vec3 before = cache_gi.worldGi({0.0f, 0.0f, 0.0f});
+            check(cache_gi.hasWorldGi(), "GPU 世界 GI 缓存纹理已创建");
 
-            // 相机抬头离开地面（地面离开屏幕），缓存应保留该世界位置的值
+            // 相机抬头离开地面（地面离开屏幕）；GPU 缓存只写有几何的像素，
+            // 地面体素保留。相机返回后不再运行屏幕 GI，仅用世界缓存点亮地面。
             cache_camera.setTarget({0.0f, 8.0f, 2.5f});
             render_cache_frames(4);
-            cache_gi.captureWorldGi(*depth_target, cache_min, cache_max - cache_min,
-                                    cache_camera.projectionMatrix() *
-                                        cache_camera.viewMatrix(),
-                                    32);
-            const glm::vec3 after = cache_gi.worldGi({0.0f, 0.0f, 0.0f});
-            std::printf("[INFO] 世界 GI 缓存：地面 (%.3f,%.3f,%.3f) -> 离屏后 "
-                        "(%.3f,%.3f,%.3f)\n",
-                        before.r, before.g, before.b, after.r, after.g, after.b);
-            check(before.r > 0.1f, "可见地面 GI 写入世界空间缓存");
-            check(after.r > before.r * 0.7f, "离开屏幕后世界 GI 缓存保持");
-            // 相机返回后，不运行屏幕 GI，仅用世界缓存点亮地面
             cache_camera.setTarget({0.0f, 0.0f, 0.0f});
             renderer.setSunColor({0.0f, 0.0f, 0.0f}, 0.0f);
             renderer.setAmbient({0.0f, 0.0f, 0.0f});

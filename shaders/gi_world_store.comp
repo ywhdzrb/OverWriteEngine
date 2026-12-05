@@ -1,0 +1,35 @@
+#version 450
+// 世界 GI 缓存第二阶段：把屏幕累积 GI 写入 3D 世界纹理。
+// 只覆盖有几何的像素；未覆盖体素保留上一帧内容（离屏表面不清零）。
+
+layout(local_size_x = 8, local_size_y = 8) in;
+
+layout(set = 0, binding = 0) readonly buffer Voxels {
+    uint voxels[];
+};
+layout(set = 0, binding = 1, rgba32f) uniform image3D world_gi;
+
+layout(set = 1, binding = 0) uniform sampler2D gi_texture;
+
+layout(push_constant) uniform Push {
+    uvec2 extent;
+    uint resolution;
+} push;
+
+void main() {
+    const ivec2 pixel = ivec2(gl_GlobalInvocationID.xy);
+    if (pixel.x >= int(push.extent.x) || pixel.y >= int(push.extent.y)) {
+        return;
+    }
+    const uint index = voxels[pixel.y * int(push.extent.x) + pixel.x];
+    if (index == 0xFFFFFFFFu) {
+        return;
+    }
+    const vec3 gi = texelFetch(gi_texture, pixel, 0).rgb;
+    const int resolution = int(push.resolution);
+    const ivec3 voxel =
+        ivec3(int(index % uint(resolution)),
+              int((index / uint(resolution)) % uint(resolution)),
+              int(index / (uint(resolution) * uint(resolution))));
+    imageStore(world_gi, voxel, vec4(gi, 1.0));
+}

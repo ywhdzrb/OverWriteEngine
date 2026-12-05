@@ -47,19 +47,17 @@ public:
     // 清空时间累积（相机瞬移、场景切换后调用）
     void resetHistory() noexcept;
 
-    // 显式世界空间 GI 缓存（探针烘焙/离屏查询）：
-    // 从当前 result + 深度重建世界位置，把可见像素 GI 写入 resolution^3 世界网格。
-    // 未覆盖体素保留旧值，因此表面离开屏幕后缓存仍可查询。
-    // pixel_stride > 1 时按步长采样屏幕像素，降低显式烘焙的 CPU 开销。
-    void captureWorldGi(rhi::Texture& depth, const glm::vec3& bounds_min,
-                        const glm::vec3& bounds_size, const glm::mat4& view_projection,
-                        std::uint32_t resolution = 32, std::uint32_t pixel_stride = 1);
-    void clearWorldGi();
-    [[nodiscard]] glm::vec3 worldGi(const glm::vec3& world_position) const;
-    [[nodiscard]] bool hasWorldGi() const noexcept { return !world_gi_.empty(); }
-    // 可传给 Renderer::setWorldGi 的 3D 纹理与包围盒
-    [[nodiscard]] const std::shared_ptr<Texture>& worldGiTexture() const noexcept {
-        return world_gi_texture_;
+    // 世界空间 GI 缓存：render() 内由 GPU compute 从当前屏幕 GI + 深度
+    // 逐帧写入 3D 纹理；未覆盖体素保留旧值（离屏表面不清零）。
+    // 纹理按帧槽独立，材质读取的是该槽上一次使用的结果。
+    [[nodiscard]] bool hasWorldGi() const noexcept { return !world_gi_textures_.empty(); }
+    [[nodiscard]] std::shared_ptr<Texture> worldGiTexture() const {
+        if (world_gi_textures_.empty()) {
+            return nullptr;
+        }
+        const std::size_t slot = std::min<std::size_t>(
+            device_.frameSlot(), world_gi_textures_.size() - 1U);
+        return world_gi_textures_[slot];
     }
     [[nodiscard]] const glm::vec3& worldGiBoundsMin() const noexcept {
         return world_gi_min_;
@@ -98,6 +96,9 @@ private:
 
     void createTargets();
     void createPipelines(std::string_view shader_dir);
+    void renderWorldGi(rhi::CommandList& commands, rhi::Texture& depth,
+                       const glm::vec3& bounds_min, const glm::vec3& bounds_size,
+                       const glm::mat4& view_projection);
     [[nodiscard]] std::uint32_t frameSlotCount() const noexcept;
 
     rhi::Device& device_;
@@ -116,12 +117,14 @@ private:
     glm::mat4 previous_view_projection_{1.0f};
     bool has_previous_ = false;
     std::uint32_t frame_index_ = 0;
-    // 世界空间 GI 缓存（CPU 侧显式缓存；captureWorldGi 时更新）
-    std::vector<glm::vec3> world_gi_;
+    // 世界空间 GI 缓存：GPU compute 逐帧写入（每帧槽一张 3D 纹理）
+    std::unique_ptr<rhi::Pipeline> world_voxel_pipeline_;
+    std::unique_ptr<rhi::Pipeline> world_store_pipeline_;
+    std::vector<std::unique_ptr<rhi::Buffer>> world_voxel_buffers_;
+    std::vector<std::shared_ptr<Texture>> world_gi_textures_;
     glm::vec3 world_gi_min_{0.0f};
     glm::vec3 world_gi_size_{1.0f};
-    std::uint32_t world_gi_resolution_ = 0;
-    std::shared_ptr<Texture> world_gi_texture_;
+    std::uint32_t world_gi_resolution_ = 32;
     float intensity_ = 1.0f;
     bool reprojection_enabled_ = true;
     std::uint32_t bounce_count_ = 3;

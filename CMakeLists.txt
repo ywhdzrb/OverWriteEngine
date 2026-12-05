@@ -187,7 +187,8 @@ foreach(shader_file shaders/object.vert shaders/object.frag shaders/skinned.vert
         shaders/triangle_compact.comp shaders/software_raster_fifo.comp
         shaders/gi_accumulate.comp shaders/mrt_test.frag shaders/gi_scene.frag
         shaders/clear_counters.comp shaders/mrt_forward.frag
-        shaders/gi_screen.frag shaders/gi_reproject.frag)
+        shaders/gi_screen.frag shaders/gi_reproject.frag
+        shaders/gi_world_voxel.comp shaders/gi_world_store.comp)
     get_filename_component(shader_name ${shader_file} NAME)
     set(spirv_file ${OW_SHADER_DIR}/${shader_name}.spv)
     add_custom_command(

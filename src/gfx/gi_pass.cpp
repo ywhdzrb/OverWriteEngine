@@ -18,22 +18,20 @@
 namespace ow::gfx {
 namespace {
 
-float halfToFloat(std::uint16_t half) {
-    const std::uint32_t sign = (half >> 15U) & 1U;
-    const std::uint32_t exponent = (half >> 10U) & 0x1FU;
-    const std::uint32_t mantissa = half & 0x3FFU;
-    float value = 0.0f;
-    if (exponent == 0U) {
-        value = std::ldexp(static_cast<float>(mantissa), -24);
-    } else if (exponent == 31U) {
-        value = mantissa == 0U ? std::numeric_limits<float>::infinity()
-                               : std::numeric_limits<float>::quiet_NaN();
-    } else {
-        value = std::ldexp(static_cast<float>(mantissa | 0x400U),
-                           static_cast<int>(exponent) - 25);
-    }
-    return sign != 0U ? -value : value;
-}
+struct WorldVoxelPush {
+    glm::mat4 inv_view_projection_{1.0f};
+    glm::vec4 bounds_min_{0.0f};
+    glm::vec4 bounds_size_{1.0f};
+    glm::uvec2 extent_{0, 0};
+    std::uint32_t resolution_ = 32;
+};
+static_assert(sizeof(WorldVoxelPush) == 108, "世界 GI 体素 push 常量布局");
+
+struct WorldStorePush {
+    glm::uvec2 extent_{0, 0};
+    std::uint32_t resolution_ = 32;
+};
+static_assert(sizeof(WorldStorePush) == 12, "世界 GI 写入 push 常量布局");
 
 std::vector<std::byte> readBinary(const std::string& path) {
     std::ifstream file(path, std::ios::binary | std::ios::ate);
@@ -102,129 +100,6 @@ void GiPass::resetHistory() noexcept {
     has_previous_ = false;
 }
 
-void GiPass::clearWorldGi() {
-    world_gi_.clear();
-    world_gi_resolution_ = 0;
-    world_gi_texture_.reset();
-}
-
-void GiPass::captureWorldGi(rhi::Texture& depth, const glm::vec3& bounds_min,
-                            const glm::vec3& bounds_size, const glm::mat4& view_projection,
-                            std::uint32_t resolution, std::uint32_t pixel_stride) {
-    if (resolution < 2) {
-        throw std::invalid_argument("GI 世界缓存分辨率至少为 2");
-    }
-    pixel_stride = std::max(pixel_stride, 1U);
-    const rhi::Extent2D depth_extent = depth.size();
-    if (depth_extent.width_ != extent_.width_ || depth_extent.height_ != extent_.height_) {
-        throw std::runtime_error("GiPass：世界缓存深度尺寸与 GI 目标不一致");
-    }
-    if (world_gi_resolution_ != resolution || world_gi_min_ != bounds_min ||
-        world_gi_size_ != bounds_size) {
-        world_gi_.assign(static_cast<std::size_t>(resolution) * resolution * resolution,
-                         glm::vec3(0.0f));
-        world_gi_resolution_ = resolution;
-        world_gi_min_ = bounds_min;
-        world_gi_size_ = bounds_size;
-    }
-    std::vector<std::byte> depth_bytes;
-    std::vector<std::byte> gi_bytes;
-    device_.readTexture(depth, depth_bytes);
-    device_.readTexture(result(), gi_bytes);
-    const std::size_t pixel_count =
-        static_cast<std::size_t>(extent_.width_) * extent_.height_;
-    if (depth_bytes.size() < pixel_count * sizeof(float) ||
-        gi_bytes.size() < pixel_count * 8U) {
-        throw std::runtime_error("GiPass：世界缓存读回尺寸不足");
-    }
-    const glm::mat4 inv_view_projection = glm::inverse(view_projection);
-    const int resolution_i = static_cast<int>(resolution);
-    for (std::uint32_t y = 0; y < extent_.height_; y += pixel_stride) {
-        for (std::uint32_t x = 0; x < extent_.width_; x += pixel_stride) {
-            const std::size_t index = static_cast<std::size_t>(y) * extent_.width_ + x;
-            float depth_value = 0.0f;
-            std::memcpy(&depth_value, depth_bytes.data() + index * sizeof(float),
-                        sizeof(depth_value));
-            if (!std::isfinite(depth_value) || depth_value <= 0.0f ||
-                depth_value >= 0.99999f) {
-                continue;
-            }
-            std::uint16_t raw[3] = {0, 0, 0};
-            std::memcpy(&raw[0], gi_bytes.data() + index * 8U, 2U);
-            std::memcpy(&raw[1], gi_bytes.data() + index * 8U + 2U, 2U);
-            std::memcpy(&raw[2], gi_bytes.data() + index * 8U + 4U, 2U);
-            const float ndc_x = 2.0f * (static_cast<float>(x) + 0.5f) /
-                                    static_cast<float>(extent_.width_) -
-                                1.0f;
-            const float ndc_y = 1.0f - 2.0f * (static_cast<float>(y) + 0.5f) /
-                                           static_cast<float>(extent_.height_);
-            glm::vec4 world = inv_view_projection *
-                              glm::vec4(ndc_x, ndc_y, depth_value, 1.0f);
-            if (std::abs(world.w) < 1e-6f) {
-                continue;
-            }
-            world /= world.w;
-            const glm::vec3 uv = (glm::vec3(world) - bounds_min) / bounds_size;
-            if (uv.x < 0.0f || uv.x > 1.0f || uv.y < 0.0f || uv.y > 1.0f ||
-                uv.z < 0.0f || uv.z > 1.0f) {
-                continue;
-            }
-            const glm::ivec3 voxel =
-                glm::clamp(glm::ivec3(uv * static_cast<float>(resolution)), glm::ivec3(0),
-                           glm::ivec3(resolution_i - 1));
-            const std::size_t cache_index =
-                (static_cast<std::size_t>(voxel.z) * resolution + voxel.y) * resolution +
-                voxel.x;
-            world_gi_[cache_index] =
-                glm::vec3(halfToFloat(raw[0]), halfToFloat(raw[1]), halfToFloat(raw[2]));
-        }
-    }
-    // 上传为 3D 纹理（材质路径可采样；离屏查询也走同一缓存）
-    std::vector<float> upload(static_cast<std::size_t>(resolution) * resolution *
-                                  resolution * 4U,
-                              0.0f);
-    for (std::size_t i = 0; i < world_gi_.size(); ++i) {
-        upload[i * 4U] = world_gi_[i].r;
-        upload[i * 4U + 1U] = world_gi_[i].g;
-        upload[i * 4U + 2U] = world_gi_[i].b;
-        upload[i * 4U + 3U] = 1.0f;
-    }
-    if (world_gi_texture_ == nullptr ||
-        world_gi_texture_->size().width_ != resolution) {
-        rhi::TextureDesc desc{};
-        desc.size_ = {resolution, resolution};
-        desc.format_ = rhi::TextureFormat::Rgba32Float;
-        desc.volume_ = true;
-        desc.depth_ = resolution;
-        desc.generateMipmaps_ = false;
-        desc.pixels_ = std::as_bytes(std::span(upload));
-        world_gi_texture_ = std::make_shared<Texture>(device_.createTexture(desc));
-    } else {
-        device_.updateTexture(world_gi_texture_->rhiTexture(),
-                              std::as_bytes(std::span(upload)));
-    }
-}
-
-glm::vec3 GiPass::worldGi(const glm::vec3& world_position) const {
-    if (world_gi_.empty() || world_gi_resolution_ < 2) {
-        return glm::vec3(0.0f);
-    }
-    const glm::vec3 uv = (world_position - world_gi_min_) / world_gi_size_;
-    if (uv.x < 0.0f || uv.x > 1.0f || uv.y < 0.0f || uv.y > 1.0f || uv.z < 0.0f ||
-        uv.z > 1.0f) {
-        return glm::vec3(0.0f);
-    }
-    const int res = static_cast<int>(world_gi_resolution_);
-    const glm::ivec3 voxel =
-        glm::clamp(glm::ivec3(uv * static_cast<float>(res)), glm::ivec3(0),
-                   glm::ivec3(res - 1));
-    const std::size_t index =
-        (static_cast<std::size_t>(voxel.z) * world_gi_resolution_ + voxel.y) *
-            world_gi_resolution_ +
-        voxel.x;
-    return world_gi_[index];
-}
-
 std::uint32_t GiPass::frameSlotCount() const noexcept {
     return static_cast<std::uint32_t>(uniform_buffers_.size());
 }
@@ -243,6 +118,31 @@ void GiPass::createTargets() {
     history_ = history_a_.get();
     has_previous_ = false;
     frame_index_ = 0;
+
+    // 世界 GI 缓存：每帧槽一张 3D storage 纹理 + 屏幕体素索引缓冲
+    const std::uint32_t frame_slots = std::max(device_.frameSlotCount(), 1U);
+    const std::uint32_t resolution = world_gi_resolution_;
+    std::vector<float> zeros(static_cast<std::size_t>(resolution) * resolution *
+                                 resolution * 4U,
+                             0.0f);
+    rhi::TextureDesc world_desc{};
+    world_desc.size_ = {resolution, resolution};
+    world_desc.format_ = rhi::TextureFormat::Rgba32Float;
+    world_desc.pixels_ = std::as_bytes(std::span(zeros));
+    world_desc.volume_ = true;
+    world_desc.depth_ = resolution;
+    world_desc.storage_ = true;
+    world_desc.generateMipmaps_ = false;
+    world_gi_textures_.resize(frame_slots);
+    world_voxel_buffers_.resize(frame_slots);
+    for (std::uint32_t slot = 0; slot < frame_slots; ++slot) {
+        world_gi_textures_[slot] =
+            std::make_shared<Texture>(device_.createTexture(world_desc));
+        rhi::BufferDesc buffer_desc{};
+        buffer_desc.usage_ = rhi::BufferUsage::Storage;
+        buffer_desc.size_ = extent_.width_ * extent_.height_ * 4U;
+        world_voxel_buffers_[slot] = device_.createBuffer(buffer_desc);
+    }
 }
 
 void GiPass::createPipelines(std::string_view shader_dir) {
@@ -264,6 +164,71 @@ void GiPass::createPipelines(std::string_view shader_dir) {
     screen_pipeline_ = make_fullscreen(readBinary(std::format("{}/gi_screen.frag.spv", shader_dir)));
     reproject_pipeline_ =
         make_fullscreen(readBinary(std::format("{}/gi_reproject.frag.spv", shader_dir)));
+
+    // 世界缓存：① 深度 → 体素索引；② 屏幕 GI → 3D 纹理
+    const std::vector<std::byte> voxel_code =
+        readBinary(std::format("{}/gi_world_voxel.comp.spv", shader_dir));
+    rhi::ComputePipelineDesc voxel_desc{};
+    voxel_desc.computeShader_ = voxel_code;
+    voxel_desc.storage_buffer_count_ = 1;
+    voxel_desc.sampled_texture_ = true;
+    voxel_desc.pushConstantSize_ = static_cast<std::uint32_t>(sizeof(WorldVoxelPush));
+    world_voxel_pipeline_ = device_.createComputePipeline(voxel_desc);
+
+    const std::vector<std::byte> store_code =
+        readBinary(std::format("{}/gi_world_store.comp.spv", shader_dir));
+    rhi::ComputePipelineDesc store_desc{};
+    store_desc.computeShader_ = store_code;
+    store_desc.storage_buffer_count_ = 1;
+    store_desc.storage_image_count_ = 1;
+    store_desc.sampled_texture_ = true;
+    store_desc.pushConstantSize_ = static_cast<std::uint32_t>(sizeof(WorldStorePush));
+    world_store_pipeline_ = device_.createComputePipeline(store_desc);
+}
+
+void GiPass::renderWorldGi(rhi::CommandList& commands, rhi::Texture& depth,
+                           const glm::vec3& bounds_min, const glm::vec3& bounds_size,
+                           const glm::mat4& view_projection) {
+    if (world_voxel_pipeline_ == nullptr || world_store_pipeline_ == nullptr ||
+        world_gi_textures_.empty()) {
+        return;
+    }
+    const std::uint32_t frame_slot =
+        std::min(device_.frameSlot(), frameSlotCount() - 1U);
+    if (world_voxel_buffers_[frame_slot] == nullptr ||
+        world_gi_textures_[frame_slot] == nullptr) {
+        return;
+    }
+    world_gi_min_ = bounds_min;
+    world_gi_size_ = bounds_size;
+    const std::uint32_t groups_x = (extent_.width_ + 7U) / 8U;
+    const std::uint32_t groups_y = (extent_.height_ + 7U) / 8U;
+
+    // 场景材质可能在本帧早先采样过该纹理：先插入屏障再写
+    commands.computeBarrier();
+    WorldVoxelPush voxel_push{};
+    voxel_push.inv_view_projection_ = glm::inverse(view_projection);
+    voxel_push.bounds_min_ = glm::vec4(bounds_min, 0.0f);
+    voxel_push.bounds_size_ = glm::vec4(bounds_size, 0.0f);
+    voxel_push.extent_ = {extent_.width_, extent_.height_};
+    voxel_push.resolution_ = world_gi_resolution_;
+    commands.bindComputePipeline(*world_voxel_pipeline_);
+    commands.bindComputeStorageBuffer(*world_voxel_buffers_[frame_slot], 0, 0);
+    commands.bindComputeTexture(depth, 1);
+    commands.pushConstants(&voxel_push, static_cast<std::uint32_t>(sizeof(voxel_push)));
+    commands.dispatch(groups_x, groups_y, 1);
+    commands.computeBarrier();
+
+    WorldStorePush store_push{};
+    store_push.extent_ = {extent_.width_, extent_.height_};
+    store_push.resolution_ = world_gi_resolution_;
+    commands.bindComputePipeline(*world_store_pipeline_);
+    commands.bindComputeStorageBuffer(*world_voxel_buffers_[frame_slot], 0, 0);
+    commands.bindComputeStorageImage(world_gi_textures_[frame_slot]->rhiTexture(), 1, 0);
+    commands.bindComputeTexture(result(), 1);
+    commands.pushConstants(&store_push, static_cast<std::uint32_t>(sizeof(store_push)));
+    commands.dispatch(groups_x, groups_y, 1);
+    commands.computeBarrier();
 }
 
 void GiPass::render(rhi::CommandList& commands, rhi::Texture& depth, rhi::Texture& sdf_texture,
@@ -349,6 +314,7 @@ void GiPass::render(rhi::CommandList& commands, rhi::Texture& depth, rhi::Textur
     }
 
     history_ = output;
+    renderWorldGi(commands, depth, sdf_bounds_min, sdf_bounds_size, view_projection);
     previous_view_projection_ = view_projection;
     has_previous_ = true;
     ++frame_index_;
