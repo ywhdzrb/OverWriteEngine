@@ -381,7 +381,26 @@ void Mesh::finalizeStreamed(std::uint32_t vertex_count, std::uint32_t index_coun
     }
     vertex_count_ = vertex_count;
     index_count_ = index_count;
-    recomputeBounds(std::span<const Vertex>(cpu_vertices_.data(), vertex_count_));
+    // 包围盒只统计被索引引用的顶点：未引用顶点不参与绘制，
+    // 也避免大网格 finalize 时对全部顶点做 O(N) 扫描。
+    glm::vec3 min_position(std::numeric_limits<float>::max());
+    glm::vec3 max_position(-std::numeric_limits<float>::max());
+    for (std::uint32_t i = 0; i < index_count_; ++i) {
+        const std::uint32_t index = cpu_indices_[i];
+        if (index >= vertex_count_) {
+            continue;
+        }
+        const glm::vec3& position = cpu_vertices_[index].position_;
+        min_position = glm::min(min_position, position);
+        max_position = glm::max(max_position, position);
+    }
+    if (index_count_ == 0 || min_position.x > max_position.x) {
+        bounds_center_ = glm::vec3(0.0f);
+        bounds_radius_ = 0.0f;
+    } else {
+        bounds_center_ = (min_position + max_position) * 0.5f;
+        bounds_radius_ = glm::length(max_position - bounds_center_);
+    }
 }
 
 void Mesh::updateGeometry(std::span<const Vertex> vertices,
