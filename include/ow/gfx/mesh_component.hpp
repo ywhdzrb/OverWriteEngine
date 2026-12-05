@@ -11,6 +11,7 @@
 #include <vector>
 
 #include "ow/gfx/clusterized_mesh.hpp"
+#include "ow/gfx/clusterized_mesh.hpp"
 #include "ow/gfx/material.hpp"
 #include "ow/scene/scene.hpp"
 
@@ -34,6 +35,8 @@ struct MeshComponent final : scene::Component {
         std::vector<std::shared_ptr<Mesh>> lod_meshes_;
         std::vector<float> lod_max_distances_;
         std::vector<std::string> lod_asset_names_;
+        // 子网格级虚拟几何（非空 = 该子网格走 cluster 间接绘制）
+        std::vector<MeshCluster> clusters_;
     };
     std::vector<SubMesh> submeshes_;
     std::shared_ptr<Mesh> mesh_;

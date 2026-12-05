@@ -309,15 +309,24 @@ Context::Context(void* native_window, bool enable_validation,
         ++queue_count;
     }
 
+    VkPhysicalDeviceVulkan12Features enabled_features12{};
+    enabled_features12.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES;
+    enabled_features12.drawIndirectCount = VK_TRUE;
+
     VkPhysicalDeviceVulkan13Features enabled_features{};
     enabled_features.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES;
+    enabled_features.pNext = &enabled_features12;
     enabled_features.dynamicRendering = VK_TRUE;
 
     const char* device_extensions[] = {VK_KHR_SWAPCHAIN_EXTENSION_NAME};
 
+    VkPhysicalDeviceFeatures enabled_features10{};
+    enabled_features10.multiDrawIndirect = VK_TRUE;
+
     VkDeviceCreateInfo device_info{};
     device_info.sType = VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO;
     device_info.pNext = &enabled_features;
+    device_info.pEnabledFeatures = &enabled_features10;
     device_info.queueCreateInfoCount = queue_count;
     device_info.pQueueCreateInfos = queue_create_infos;
     device_info.enabledExtensionCount = 1;

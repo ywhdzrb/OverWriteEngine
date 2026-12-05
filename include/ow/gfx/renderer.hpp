@@ -19,11 +19,13 @@
 #include <string_view>
 #include <unordered_map>
 #include <unordered_set>
+#include <span>
 #include <vector>
 
 #include <glm/glm.hpp>
 
 #include "ow/gfx/material.hpp"
+#include "ow/gfx/mesh_component.hpp"
 #include "ow/gfx/frustum.hpp"
 #include "ow/gfx/render_batch.hpp"
 #include "ow/gfx/skinned_mesh.hpp"
@@ -146,6 +148,9 @@ public:
 
     // 调试：读回某实体最近一次 GPU 剔除的可见 cluster 数（需 waitIdle 后调用）
     [[nodiscard]] std::uint32_t debugClusterVisibleCount(life::Handle<scene::Entity> handle);
+    // 子网格可见 cluster 数（submesh = 0xFFFFFFFF 等价于组件基础路径）
+    [[nodiscard]] std::uint32_t debugClusterVisibleCount(life::Handle<scene::Entity> handle,
+                                                         std::uint32_t submesh);
 
     // 场景 SDF（3D 纹理，R 通道 = 世界空间距离；GBA = albedo）。
     // bounds 为生成 SDF 时的世界包围盒，采样时映射到纹理坐标。
@@ -183,6 +188,11 @@ public:
     // 必须在场景 pass 的 endPass 之后、该深度目标被下一帧复用之前调用。
     void generateClusterHzb(rhi::CommandList& commands, rhi::Texture& depth_texture,
                             rhi::Extent2D depth_size);
+
+    // GPU cluster 剔除预计算：必须在场景 render pass 开启之前调用。
+    // 记录本帧各 cluster 项的剔除 dispatch（compute 不能放在动态渲染 pass 内）。
+    void prepareClusterCulling(rhi::CommandList& commands, const scene::Scene& scene,
+                               const Camera& camera);
 
     // 方向光级联阴影：在 beginFrame 之后、场景 pass 之前调用（内部完成深度 pass）。
     // 以相机视锥计算 4 级级联，渲染到 4096 图集的 4 个象限；调用后场景绘制会采样阴影。
@@ -246,6 +256,8 @@ private:
         // 非空 = 虚拟几何路径（MeshComponent::clusters_ 非空）：
         // 逐 cluster 视锥剔除 + 间接绘制，不参与实例化合批
         const MeshComponent* cluster_component_ = nullptr;
+        // 非空 = 子网格虚拟几何（使用该子网格的 clusters_/mesh_）
+        const MeshComponent::SubMesh* cluster_submesh_ = nullptr;
         life::Handle<scene::Entity> handle_{};  // GPU 剔除资源索引key
         glm::mat4 model_{1.0f};
         float distance_ = 0.0f;
@@ -317,12 +329,30 @@ private:
         std::size_t cluster_count_ = 0;
         const Mesh* mesh_ = nullptr;
     };
+    struct ClusterResourceKey {
+        life::Handle<scene::Entity> handle_{};
+        std::uint32_t submesh_ = 0xFFFFFFFFu;
+        bool operator==(const ClusterResourceKey&) const noexcept = default;
+    };
+    struct ClusterResourceKeyHash {
+        std::size_t operator()(const ClusterResourceKey& key) const noexcept {
+            const std::size_t base =
+                (static_cast<std::size_t>(key.handle_.index) << 32) ^ key.handle_.generation;
+            return base ^ (static_cast<std::size_t>(key.submesh_) * 0x9e3779b97f4a7c15ULL);
+        }
+    };
     [[nodiscard]] ClusterGpuResources& ensureClusterResources(
-        life::Handle<scene::Entity> handle, const MeshComponent& component);
+        const ClusterResourceKey& key, const Mesh* mesh,
+        std::span<const MeshCluster> clusters);
+    void eraseClusterResources(life::Handle<scene::Entity> handle);
+    [[nodiscard]] static ClusterResourceKey clusterKey(const DrawItem& item);
+    [[nodiscard]] static const std::vector<MeshCluster>& clusterListOf(const DrawItem& item);
+    [[nodiscard]] static const Mesh* clusterMeshOf(const DrawItem& item);
 
     static constexpr std::uint32_t kMaxGpuClusterEntities = 64;
     static constexpr std::uint32_t kClusterHzbSize = 32;
     bool gpu_cluster_culling_ = false;
+    bool clusters_prepared_ = false;
     std::unique_ptr<rhi::Pipeline> cluster_cull_pipeline_;
     std::unique_ptr<rhi::Pipeline> cluster_hzb_pipeline_;
     std::unique_ptr<rhi::Buffer> cluster_hzb_buffer_;
@@ -332,7 +362,7 @@ private:
     glm::vec3 sdf_bounds_size_{1.0f};
     rhi::Texture* gi_texture_ = nullptr;  // 累积 GI（为空时用黑纹理 + 每像素 SDF GI）
     std::vector<std::unique_ptr<rhi::Buffer>> cluster_planes_buffers_;
-    std::unordered_map<life::Handle<scene::Entity>, ClusterGpuResources, EntityHandleHash>
+    std::unordered_map<ClusterResourceKey, ClusterGpuResources, ClusterResourceKeyHash>
         cluster_resources_;
     // 单实体准备：返回槽位偏移，失败返回 false
     bool prepareSkinnedSlot(const SkinnedDrawItem& item, std::uint32_t slot,

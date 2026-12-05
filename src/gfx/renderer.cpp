@@ -175,7 +175,7 @@ Renderer::Renderer(rhi::Device& device, std::string_view shader_dir,
         cluster_planes_buffers_.resize(device_.frameSlotCount());
         for (auto& buffer : cluster_planes_buffers_) {
             rhi::BufferDesc desc{};
-            desc.usage_ = rhi::BufferUsage::Storage;
+            desc.usage_ = rhi::BufferUsage::StorageIndirect;
             desc.data_ = std::as_bytes(std::span(zero_planes));
             desc.dynamic_ = true;
             buffer = device_.createBuffer(desc);
@@ -320,7 +320,7 @@ void Renderer::removeFromStaticGrid(const glm::vec3& position,
 }
 
 void Renderer::removeCachedItem(life::Handle<scene::Entity> handle) {
-    cluster_resources_.erase(handle);
+    eraseClusterResources(handle);
     for (auto it = skinned_entities_.begin(); it != skinned_entities_.end(); ++it) {
         if (*it == handle) {
             *it = skinned_entities_.back();
@@ -528,6 +528,21 @@ RendererStats Renderer::render(rhi::CommandList& commands, rhi::Extent2D extent,
                         ++stats.culled_;
                         continue;
                     }
+                    if (!sub.clusters_.empty() &&
+                        (sub.material_ == nullptr || !sub.material_->transparent())) {
+                        DrawItem cluster_item{};
+                        cluster_item.handle_ = cached.handle_;
+                        cluster_item.mesh_ = sub_mesh;
+                        cluster_item.material_ = sub.material_ != nullptr
+                                                     ? sub.material_.get()
+                                                     : &default_material_;
+                        cluster_item.model_ = model;
+                        cluster_item.distance_ = distance;
+                        cluster_item.cluster_component_ = mesh_component;
+                        cluster_item.cluster_submesh_ = &sub;
+                        opaque_items_.push_back(cluster_item);
+                        continue;
+                    }
                     DrawItem sub_item{};
                     sub_item.handle_ = cached.handle_;
                     sub_item.mesh_ = sub_mesh;
@@ -689,6 +704,21 @@ RendererStats Renderer::render(rhi::CommandList& commands, rhi::Extent2D extent,
                 if (!view_frustum.intersectsSphere(sub_center,
                                                    sub_mesh->boundsRadius() * sub_scale)) {
                     ++stats.culled_;
+                    continue;
+                }
+                if (!sub.clusters_.empty() &&
+                    (sub.material_ == nullptr || !sub.material_->transparent())) {
+                    DrawItem cluster_item{};
+                    cluster_item.handle_ = handle;
+                    cluster_item.mesh_ = sub_mesh;
+                    cluster_item.material_ = sub.material_ != nullptr
+                                                 ? sub.material_.get()
+                                                 : &default_material_;
+                    cluster_item.model_ = item.model_;
+                    cluster_item.distance_ = item.distance_;
+                    cluster_item.cluster_component_ = mesh_component;
+                    cluster_item.cluster_submesh_ = &sub;
+                    opaque_items_.push_back(cluster_item);
                     continue;
                 }
                 DrawItem sub_item{};
@@ -1881,8 +1911,8 @@ void Renderer::drawClusterItems(rhi::CommandList& commands, const Frustum& view_
         if (item.cluster_component_ == nullptr) {
             continue;
         }
-        const MeshComponent& component = *item.cluster_component_;
-        if (component.clusters_.empty()) {
+        const std::vector<MeshCluster>& clusters = clusterListOf(item);
+        if (clusters.empty()) {
             continue;
         }
         // 世界空间缩放（非均匀缩放下取最大轴，包围球保守）
@@ -1891,7 +1921,7 @@ void Renderer::drawClusterItems(rhi::CommandList& commands, const Frustum& view_
                       glm::length(glm::vec3(item.model_[1])),
                       glm::length(glm::vec3(item.model_[2]))});
         cluster_commands_.clear();
-        for (const MeshCluster& cluster : component.clusters_) {
+        for (const MeshCluster& cluster : clusters) {
             ++stats.cluster_total_;
             const glm::vec3 center =
                 glm::vec3(item.model_ * glm::vec4(cluster.bounds_center_, 1.0f));
@@ -1947,47 +1977,86 @@ void Renderer::drawClusterItems(rhi::CommandList& commands, const Frustum& view_
 }
 
 
+const std::vector<MeshCluster>& Renderer::clusterListOf(const DrawItem& item) {
+    return item.cluster_submesh_ != nullptr ? item.cluster_submesh_->clusters_
+                                           : item.cluster_component_->clusters_;
+}
+
+const Mesh* Renderer::clusterMeshOf(const DrawItem& item) {
+    return item.cluster_submesh_ != nullptr ? item.cluster_submesh_->mesh_.get()
+                                           : item.cluster_component_->mesh_.get();
+}
+
+Renderer::ClusterResourceKey Renderer::clusterKey(const DrawItem& item) {
+    ClusterResourceKey key;
+    key.handle_ = item.handle_;
+    if (item.cluster_submesh_ != nullptr && item.cluster_component_ != nullptr) {
+        key.submesh_ = static_cast<std::uint32_t>(
+            item.cluster_submesh_ - item.cluster_component_->submeshes_.data());
+    }
+    return key;
+}
+
+void Renderer::eraseClusterResources(life::Handle<scene::Entity> handle) {
+    for (auto it = cluster_resources_.begin(); it != cluster_resources_.end();) {
+        if (it->first.handle_ == handle) {
+            it = cluster_resources_.erase(it);
+        } else {
+            ++it;
+        }
+    }
+}
+
 Renderer::ClusterGpuResources& Renderer::ensureClusterResources(
-    life::Handle<scene::Entity> handle, const MeshComponent& component) {
-    ClusterGpuResources& resources = cluster_resources_[handle];
-    const std::size_t cluster_count = component.clusters_.size();
+    const ClusterResourceKey& key, const Mesh* mesh,
+    std::span<const MeshCluster> clusters) {
+    ClusterGpuResources& resources = cluster_resources_[key];
+    const std::size_t cluster_count = clusters.size();
     if (resources.clusters_ != nullptr && resources.cluster_count_ == cluster_count &&
-        resources.mesh_ == component.mesh_.get()) {
+        resources.mesh_ == mesh) {
         return resources;
     }
-    std::vector<GpuCluster> clusters;
-    clusters.reserve(cluster_count);
-    for (const MeshCluster& cluster : component.clusters_) {
-        clusters.push_back(GpuCluster{glm::vec4(cluster.bounds_center_, cluster.bounds_radius_),
-                                      glm::uvec4(cluster.first_index_, cluster.index_count_, 0,
-                                                 0)});
+    std::vector<GpuCluster> gpu_clusters;
+    gpu_clusters.reserve(cluster_count);
+    for (const MeshCluster& cluster : clusters) {
+        gpu_clusters.push_back(GpuCluster{
+            glm::vec4(cluster.bounds_center_, cluster.bounds_radius_),
+            glm::uvec4(cluster.first_index_, cluster.index_count_, 0, 0)});
     }
     rhi::BufferDesc cluster_desc{};
     cluster_desc.usage_ = rhi::BufferUsage::Storage;
-    cluster_desc.data_ = std::as_bytes(std::span(clusters));
+    cluster_desc.data_ = std::as_bytes(std::span(gpu_clusters));
     resources.clusters_ = device_.createBuffer(cluster_desc);
 
     std::vector<std::uint32_t> commands(cluster_count * 5, 0);
     rhi::BufferDesc command_desc{};
-    command_desc.usage_ = rhi::BufferUsage::Storage;
+    command_desc.usage_ = rhi::BufferUsage::StorageIndirect;
     command_desc.data_ = std::as_bytes(std::span(commands));
     command_desc.dynamic_ = true;  // 调试读回/主机可写
     resources.commands_ = device_.createBuffer(command_desc);
 
     const std::uint32_t zero = 0;
     rhi::BufferDesc count_desc{};
-    count_desc.usage_ = rhi::BufferUsage::Storage;
+    count_desc.usage_ = rhi::BufferUsage::StorageIndirect;
     count_desc.data_ = std::as_bytes(std::span(&zero, 1));
     count_desc.dynamic_ = true;
     resources.count_ = device_.createBuffer(count_desc);
 
     resources.cluster_count_ = cluster_count;
-    resources.mesh_ = component.mesh_.get();
+    resources.mesh_ = mesh;
     return resources;
 }
 
 std::uint32_t Renderer::debugClusterVisibleCount(life::Handle<scene::Entity> handle) {
-    const auto it = cluster_resources_.find(handle);
+    return debugClusterVisibleCount(handle, 0xFFFFFFFFu);
+}
+
+std::uint32_t Renderer::debugClusterVisibleCount(life::Handle<scene::Entity> handle,
+                                                 std::uint32_t submesh) {
+    ClusterResourceKey key;
+    key.handle_ = handle;
+    key.submesh_ = submesh;
+    const auto it = cluster_resources_.find(key);
     if (it == cluster_resources_.end() || it->second.count_ == nullptr) {
         return 0;
     }
@@ -2012,14 +2081,85 @@ void Renderer::generateClusterHzb(rhi::CommandList& commands, rhi::Texture& dept
     commands.computeBarrier();
 }
 
+void Renderer::prepareClusterCulling(rhi::CommandList& commands, const scene::Scene& scene,
+                                     const Camera& camera) {
+    if (!gpu_cluster_culling_ || cluster_cull_pipeline_ == nullptr) {
+        return;
+    }
+    const glm::mat4 view_projection = camera.projectionMatrix() * camera.viewMatrix();
+    const Frustum view_frustum = Frustum::fromMatrix(view_projection);
+    rhi::Buffer& planes = *cluster_planes_buffers_[device_.frameSlot()];
+    const std::array<glm::vec4, 6> plane_data = view_frustum.planes_;
+    planes.updateRange(std::as_bytes(std::span(plane_data)), 0);
+
+    commands.bindComputePipeline(*cluster_cull_pipeline_);
+    std::uint32_t slot = 0;
+    scene.forEachEntity([&](life::Handle<scene::Entity> handle, const scene::Entity& entity) {
+        if (!entity.visible() || slot >= kMaxGpuClusterEntities) {
+            return;
+        }
+        const auto* component = entity.get<MeshComponent>();
+        if (component == nullptr) {
+            return;
+        }
+        const glm::mat4 model = entity.transform().matrix();
+        const auto dispatch = [&](const ClusterResourceKey& key, const Mesh* mesh,
+                                  const std::vector<MeshCluster>& clusters) {
+            if (clusters.empty() || mesh == nullptr || slot >= kMaxGpuClusterEntities) {
+                return;
+            }
+            ClusterGpuResources& resources = ensureClusterResources(key, mesh, clusters);
+            const std::uint32_t zero = 0;
+            resources.count_->updateRange(std::as_bytes(std::span(&zero, 1)), 0);
+            commands.bindComputeStorageBuffer(*resources.clusters_, 0, slot);
+            commands.bindComputeStorageBuffer(planes, 1, slot);
+            commands.bindComputeStorageBuffer(*resources.commands_, 2, slot);
+            commands.bindComputeStorageBuffer(*resources.count_, 3, slot);
+            if (cluster_hzb_buffer_ != nullptr) {
+                commands.bindComputeStorageBuffer(*cluster_hzb_buffer_, 4, slot);
+            }
+            struct ClusterCullPush {
+                glm::mat4 view_projection_;
+                glm::mat4 model_;
+            };
+            const ClusterCullPush cull_push{view_projection, model};
+            commands.pushConstants(&cull_push, static_cast<std::uint32_t>(sizeof(cull_push)));
+            commands.dispatch(1, 1, 1);
+            ++slot;
+        };
+        if (!component->submeshes_.empty()) {
+            for (std::size_t i = 0; i < component->submeshes_.size(); ++i) {
+                const MeshComponent::SubMesh& submesh = component->submeshes_[i];
+                if (submesh.clusters_.empty() || submesh.mesh_ == nullptr ||
+                    (submesh.material_ != nullptr && submesh.material_->transparent())) {
+                    continue;
+                }
+                ClusterResourceKey key;
+                key.handle_ = handle;
+                key.submesh_ = static_cast<std::uint32_t>(i);
+                dispatch(key, submesh.mesh_.get(), submesh.clusters_);
+            }
+        } else if (!component->clusters_.empty()) {
+            ClusterResourceKey key;
+            key.handle_ = handle;
+            dispatch(key, component->mesh_.get(), component->clusters_);
+        }
+    });
+    commands.computeBarrier();
+    clusters_prepared_ = true;
+}
+
 void Renderer::drawClusterItemsGpu(rhi::CommandList& commands, const Frustum& view_frustum,
                                    const glm::mat4& view_projection, RendererStats& stats) {
     std::vector<const DrawItem*> items;
     for (const DrawItem& item : opaque_items_) {
-        if (item.cluster_component_ != nullptr && !item.cluster_component_->clusters_.empty()) {
+        if (item.cluster_component_ == nullptr) {
+            continue;
+        }
+        const std::vector<MeshCluster>& clusters = clusterListOf(item);
+        if (!clusters.empty()) {
             items.push_back(&item);
-            stats.cluster_total_ +=
-                static_cast<std::uint32_t>(item.cluster_component_->clusters_.size());
+            stats.cluster_total_ += static_cast<std::uint32_t>(clusters.size());
         }
     }
     if (items.empty()) {
@@ -2033,17 +2173,19 @@ void Renderer::drawClusterItemsGpu(rhi::CommandList& commands, const Frustum& vi
         return;
     }
 
-    // 视锥平面上传（所有实体共享）
-    rhi::Buffer& planes = *cluster_planes_buffers_[device_.frameSlot()];
-    const std::array<glm::vec4, 6> plane_data = view_frustum.planes_;
-    planes.updateRange(std::as_bytes(std::span(plane_data)), 0);
+    if (!clusters_prepared_) {
+        // 视锥平面上传（所有实体共享）
+        rhi::Buffer& planes = *cluster_planes_buffers_[device_.frameSlot()];
+        const std::array<glm::vec4, 6> plane_data = view_frustum.planes_;
+        planes.updateRange(std::as_bytes(std::span(plane_data)), 0);
 
-    // 第一遍：GPU 剔除（每实体独立描述符集槽位，避免录制中互相覆盖）
-    commands.bindComputePipeline(*cluster_cull_pipeline_);
-    std::uint32_t slot = 0;
-    for (const DrawItem* item : items) {
+        // 第一遍：GPU 剔除（每实体独立描述符集槽位，避免录制中互相覆盖）
+        commands.bindComputePipeline(*cluster_cull_pipeline_);
+        std::uint32_t slot = 0;
+        for (const DrawItem* item : items) {
         ClusterGpuResources& resources =
-            ensureClusterResources(item->handle_, *item->cluster_component_);
+            ensureClusterResources(clusterKey(*item), clusterMeshOf(*item),
+                                   clusterListOf(*item));
         const std::uint32_t zero = 0;
         resources.count_->updateRange(std::as_bytes(std::span(&zero, 1)), 0);
         commands.bindComputeStorageBuffer(*resources.clusters_, 0, slot);
@@ -2058,18 +2200,20 @@ void Renderer::drawClusterItemsGpu(rhi::CommandList& commands, const Frustum& vi
             glm::mat4 model_;
         };
         const ClusterCullPush cull_push{view_projection, item->model_};
-        commands.pushConstants(&cull_push, static_cast<std::uint32_t>(sizeof(cull_push)));
-        commands.dispatch(1, 1, 1);
-        ++slot;
+            commands.pushConstants(&cull_push, static_cast<std::uint32_t>(sizeof(cull_push)));
+            commands.dispatch(1, 1, 1);
+            ++slot;
+        }
+        commands.computeBarrier();
     }
-    commands.computeBarrier();
+    clusters_prepared_ = false;
 
     // 第二遍：按材质状态绘制（可见数量由 GPU 计数决定）
     bool bound = false;
     ShadingModel bound_model = ShadingModel::Lambert;
     bool bound_double = false;
     for (const DrawItem* item : items) {
-        ClusterGpuResources& resources = cluster_resources_[item->handle_];
+        ClusterGpuResources& resources = cluster_resources_[clusterKey(*item)];
         if (!bound || item->material_->shading_ != bound_model ||
             item->material_->double_sided_ != bound_double) {
             bound_model = item->material_->shading_;

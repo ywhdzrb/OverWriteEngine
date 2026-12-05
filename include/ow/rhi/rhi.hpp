@@ -55,7 +55,7 @@ struct VertexLayout {
 };
 
 // 缓冲用途：Uniform 缓冲由渲染器每帧写入（配合 Device::frameSlot 双缓冲避免写冲突）
-enum class BufferUsage { Vertex, Index, Uniform, Indirect, Storage };
+enum class BufferUsage { Vertex, Index, Uniform, Indirect, Storage, StorageIndirect };
 
 // 缓冲描述：数据先上传，之后副本即可释放
 struct BufferDesc {
