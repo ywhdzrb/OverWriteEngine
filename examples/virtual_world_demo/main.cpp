@@ -24,6 +24,7 @@
 #include <ow/gfx/window.hpp>
 #include <ow/input.hpp>
 #include <ow/log.hpp>
+#include <ow/physics/world.hpp>
 #include <ow/rhi/rhi.hpp>
 #include <ow/rhi/vulkan.hpp>
 #include <ow/scene/scene.hpp>
@@ -224,6 +225,40 @@ int main(int argc, char** argv) {
         camera.setPosition({22.0f, 10.0f, 0.0f});
         camera.setTarget({0.0f, 2.0f, 0.0f});
 
+        // 动态刚体：8 个 box 从空中落到物理地面，参与 GPU cluster 剔除与 SDF/GI。
+        // 只使用 Jolt World，不依赖玩法插件；一个 box 用自发光材质验证材质→SDF 通道。
+        constexpr int kDynamicBoxes = 8;
+        std::vector<glm::vec3> box_spawns = {
+            {-6.0f, 4.0f, -6.0f}, {-2.0f, 5.0f, -6.0f}, {2.0f, 6.0f, -6.0f},
+            {6.0f, 4.0f, -6.0f},  {-6.0f, 5.0f, 6.0f},  {-2.0f, 6.0f, 6.0f},
+            {2.0f, 4.0f, 6.0f},   {6.0f, 5.0f, 6.0f}};
+        physics::World physics_world({.gravity_ = {0.0f, -9.81f, 0.0f},
+                                      .create_ground_plane_ = true});
+        const auto dynamic_box_clusters =
+            gfx::buildMeshClusters(cube_mesh->cpuVertices(), cube_mesh->cpuIndices(), 8);
+        auto glow_material = std::make_shared<gfx::Material>();
+        glow_material->base_color_ = glm::vec3(0.8f, 0.4f, 0.2f);
+        glow_material->emission_ = glm::vec3(2.0f, 0.2f, 0.1f);
+        std::vector<life::Handle<scene::Entity>> box_handles;
+        std::vector<physics::BodyId> box_bodies;
+        for (int i = 0; i < kDynamicBoxes; ++i) {
+            const auto handle = scene.createEntity();
+            auto& entity = *scene.getEntity(handle);
+            entity.transform().position_ = box_spawns[static_cast<std::size_t>(i)];
+            auto& component = entity.add<gfx::MeshComponent>(
+                cube_mesh, i == 0 ? glow_material : cube_material_a, "cube", "cube_mat_a");
+            component.clusters_ = dynamic_box_clusters;
+            physics::BodyDesc body_desc{};
+            body_desc.shape_.type_ = physics::ShapeType::Box;
+            body_desc.shape_.half_extent_ = {0.5f, 0.5f, 0.5f};
+            body_desc.position_ = box_spawns[static_cast<std::size_t>(i)];
+            body_desc.friction_ = 0.7f;
+            body_desc.restitution_ = 0.1f;
+            box_bodies.push_back(physics_world.createBody(body_desc,
+                                                          static_cast<std::uint64_t>(i) + 1U));
+            box_handles.push_back(handle);
+        }
+
         // SDF clipmap：首次构建在后台，先用"远离表面"的占位体积启动渲染。
         constexpr std::uint32_t kSdfResolution = 32;
         constexpr float kSdfExtent = 24.0f;
@@ -332,6 +367,12 @@ int main(int argc, char** argv) {
             // 主线程每帧工作：流送推进 + 新分块 cluster 化 + SDF 提交/应用。
             // 冷启动不等待：首次分块解析和首次 SDF 构建都在这里异步推进。
             const auto main_start = std::chrono::steady_clock::now();
+            physics_world.step(1.0f / 60.0f);
+            for (std::size_t i = 0; i < box_handles.size(); ++i) {
+                auto* box = scene.getEntity(box_handles[i]);
+                box->transform().position_ = physics_world.bodyPosition(box_bodies[i]);
+                box->transform().rotation_ = physics_world.bodyRotation(box_bodies[i]);
+            }
             streamer.update(camera.position(), kLoadRadius, kUnloadRadius);
             clusterize_scene();
             const std::size_t loaded_cells = streamer.stats().loaded_cells_;
@@ -422,6 +463,31 @@ int main(int argc, char** argv) {
         }
         device->waitIdle();
 
+            std::size_t settled_boxes = 0;
+            for (const physics::BodyId body : box_bodies) {
+                const float y = physics_world.bodyPosition(body).y;
+                if (y > 0.35f && y < 0.9f) {
+                    ++settled_boxes;
+                }
+            }
+            float max_body_speed = 0.0f;
+            physics_world.forEachDynamicBody([&](const physics::BodySnapshot& snapshot) {
+                max_body_speed =
+                    std::max(max_body_speed, glm::length(snapshot.linear_velocity_));
+            });
+            bool material_emission_in_sdf = false;
+            const std::vector<gfx::SdfMeshInstance> final_instances =
+                gfx::collectSceneSdfInstances(scene);
+            for (const gfx::SdfMeshInstance& instance : final_instances) {
+                if (instance.emission_.x > 1.5f) {
+                    material_emission_in_sdf = true;
+                    break;
+                }
+            }
+            std::printf("[INFO] 物理：落地 %zu/%d，最大速度 %.3f m/s，动态体 %zu\n",
+                        settled_boxes, kDynamicBoxes, max_body_speed,
+                        physics_world.bodyCount());
+
         int failures = 0;
         const auto check = [&](bool condition, const char* name) {
             if (condition) {
@@ -506,6 +572,8 @@ int main(int argc, char** argv) {
                 });
                 std::printf("[INFO] 逐实体可见簇：GPU 合计 %zu / CPU 合计 %zu（%d 个实体）\n",
                             debug_sum, debug_expected_sum, debug_entities);
+                check(debug_sum == debug_expected_sum,
+                      "逐实体 GPU 可见簇与 CPU 视锥一致");
             }
             std::printf("[INFO] 流送：最大常驻 %zu 块，首个分块第 %d 帧，首个 SDF 第 %d 帧，"
                         "SDF 应用 %d 次，GI %d 帧，cluster 化实体 %zu\n",
@@ -519,6 +587,13 @@ int main(int argc, char** argv) {
             check(sdf_applies > 0, "SDF clipmap 体积应用到渲染器");
             check(gi_frames > 0, "GI pass 运行");
             check(clusterized_entities > 0, "流送网格构建了 cluster");
+            check(gpu_stats.cluster_total_ >= static_cast<std::uint32_t>(kDynamicBoxes) * 2U,
+                  "动态刚体 cluster 参与 GPU 剔除");
+            check(physics_world.bodyCount() >= kDynamicBoxes, "Jolt 动态刚体已创建");
+            check(settled_boxes >= static_cast<std::size_t>(kDynamicBoxes) - 1U,
+                  "动态刚体落地并稳定");
+            check(max_body_speed < 0.3f, "落地后刚体速度接近零");
+            check(material_emission_in_sdf, "材质自发光进入 SDF 实例");
             check(gpu_stats.cluster_total_ > 0, "GPU 路径包含 cluster 几何");
             check(gpu_stats.cluster_visible_ > 0 &&
                       gpu_stats.cluster_visible_ <= gpu_stats.cluster_total_,
@@ -551,6 +626,8 @@ int main(int argc, char** argv) {
             }
             std::printf("[INFO] 像素差异：%zu 像素（最大通道差 %d），首个差异 (%d,%d)\n",
                         differing_pixels, max_delta, first_x, first_y);
+            check(gpu_pixels.size() == cpu_pixels.size() && differing_pixels == 0,
+                  "GPU/CPU cluster 路径像素完全一致");
             const double first_frame_ms =
                 main_thread_ms.empty() ? 0.0 : main_thread_ms.front();
             std::sort(main_thread_ms.begin(), main_thread_ms.end());

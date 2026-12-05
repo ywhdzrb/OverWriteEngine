@@ -29,6 +29,9 @@ struct Material {
     std::shared_ptr<Texture> metallic_roughness_; // glTF ORM：G=roughness，B=metallic，R=AO（可空）
     std::shared_ptr<Texture> occlusion_;          // 可选单独 AO 贴图（R 通道；为空时用 ORM 的 R）
     glm::vec3 base_color_{1.0f, 1.0f, 1.0f};      // 乘在贴图与顶点色之上
+    // 自发辐射亮度（HDR 线性）：供场景 SDF/GI 的自发光体积使用。
+    // 与 emissive_ 贴图相互独立；直接光照目前仍用 emissive_ 贴图。
+    glm::vec3 emission_{0.0f};
     float alpha_ = 1.0f;                          // 1 = 不透明
     float specular_ = 0.35f;                      // Lambert 高光强度 / Toon 高光强度
     float shininess_ = 48.0f;                     // Lambert 高光指数
