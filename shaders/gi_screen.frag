@@ -52,16 +52,27 @@ vec3 sampleSceneSdfNormal(vec3 world_position) {
     const vec3 dx = vec3(epsilon, 0.0, 0.0);
     const vec3 dy = vec3(0.0, epsilon, 0.0);
     const vec3 dz = vec3(0.0, 0.0, epsilon);
-    return normalize(vec3(
+    const vec3 gradient = vec3(
         sampleSceneSdf(world_position + dx) - sampleSceneSdf(world_position - dx),
         sampleSceneSdf(world_position + dy) - sampleSceneSdf(world_position - dy),
-        sampleSceneSdf(world_position + dz) - sampleSceneSdf(world_position - dz)));
+        sampleSceneSdf(world_position + dz) - sampleSceneSdf(world_position - dz));
+    const float length_gradient = length(gradient);
+    // 粗 SDF 在薄墙附近会形成常数平台，梯度为零；返回零向量交给调用方回退
+    return length_gradient > 1e-4 ? gradient / length_gradient : vec3(0.0);
 }
 
 // 路径追踪：均匀天空辐射归一化为 1 时，间接光 = Σ（前 k 次反弹反照率乘积）。
 // 每一步余弦加权采样新方向，最多 trace_params.x 次反弹（含首次命中）。
 vec3 tracePath(vec3 origin, vec3 direction, vec2 pixel, float frame_seed) {
     const int max_bounces = int(gi.trace_params.x);
+    // 体素中心到表面的最小距离受分辨率限制；阈值至少覆盖 0.75 个体素，
+    // 否则粗 SDF（如 32³/8m）的墙永远差 0.005 打不中。
+    const vec3 sdf_resolution = vec3(textureSize(sdf_texture, 0));
+    const float sdf_voxel =
+        max(gi.sdf_bounds_size.x / sdf_resolution.x,
+            max(gi.sdf_bounds_size.y / sdf_resolution.y,
+                gi.sdf_bounds_size.z / sdf_resolution.z));
+    const float hit_epsilon = max(0.12, sdf_voxel * 0.75);
     vec3 throughput = vec3(1.0);
     vec3 indirect = vec3(0.0);
     for (int bounce = 0; bounce < 4; ++bounce) {
@@ -71,15 +82,15 @@ vec3 tracePath(vec3 origin, vec3 direction, vec2 pixel, float frame_seed) {
         float t = 0.3;
         vec3 position = origin;
         bool hit = false;
-        for (int step = 0; step < 8; ++step) {
+        for (int step = 0; step < 16; ++step) {
             position = origin + direction * t;
             const float distance = sampleSceneSdf(position);
-            if (distance < 0.12) {
+            if (distance < hit_epsilon) {
                 hit = true;
                 break;
             }
             t += max(distance, 0.12);
-            if (t > 3.5) {
+            if (t > gi.trace_params.y) {
                 break;
             }
         }
@@ -90,6 +101,10 @@ vec3 tracePath(vec3 origin, vec3 direction, vec2 pixel, float frame_seed) {
         indirect += throughput;
         // 下一次反弹：以 SDF 梯度法线为基准的余弦半球采样
         vec3 normal = sampleSceneSdfNormal(position);
+        if (dot(normal, normal) < 1e-6) {
+            // 退化平台：以入射方向反方向作为朝室内的表面法线
+            normal = -direction;
+        }
         if (dot(normal, direction) > 0.0) {
             normal = -normal;
         }

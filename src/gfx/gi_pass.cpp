@@ -126,8 +126,11 @@ void GiPass::render(rhi::CommandList& commands, rhi::Texture& depth, rhi::Textur
         has_previous_ ? std::max(1.0f / static_cast<float>(frame_index_ + 1U), 0.08f) : 1.0f;
     uniforms.params_ = glm::vec4(static_cast<float>(frame_index_) * 0.6180339f, intensity_,
                                  reprojection_enabled_ ? 1.0f : 0.0f, current_weight);
+    // y = 最大追踪距离：由 SDF 包围盒决定，避免大场景炉膛被固定 3.5m 截断
+    const float max_trace_distance =
+        std::max(3.5f, glm::length(sdf_bounds_size) * 1.1f);
     uniforms.trace_params_ =
-        glm::vec4(static_cast<float>(bounce_count_), 0.0f, 0.0f, 0.0f);
+        glm::vec4(static_cast<float>(bounce_count_), max_trace_distance, 0.0f, 0.0f);
     uniforms.screen_ = glm::vec4(static_cast<float>(extent_.width_),
                                  static_cast<float>(extent_.height_),
                                  1.0f / static_cast<float>(extent_.width_),

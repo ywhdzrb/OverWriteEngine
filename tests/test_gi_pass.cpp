@@ -664,18 +664,21 @@ int main() {
             check(non_finite == 0 && max_value < 4.0 * 255.0, "轨道 soak 无 NaN/发散（HDR 三次反弹上限）");
         }
 
-        // 7. HDR 炉膛：封闭白盒内间接光约等于反弹次数（3.0），8 位目标会钳到 1.0
+        // 7. 解析炉膛：封闭灰盒（ρ=0.6）多次反弹应等于解析级数
+        //    ρ + ρ² + ... + ρ^N；同时验证 HDR 输出超过 8 位 1.0。
         {
             GeometryData furnace_geometry = makeCubeData();
             for (std::size_t i = 0; i + 2 < furnace_geometry.indices_.size(); i += 3) {
                 std::swap(furnace_geometry.indices_[i + 1], furnace_geometry.indices_[i + 2]);
             }
             const glm::mat4 furnace_transform = glm::scale(glm::mat4(1.0f), glm::vec3(3.0f));
-            const glm::vec3 furnace_min{-2.0f};
-            const glm::vec3 furnace_max{2.0f};
+            // 体积必须包住 6m 炉膛，否则光线在到达对面墙前离开 SDF
+            const glm::vec3 furnace_min{-4.0f};
+            const glm::vec3 furnace_max{4.0f};
+            constexpr float kFurnaceAlbedo = 0.6f;
             const gfx::SdfMeshInstance furnace_instances[] = {
                 {furnace_geometry.vertices_, furnace_geometry.indices_, furnace_transform,
-                 glm::vec3(1.0f)}};
+                 glm::vec3(kFurnaceAlbedo)}};
             const gfx::SdfVolume furnace_volume =
                 gfx::buildSceneSdf(furnace_instances, furnace_min, furnace_max, 32);
             rhi::TextureDesc furnace_sdf_desc{};
@@ -691,7 +694,7 @@ int main() {
             const auto furnace_mesh = std::make_shared<gfx::Mesh>(
                 *device, furnace_geometry.vertices_, furnace_geometry.indices_);
             auto furnace_material = std::make_shared<gfx::Material>();
-            furnace_material->base_color_ = glm::vec3(1.0f);
+            furnace_material->base_color_ = glm::vec3(kFurnaceAlbedo);
             furnace_material->double_sided_ = true;
             const auto furnace_entity = furnace_scene.createEntity();
             furnace_scene.getEntity(furnace_entity)
@@ -704,33 +707,56 @@ int main() {
             furnace_camera.setPosition({0.0f, 0.0f, 0.0f});
             furnace_camera.setTarget({0.0f, 0.0f, -1.0f});
 
-            gfx::GiPass furnace_gi(*device, OW_SHADER_DIR, {kSize, kSize});
-            device->beginFrame();
-            {
-                rhi::CommandList& cmd = device->commandList();
-                rhi::RenderTarget* targets[] = {color_target.get()};
-                rhi::RenderPassDesc pass_desc{};
-                pass_desc.color_targets_ = targets;
-                pass_desc.depth_target_ = depth_target.get();
-                pass_desc.clear_color_ = {.red_ = 0.0f, .green_ = 0.0f, .blue_ = 0.0f,
-                                          .alpha_ = 1.0f};
-                renderer.prepareClusterCulling(cmd, furnace_scene, furnace_camera);
-                cmd.beginPass(pass_desc);
-                (void)renderer.render(cmd, {kSize, kSize}, furnace_scene, furnace_camera);
-                cmd.endPass();
-                furnace_gi.render(cmd, *depth_target, *furnace_sdf, furnace_min,
-                                  furnace_max - furnace_min,
-                                  furnace_camera.projectionMatrix() * furnace_camera.viewMatrix(),
-                                  furnace_camera.position());
-            }
-            device->endFrame();
-            device->waitIdle();
-            const std::vector<std::byte> furnace_pixels =
-                readTextureData(*device, furnace_gi.current());
+            constexpr int kFurnaceFrames = 64;
+            const glm::mat4 furnace_vp =
+                furnace_camera.projectionMatrix() * furnace_camera.viewMatrix();
             const std::uint32_t center_index = (kSize / 2U) * kSize + kSize / 2U;
-            const double center_gi = giChannel(furnace_pixels, center_index, 0);
-            std::printf("[INFO] 炉膛 GI R=%.1f（8 位上限 255，HDR 三次反弹期望 ~765）\n", center_gi);
-            check(center_gi > 1.5 * 255.0, "HDR GI 超过 8 位上限（消除 1.0 钳制）");
+            const auto run_furnace = [&](gfx::GiPass& pass, std::uint32_t bounces) {
+                pass.setBounceCount(bounces);
+                pass.resetHistory();
+                for (int frame = 0; frame < kFurnaceFrames; ++frame) {
+                    device->beginFrame();
+                    {
+                        rhi::CommandList& cmd = device->commandList();
+                        rhi::RenderTarget* targets[] = {color_target.get()};
+                        rhi::RenderPassDesc pass_desc{};
+                        pass_desc.color_targets_ = targets;
+                        pass_desc.depth_target_ = depth_target.get();
+                        pass_desc.clear_depth_ = true;
+                        pass_desc.clear_color_ = {.red_ = 0.0f, .green_ = 0.0f,
+                                                  .blue_ = 0.0f, .alpha_ = 1.0f};
+                        cmd.beginPass(pass_desc);
+                        (void)renderer.render(cmd, {kSize, kSize}, furnace_scene,
+                                              furnace_camera);
+                        cmd.endPass();
+                    }
+                    pass.render(device->commandList(), *depth_target, *furnace_sdf,
+                                furnace_min, furnace_max - furnace_min, furnace_vp,
+                                furnace_camera.position());
+                    device->endFrame();
+                }
+                device->waitIdle();
+                const std::vector<std::byte> pixels =
+                    readTextureData(*device, pass.result());
+                return giChannel(pixels, center_index, 0) / 255.0;
+            };
+
+            gfx::GiPass furnace_gi1(*device, OW_SHADER_DIR, {kSize, kSize});
+            gfx::GiPass furnace_gi4(*device, OW_SHADER_DIR, {kSize, kSize});
+            const double measured1 = run_furnace(furnace_gi1, 1);
+            const double measured4 = run_furnace(furnace_gi4, 4);
+            const double analytic1 = kFurnaceAlbedo;
+            const double analytic4 = kFurnaceAlbedo + kFurnaceAlbedo * kFurnaceAlbedo +
+                                     kFurnaceAlbedo * kFurnaceAlbedo * kFurnaceAlbedo +
+                                     kFurnaceAlbedo * kFurnaceAlbedo * kFurnaceAlbedo *
+                                         kFurnaceAlbedo;
+            std::printf("[INFO] 炉膛解析：1 次反弹 实测=%.3f 解析=%.3f；"
+                        "4 次反弹 实测=%.3f 解析=%.3f（ρ=%.2f）\n",
+                        measured1, analytic1, measured4, analytic4, kFurnaceAlbedo);
+            check(std::abs(measured1 - analytic1) < 0.03, "单次反弹能量接近解析值");
+            check(std::abs(measured4 - analytic4) < 0.08, "四次反弹能量接近解析级数");
+            check(measured4 > measured1 + 0.5, "多次反弹累积能量显著高于单次");
+            check(measured4 > 1.05, "HDR GI 超过 8 位上限（线性 1.0）");
         }
 
         check(device->validationErrorCount() == 0, "无 Vulkan 验证错误");
