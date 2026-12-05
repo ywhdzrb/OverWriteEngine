@@ -1,0 +1,133 @@
+// 大型场景流送压力测试：多分块 × 每块数百实体，校验实体数量、资产引用计数、
+// 加载/卸载预算，并记录耗时。不依赖 GPU，可在无显示环境运行。
+// 运行方式：ctest --test-dir build -R test_scene_stress --output-on-failure
+
+#include <ow/asset/asset_manager.hpp>
+#include <ow/gfx/material.hpp>
+#include <ow/gfx/mesh_component.hpp>
+#include <ow/gfx/scene_streaming.hpp>
+#include <ow/scene/scene.hpp>
+#include <ow/scene/serialize.hpp>
+#include <ow/task.hpp>
+
+#include <chrono>
+#include <cstdio>
+#include <filesystem>
+#include <memory>
+#include <string>
+
+namespace {
+
+int g_failures = 0;
+
+void check(bool condition, const char* what) {
+    if (!condition) {
+        ++g_failures;
+        std::fprintf(stderr, "[FAIL] %s\n", what);
+    }
+}
+
+const std::string kDir = "/tmp/opencode/streaming_stress";
+constexpr int kCellCount = 24;
+constexpr int kEntitiesPerCell = 128;
+constexpr float kCellSpacing = 100.0f;
+
+// 生成单分块场景文件：kEntitiesPerCell 个共享网格/材质的立方体
+void makeCell(int index) {
+    ow::scene::Scene temp;
+    for (int i = 0; i < kEntitiesPerCell; ++i) {
+        const auto handle = temp.createEntity();
+        ow::scene::Entity* entity = temp.getEntity(handle);
+        entity->transform().position_ =
+            glm::vec3(static_cast<float>(i % 16) * 1.5f, static_cast<float>(i / 16) * 1.5f,
+                      static_cast<float>(index) * 0.2f);
+        entity->add<ow::gfx::MeshComponent>(nullptr, nullptr, "cube", "mat");
+    }
+    ow::scene::saveSceneFile(temp, kDir + "/cell_" + std::to_string(index) + ".json");
+}
+
+double elapsedMs(std::chrono::steady_clock::time_point start) {
+    return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() -
+                                                     start)
+        .count();
+}
+
+} // namespace
+
+int main() {
+    std::error_code error;
+    std::filesystem::create_directories(kDir, error);
+
+    ow::TaskScheduler tasks(4);
+    ow::scene::Scene scene;
+    ow::asset::AssetManager assets;
+    // 强制链接 mesh_component.cpp：静态库会丢弃未引用编译单元的静态初始化
+    ow::gfx::resolveSceneAssets(scene, assets);
+    const auto material = std::make_shared<ow::gfx::Material>();
+    assets.add("mat", material);
+    const long baseline_refs = material.use_count();
+
+    // 1. 生成分块场景文件（计时，但不算入加载预算）
+    const auto generate_start = std::chrono::steady_clock::now();
+    for (int index = 0; index < kCellCount; ++index) {
+        makeCell(index);
+    }
+    std::printf("[INFO] scene_stress 生成 %d 分块 × %d 实体耗时 %.0f ms\n", kCellCount,
+                kEntitiesPerCell, elapsedMs(generate_start));
+
+    // 2. 逐块流送：相机每次停在分块中心，只加载该块；卸载前一决
+    ow::gfx::SceneStreamer streamer(tasks, scene, assets);
+    for (int index = 0; index < kCellCount; ++index) {
+        streamer.addCell(glm::vec3(static_cast<float>(index) * kCellSpacing, 0.0f, 0.0f),
+                         0.0f, kDir + "/cell_" + std::to_string(index) + ".json");
+    }
+    check(streamer.cellCount() == static_cast<std::size_t>(kCellCount), "分块全部注册");
+
+    const auto load_start = std::chrono::steady_clock::now();
+    for (int index = 0; index < kCellCount; ++index) {
+        streamer.update(glm::vec3(static_cast<float>(index) * kCellSpacing, 0.0f, 0.0f),
+                        1.0f, 2.0f);
+        streamer.waitAll();
+        const ow::gfx::SceneStreamer::Stats stats = streamer.stats();
+        if (stats.loaded_cells_ != 1) {
+            std::fprintf(stderr, "[FAIL] 第 %d 块加载后已加载分块数=%zu（期望 1）\n", index,
+                         stats.loaded_cells_);
+            ++g_failures;
+        }
+        if (scene.entityCount() != static_cast<std::size_t>(kEntitiesPerCell)) {
+            std::fprintf(stderr, "[FAIL] 第 %d 块实体数=%zu（期望 %d）\n", index,
+                         scene.entityCount(), kEntitiesPerCell);
+            ++g_failures;
+        }
+        // 每个实体持有一份共享材质引用
+        if (material.use_count() < baseline_refs + kEntitiesPerCell) {
+            std::fprintf(stderr, "[FAIL] 第 %d 块材质引用计数=%ld（期望 >= %ld）\n", index,
+                         material.use_count(),
+                         baseline_refs + static_cast<long>(kEntitiesPerCell));
+            ++g_failures;
+        }
+    }
+    const double load_ms = elapsedMs(load_start);
+    std::printf("[INFO] scene_stress 串行加载 %d 分块（%d 实体）耗时 %.0f ms\n", kCellCount,
+                kCellCount * kEntitiesPerCell, load_ms);
+    // 预算宽松：单核解析 3000+ 实体 + JSON，10 秒内完成（超出说明有明显性能问题）
+    check(load_ms < 10000.0, "流送全部加载在 10 秒预算内");
+
+    // 3. 远离所有分块：全部卸载，实体与引用计数回落
+    const auto unload_start = std::chrono::steady_clock::now();
+    streamer.update(glm::vec3(100000.0f, 0.0f, 0.0f), 1.0f, 2.0f);
+    streamer.waitAll();
+    const double unload_ms = elapsedMs(unload_start);
+    check(scene.entityCount() == 0, "全部卸载后实体数为 0");
+    check(material.use_count() == baseline_refs, "全部卸载后材质引用计数回到基线");
+    check(streamer.stats().loaded_cells_ == 0, "全部卸载后已加载分块数为 0");
+    std::printf("[INFO] scene_stress 全部卸载耗时 %.0f ms\n", unload_ms);
+
+    if (g_failures == 0) {
+        std::printf("[OK] scene_stress：%d 分块 × %d 实体流送、引用计数与预算通过\n",
+                    kCellCount, kEntitiesPerCell);
+        return 0;
+    }
+    std::fprintf(stderr, "[FAIL] %d 项失败\n", g_failures);
+    return 1;
+}

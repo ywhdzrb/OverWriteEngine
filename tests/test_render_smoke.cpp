@@ -199,6 +199,62 @@ int main() {
                         per_object_stats.draw_calls_, instanced_stats.draw_calls_, max_diff);
         }
 
+        // 大规模实例化压力：2048 个立方体应合并为极少 draw call，记录帧时间
+        {
+            ow::scene::Scene stress_scene;
+            constexpr int kStressCount = 2048;
+            for (int i = 0; i < kStressCount; ++i) {
+                const auto handle = stress_scene.createEntity();
+                ow::scene::Entity* entity = stress_scene.getEntity(handle);
+                entity->transform().position_ =
+                    glm::vec3(static_cast<float>(i % 64) * 0.25f - 8.0f,
+                              static_cast<float>(i / 64) * 0.25f - 4.0f, 0.0f);
+                entity->add<ow::gfx::MeshComponent>(cube, material, "cube", "red");
+            }
+            ow::gfx::Camera stress_camera;
+            stress_camera.setPerspective(50.0f, 0.1f, 100.0f);
+            stress_camera.setAspectRatio(1.0f);
+            stress_camera.setPosition({0.0f, 0.0f, 18.0f});
+            stress_camera.setTarget({0.0f, 0.0f, 0.0f});
+
+            double total_frame_ms = 0.0;
+            ow::gfx::RendererStats stress_stats{};
+            constexpr int kStressFrames = 3;
+            for (int frame = 0; frame < kStressFrames; ++frame) {
+                const auto frame_start = std::chrono::steady_clock::now();
+                device->beginFrame();
+                ow::rhi::RenderTarget* targets[] = {color_target.get()};
+                ow::rhi::RenderPassDesc pass{};
+                pass.color_targets_ = targets;
+                pass.depth_target_ = depth_target.get();
+                pass.clear_color_ = {.red_ = 0.05f, .green_ = 0.06f, .blue_ = 0.08f,
+                                     .alpha_ = 1.0f};
+                device->commandList().beginPass(pass);
+                stress_stats =
+                    renderer.render(device->commandList(), {256, 256}, stress_scene,
+                                    stress_camera);
+                device->commandList().endPass();
+                device->endFrame();
+                device->waitIdle();
+                total_frame_ms += std::chrono::duration<double, std::milli>(
+                                      std::chrono::steady_clock::now() - frame_start)
+                                      .count();
+            }
+            device->readTexture(*color_target, pixels);
+            int non_background = 0;
+            for (std::size_t i = 0; i + 3 < pixels.size(); i += 4) {
+                if (static_cast<int>(pixels[i]) > 30 || static_cast<int>(pixels[i + 1]) > 30 ||
+                    static_cast<int>(pixels[i + 2]) > 30) {
+                    ++non_background;
+                }
+            }
+            check(non_background > 1000, "2048 实例场景渲染有内容");
+            check(stress_stats.draw_calls_ <= 2, "2048 个同网格实例合并为极少 draw call");
+            std::printf("[OK] render_smoke 大规模实例化：%d 实例 draw calls=%u，"
+                        "平均帧 %.1f ms\n",
+                        kStressCount, stress_stats.draw_calls_, total_frame_ms / kStressFrames);
+        }
+
         // 透明实例：2 个重叠的半透明红色立方体，像素应为背景与物体色的混合
         {
             ow::scene::Scene transparent_scene;

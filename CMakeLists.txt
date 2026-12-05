@@ -410,6 +410,11 @@ if(BUILD_TESTING)
     target_compile_options(test_hot_reload PRIVATE ${OW_WARNINGS})
     add_test(NAME test_hot_reload COMMAND test_hot_reload)
 
+    add_executable(test_scene_stress tests/test_scene_stress.cpp)
+    target_link_libraries(test_scene_stress PRIVATE ow_engine)
+    target_compile_options(test_scene_stress PRIVATE ${OW_WARNINGS})
+    add_test(NAME test_scene_stress COMMAND test_scene_stress)
+
     add_executable(test_streaming tests/test_streaming.cpp)
     target_link_libraries(test_streaming PRIVATE ow_engine)
     target_compile_options(test_streaming PRIVATE ${OW_WARNINGS})
