@@ -1,11 +1,12 @@
 // 网格 SDF 体素化（Lumen 场景表示）：CPU 生成无符号距离场 3D 纹理数据。
 // 职责：
 //   - 在给定世界包围盒内按分辨率逐体素求到网格表面的最近距离
-//   - 同时记录表面反照率（R 通道 = 距离，GBA = albedo），供 fragment 软光追反弹使用
+//   - 记录最近实例的反照率（GBA）与索引，支持实例移动后的增量更新
 // 设计：
 //   - 无符号距离（表面外为正；内部也为正），AO/GI 步进足够
 //   - 三角形 AABB 剪枝：体素到三角形包围盒距离超过当前最近距离时跳过
-// 线程安全：纯函数，无状态。
+//   - 增量更新：只重算"旧最近实例为被移动实例"或"新包围盒可能更近"的体素
+// 线程安全：纯函数/调用方独占 volume；无全局状态。
 // 依赖：gfx::Vertex（位置）、标准库。
 
 #pragma once
@@ -26,6 +27,9 @@ struct SdfVolume {
     glm::vec3 bounds_min_{0.0f};
     glm::vec3 bounds_max_{0.0f};
     std::vector<float> pixels_;  // resolution^3 * 4
+    // 每体素最近实例索引（与 pixels_ 一一对应；0xFFFF = 无实例）。
+    // buildSceneSdf 填充；buildMeshSdf 不填充（增量更新需要它）。
+    std::vector<std::uint16_t> nearest_;
 };
 
 // 网格 → SDF（resolution >= 2；三角形索引必须有效）。
@@ -46,10 +50,29 @@ struct SdfMeshInstance {
 };
 
 // 多网格合并 SDF：逐体素取所有实例表面的最近距离；
-// GBA 记录最近实例的 albedo，供 GI 反弹按表面颜色着色。
+// GBA 记录最近实例的 albedo，nearest_ 记录实例索引。
 [[nodiscard]] SdfVolume buildSceneSdf(std::span<const SdfMeshInstance> instances,
                                       const glm::vec3& bounds_min,
                                       const glm::vec3& bounds_max,
                                       std::uint32_t resolution);
+
+// 增量更新影响的体素范围（闭区间，体素坐标）
+struct SdfDirtyRegion {
+    bool valid_ = false;
+    glm::uvec3 min_{0};
+    glm::uvec3 max_{0};
+};
+
+// 实例移动/改色后增量更新体素：
+//   - 旧最近实例索引等于 instance_index 的体素（旧位置影响域）
+//   - 新包围盒到体素距离不超过当前存储距离的体素（新位置可能成为最近）
+// 只重算这些体素并更新最近实例索引；返回实际重算的范围。
+// 约束：
+//   - volume 必须由 buildSceneSdf 生成（nearest_ 有效且尺寸一致）
+//   - instances 为移动后的当前列表；不支持插入/删除/重排（需全量重建）
+//   - 实例数量不超过 65535（索引为 uint16）
+[[nodiscard]] SdfDirtyRegion updateSceneSdf(SdfVolume& volume,
+                                            std::span<const SdfMeshInstance> instances,
+                                            std::uint32_t instance_index);
 
 } // namespace ow::gfx

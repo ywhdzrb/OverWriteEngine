@@ -163,6 +163,7 @@ int main(int argc, char** argv) {
     scene.getEntity(ground_entity)
         ->add<gfx::MeshComponent>(ground_mesh, ground_material, "ground", "ground");
 
+    life::Handle<scene::Entity> moving_entity;  // 蓝盒：演示动态 SDF 增量更新
     for (std::size_t i = 0; i < boxes.size(); ++i) {
         const auto mesh = std::make_shared<gfx::Mesh>(*device, boxes[i].geometry_.vertices_,
                                                       boxes[i].geometry_.indices_);
@@ -171,6 +172,9 @@ int main(int argc, char** argv) {
         const auto entity = scene.createEntity();
         scene.getEntity(entity)->add<gfx::MeshComponent>(mesh, material, "box", "box");
         scene.getEntity(entity)->transform().position_ = boxes[i].position_;
+        if (i == 2) {
+            moving_entity = entity;
+        }
     }
 
     // 场景 SDF：与渲染几何同源
@@ -185,7 +189,7 @@ int main(int argc, char** argv) {
     const glm::vec3 sdf_min{-12.0f};
     const glm::vec3 sdf_max{12.0f};
     const glm::vec3 sdf_size = sdf_max - sdf_min;
-    const gfx::SdfVolume volume = gfx::buildSceneSdf(sdf_instances, sdf_min, sdf_max, 64);
+    gfx::SdfVolume volume = gfx::buildSceneSdf(sdf_instances, sdf_min, sdf_max, 64);
     rhi::TextureDesc sdf_desc{};
     sdf_desc.size_ = {64, 64};
     sdf_desc.format_ = rhi::TextureFormat::Rgba32Float;
@@ -238,6 +242,18 @@ int main(int argc, char** argv) {
         const float angle = seconds * 0.16f;
         camera.setPosition({std::sin(angle) * 9.0f, 4.3f, std::cos(angle) * 9.0f});
         camera.setTarget({0.0f, 0.9f, 0.0f});
+
+        // 蓝盒左右移动：同步渲染实体与 SDF 实例，定期增量更新并上传体积纹理
+        const glm::vec3 moving_position{0.4f + std::sin(seconds * 1.1f) * 2.0f, 0.35f, 1.9f};
+        scene.getEntity(moving_entity)->transform().position_ = moving_position;
+        sdf_instances[3].transform_ = glm::translate(glm::mat4(1.0f), moving_position);
+        if (frame % 6 == 0) {
+            const gfx::SdfDirtyRegion dirty = gfx::updateSceneSdf(volume, sdf_instances, 3);
+            if (dirty.valid_) {
+                device->updateTexture(*sdf_texture,
+                                      std::as_bytes(std::span(volume.pixels_)));
+            }
+        }
 
         if (!device->beginFrame()) {
             std::this_thread::sleep_for(std::chrono::milliseconds(8));

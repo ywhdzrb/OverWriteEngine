@@ -440,6 +440,63 @@ public:
         return cube_;
     }
 
+    [[nodiscard]] bool isVolume() const noexcept {
+        return volume_;
+    }
+
+    [[nodiscard]] std::uint32_t depth() const noexcept {
+        return depth_;
+    }
+
+    [[nodiscard]] std::size_t pixelBytes() const noexcept {
+        return pixel_bytes_;
+    }
+
+    // 覆盖整张纹理的数据（单级、非 cube；调用方保证无在途使用）
+    void updatePixels(std::span<const std::byte> pixels) {
+        if (cube_ || mip_levels_ > 1) {
+            throw std::runtime_error("纹理增量上传仅支持单级非 cube 纹理");
+        }
+        const VkDeviceSize byte_size =
+            static_cast<VkDeviceSize>(size_.width_) * size_.height_ * depth_ * pixel_bytes_;
+        if (pixels.size() < byte_size) {
+            throw std::runtime_error("纹理增量上传数据长度不足");
+        }
+        RawBuffer staging = createRawBuffer(context_, byte_size, VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
+                                            VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT |
+                                                VK_MEMORY_PROPERTY_HOST_COHERENT_BIT);
+        try {
+            void* mapped = nullptr;
+            requireSuccess(vkMapMemory(context_.device(), staging.memory_, 0, byte_size, 0, &mapped),
+                           "纹理上传缓冲映射");
+            std::memcpy(mapped, pixels.data(), static_cast<std::size_t>(byte_size));
+            vkUnmapMemory(context_.device(), staging.memory_);
+            submitOnce(context_, [&](VkCommandBuffer commands) {
+                transitionImageLayout(commands, image_, VK_IMAGE_ASPECT_COLOR_BIT, 0,
+                                      VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+                                      VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+                                      VK_ACCESS_SHADER_READ_BIT, VK_ACCESS_TRANSFER_WRITE_BIT,
+                                      VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
+                                      VK_PIPELINE_STAGE_TRANSFER_BIT);
+                VkBufferImageCopy copy{};
+                copy.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+                copy.imageExtent = {size_.width_, size_.height_, depth_};
+                vkCmdCopyBufferToImage(commands, staging.buffer_, image_,
+                                       VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &copy);
+                transitionImageLayout(commands, image_, VK_IMAGE_ASPECT_COLOR_BIT, 0,
+                                      VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+                                      VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+                                      VK_ACCESS_TRANSFER_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT,
+                                      VK_PIPELINE_STAGE_TRANSFER_BIT,
+                                      VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT);
+            });
+        } catch (...) {
+            destroyRawBuffer(context_, staging);
+            throw;
+        }
+        destroyRawBuffer(context_, staging);
+    }
+
     // 生成完整 mip 链（2D 单层 / cube 六层逐层 blit）；用于捕获后的环境 cube。
     // 调用方保证 image 当前为 SHADER_READ 布局（渲染/上传完成之后）。
     void generateMipmaps() {
@@ -1944,6 +2001,9 @@ public:
         Extent2D extent{};
         bool is_depth = false;
         bool is_cube = false;
+        bool is_volume = false;
+        std::uint32_t texture_depth = 1;
+        std::size_t pixel_bytes = 4;
         if (auto* render_target = dynamic_cast<VulkanRenderTarget*>(&texture)) {
             is_depth = render_target->isDepth();
             image = render_target->image();
@@ -1954,6 +2014,9 @@ public:
             format = plain->format();
             extent = plain->size();
             is_cube = plain->isCube();
+            is_volume = plain->isVolume();
+            texture_depth = plain->depth();
+            pixel_bytes = plain->pixelBytes();
         } else {
             throw std::runtime_error("未知纹理类型（非 Vulkan 后端资源）");
         }
@@ -1963,17 +2026,18 @@ public:
         const bool bgra = !is_depth &&
                           (format == VK_FORMAT_B8G8R8A8_SRGB ||
                            format == VK_FORMAT_B8G8R8A8_UNORM);
-        if (!is_depth && !bgra && format != VK_FORMAT_R8G8B8A8_SRGB &&
+        const bool float_volume = is_volume && format == VK_FORMAT_R32G32B32A32_SFLOAT;
+        if (!is_depth && !bgra && !float_volume && format != VK_FORMAT_R8G8B8A8_SRGB &&
             format != VK_FORMAT_R8G8B8A8_UNORM) {
-            throw std::runtime_error("readTexture 仅支持 8 位颜色格式");
+            throw std::runtime_error("readTexture 仅支持 8 位颜色格式（volume 支持 Rgba32Float）");
         }
 
         const VkImageAspectFlags aspect =
             is_depth ? VK_IMAGE_ASPECT_DEPTH_BIT : VK_IMAGE_ASPECT_COLOR_BIT;
         const std::uint32_t layer_count = is_cube ? 6U : 1U;
         const VkDeviceSize layer_bytes =
-            static_cast<VkDeviceSize>(extent.width_) * extent.height_ * 4U;
-        const VkDeviceSize bytes = layer_bytes * layer_count;
+            static_cast<VkDeviceSize>(extent.width_) * extent.height_ * pixel_bytes;
+        const VkDeviceSize bytes = layer_bytes * layer_count * texture_depth;
         RawBuffer staging = createRawBuffer(context_, bytes, VK_BUFFER_USAGE_TRANSFER_DST_BIT,
                                             VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT |
                                                 VK_MEMORY_PROPERTY_HOST_COHERENT_BIT);
@@ -2006,7 +2070,7 @@ public:
                 }
                 VkBufferImageCopy region{};
                 region.imageSubresource = {aspect, 0, 0, layer_count};
-                region.imageExtent = {extent.width_, extent.height_, 1};
+                region.imageExtent = {extent.width_, extent.height_, texture_depth};
                 vkCmdCopyImageToBuffer(commands, image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
                                        staging.buffer_, 1, &region);
                 for (std::uint32_t layer = 0; layer < layer_count; ++layer) {
@@ -2097,6 +2161,16 @@ public:
 
     [[nodiscard]] std::unique_ptr<Texture> createTexture(const TextureDesc& desc) override {
         return std::make_unique<VulkanTexture>(context_, descriptor_pool_, texture_layout_, desc);
+    }
+
+    void updateTexture(Texture& texture, std::span<const std::byte> data) override {
+        auto* vulkan_texture = dynamic_cast<VulkanTexture*>(&texture);
+        if (vulkan_texture == nullptr) {
+            throw std::runtime_error("updateTexture 需要纹理类型（非渲染目标）");
+        }
+        // 等 GPU 空闲，避免覆盖在途帧正在采样的纹理
+        waitIdle();
+        vulkan_texture->updatePixels(data);
     }
 
     [[nodiscard]] std::unique_ptr<PassUniformSet> createPassUniformSet(Buffer& buffer) override {

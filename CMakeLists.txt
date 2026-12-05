@@ -479,6 +479,11 @@ if(BUILD_TESTING)
     target_compile_definitions(test_mrt PRIVATE
         OW_SHADER_DIR="${OW_SHADER_DIR}"
     )
+    add_executable(test_sdf_incremental tests/test_sdf_incremental.cpp)
+    target_link_libraries(test_sdf_incremental PRIVATE ow_engine)
+    target_compile_options(test_sdf_incremental PRIVATE ${OW_WARNINGS})
+    ow_test(test_sdf_incremental test_sdf_incremental)
+
     add_executable(test_gi_pass tests/test_gi_pass.cpp)
     target_link_libraries(test_gi_pass PRIVATE ow_engine)
     target_compile_options(test_gi_pass PRIVATE ${OW_WARNINGS})

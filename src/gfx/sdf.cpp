@@ -1,4 +1,4 @@
-// 网格 SDF 体素化实现：点到三角形最近距离 + 三角形 AABB 剪枝。
+// 网格 SDF 体素化实现：点到三角形最近距离 + 三角形 AABB 剪枝 + 增量更新。
 
 #include "ow/gfx/sdf.hpp"
 
@@ -61,14 +61,114 @@ float pointAabbDistance(const glm::vec3& p, const glm::vec3& min, const glm::vec
     return glm::length(p - closest);
 }
 
+struct Triangle {
+    glm::vec3 a_;
+    glm::vec3 b_;
+    glm::vec3 c_;
+    glm::vec3 min_;
+    glm::vec3 max_;
+};
+
+struct PreparedInstance {
+    std::vector<Triangle> triangles_;
+    glm::vec3 min_{0.0f};
+    glm::vec3 max_{0.0f};
+    glm::vec3 albedo_{0.0f};
+};
+
+// 实例变换后三角形与包围盒（增量更新与全量构建共用同一数据路径）
+std::vector<PreparedInstance> prepareSceneInstances(std::span<const SdfMeshInstance> instances) {
+    if (instances.size() > 65535U) {
+        throw std::invalid_argument("SDF 实例数量超过 65535（最近索引为 uint16）");
+    }
+    std::vector<PreparedInstance> prepared;
+    prepared.reserve(instances.size());
+    for (const SdfMeshInstance& instance : instances) {
+        if (instance.indices_.size() % 3 != 0) {
+            throw std::invalid_argument("SDF 索引数量必须是 3 的倍数");
+        }
+        if (instance.indices_.empty()) {
+            throw std::invalid_argument("SDF 实例没有三角形");
+        }
+        PreparedInstance result;
+        result.albedo_ = instance.albedo_;
+        result.min_ = glm::vec3(std::numeric_limits<float>::max());
+        result.max_ = glm::vec3(-std::numeric_limits<float>::max());
+        result.triangles_.reserve(instance.indices_.size() / 3);
+        for (std::size_t i = 0; i + 2 < instance.indices_.size(); i += 3) {
+            std::uint32_t indices[3] = {instance.indices_[i], instance.indices_[i + 1],
+                                        instance.indices_[i + 2]};
+            glm::vec3 positions[3];
+            for (int k = 0; k < 3; ++k) {
+                if (indices[k] >= instance.vertices_.size()) {
+                    throw std::invalid_argument("SDF 索引越界：" +
+                                                std::to_string(indices[k]));
+                }
+                const glm::vec4 world = instance.transform_ *
+                                        glm::vec4(instance.vertices_[indices[k]].position_, 1.0f);
+                positions[k] = glm::vec3(world);
+            }
+            Triangle triangle{positions[0], positions[1], positions[2],
+                              glm::min(positions[0], glm::min(positions[1], positions[2])),
+                              glm::max(positions[0], glm::max(positions[1], positions[2]))};
+            result.min_ = glm::min(result.min_, triangle.min_);
+            result.max_ = glm::max(result.max_, triangle.max_);
+            result.triangles_.push_back(triangle);
+        }
+        prepared.push_back(std::move(result));
+    }
+    return prepared;
+}
+
+struct VoxelSample {
+    float distance_ = 0.0f;
+    glm::vec3 albedo_{0.0f};
+    std::uint32_t instance_ = 0xFFFFFFFFu;  // 0xFFFFFFFF = 没有命中
+};
+
+// 单个世界坐标的最近实例采样（AABB 剪枝；与全量构建/增量更新共用）
+VoxelSample sampleSceneVoxel(const std::vector<PreparedInstance>& prepared, const glm::vec3& p,
+                             float max_distance) {
+    VoxelSample sample;
+    sample.distance_ = max_distance;
+    for (std::uint32_t instance = 0; instance < prepared.size(); ++instance) {
+        const PreparedInstance& candidate = prepared[instance];
+        if (pointAabbDistance(p, candidate.min_, candidate.max_) >= sample.distance_) {
+            continue;
+        }
+        for (const Triangle& triangle : candidate.triangles_) {
+            if (pointAabbDistance(p, triangle.min_, triangle.max_) >= sample.distance_) {
+                continue;
+            }
+            const float distance =
+                pointTriangleDistance(p, triangle.a_, triangle.b_, triangle.c_);
+            if (distance < sample.distance_) {
+                sample.distance_ = distance;
+                sample.albedo_ = candidate.albedo_;
+                sample.instance_ = instance;
+            }
+        }
+    }
+    return sample;
+}
+
+void validateVolumeExtent(const glm::vec3& bounds_min, const glm::vec3& bounds_max,
+                          std::uint32_t resolution) {
+    if (resolution < 2) {
+        throw std::invalid_argument("SDF 分辨率至少为 2");
+    }
+    const glm::vec3 extent = bounds_max - bounds_min;
+    if (extent.x <= 0.0f || extent.y <= 0.0f || extent.z <= 0.0f) {
+        throw std::invalid_argument("SDF 包围盒无效");
+    }
+}
+
 } // namespace
 
 SdfVolume buildMeshSdf(std::span<const Vertex> vertices, std::span<const std::uint32_t> indices,
                        const glm::vec3& bounds_min, const glm::vec3& bounds_max,
                        std::uint32_t resolution, const glm::vec3& albedo) {
-    if (resolution < 2) {
-        throw std::invalid_argument("SDF 分辨率至少为 2");
-    }
+    validateVolumeExtent(bounds_min, bounds_max, resolution);
     if (indices.size() % 3 != 0) {
         throw std::invalid_argument("索引数量必须是 3 的倍数");
     }
@@ -77,19 +177,7 @@ SdfVolume buildMeshSdf(std::span<const Vertex> vertices, std::span<const std::ui
             throw std::invalid_argument("SDF 索引越界：" + std::to_string(index));
         }
     }
-    const glm::vec3 extent = bounds_max - bounds_min;
-    if (extent.x <= 0.0f || extent.y <= 0.0f || extent.z <= 0.0f) {
-        throw std::invalid_argument("SDF 包围盒无效");
-    }
 
-    // 预提取三角形与 AABB
-    struct Triangle {
-        glm::vec3 a_;
-        glm::vec3 b_;
-        glm::vec3 c_;
-        glm::vec3 min_;
-        glm::vec3 max_;
-    };
     std::vector<Triangle> triangles;
     triangles.reserve(indices.size() / 3);
     for (std::size_t i = 0; i + 2 < indices.size(); i += 3) {
@@ -107,6 +195,7 @@ SdfVolume buildMeshSdf(std::span<const Vertex> vertices, std::span<const std::ui
     volume.pixels_.assign(static_cast<std::size_t>(resolution) * resolution * resolution * 4U,
                           0.0f);
 
+    const glm::vec3 extent = bounds_max - bounds_min;
     const float max_distance = glm::length(extent);
     for (std::uint32_t z = 0; z < resolution; ++z) {
         for (std::uint32_t y = 0; y < resolution; ++y) {
@@ -138,66 +227,19 @@ SdfVolume buildMeshSdf(std::span<const Vertex> vertices, std::span<const std::ui
 SdfVolume buildSceneSdf(std::span<const SdfMeshInstance> instances,
                         const glm::vec3& bounds_min, const glm::vec3& bounds_max,
                         std::uint32_t resolution) {
-    if (resolution < 2) {
-        throw std::invalid_argument("SDF 分辨率至少为 2");
-    }
-    const glm::vec3 extent = bounds_max - bounds_min;
-    if (extent.x <= 0.0f || extent.y <= 0.0f || extent.z <= 0.0f) {
-        throw std::invalid_argument("SDF 包围盒无效");
-    }
-
-    struct Triangle {
-        glm::vec3 a_;
-        glm::vec3 b_;
-        glm::vec3 c_;
-        glm::vec3 min_;
-        glm::vec3 max_;
-    };
-    struct Instance {
-        std::vector<Triangle> triangles_;
-        glm::vec3 min_;
-        glm::vec3 max_;
-        glm::vec3 albedo_;
-    };
-    std::vector<Instance> prepared;
-    prepared.reserve(instances.size());
-    for (const SdfMeshInstance& instance : instances) {
-        if (instance.indices_.size() % 3 != 0) {
-            throw std::invalid_argument("SDF 索引数量必须是 3 的倍数");
-        }
-        Instance item;
-        item.albedo_ = instance.albedo_;
-        item.min_ = glm::vec3(std::numeric_limits<float>::max());
-        item.max_ = glm::vec3(std::numeric_limits<float>::lowest());
-        for (std::size_t i = 0; i + 2 < instance.indices_.size(); i += 3) {
-            const std::uint32_t ia = instance.indices_[i];
-            const std::uint32_t ib = instance.indices_[i + 1];
-            const std::uint32_t ic = instance.indices_[i + 2];
-            if (ia >= instance.vertices_.size() || ib >= instance.vertices_.size() ||
-                ic >= instance.vertices_.size()) {
-                throw std::invalid_argument("SDF 索引越界");
-            }
-            const auto world = [&](std::uint32_t index) {
-                return glm::vec3(instance.transform_ *
-                                 glm::vec4(instance.vertices_[index].position_, 1.0f));
-            };
-            const glm::vec3 a = world(ia);
-            const glm::vec3 b = world(ib);
-            const glm::vec3 c = world(ic);
-            item.triangles_.push_back(Triangle{a, b, c, glm::min(a, glm::min(b, c)),
-                                               glm::max(a, glm::max(b, c))});
-            item.min_ = glm::min(item.min_, glm::min(a, glm::min(b, c)));
-            item.max_ = glm::max(item.max_, glm::max(a, glm::max(b, c)));
-        }
-        prepared.push_back(std::move(item));
-    }
+    validateVolumeExtent(bounds_min, bounds_max, resolution);
+    const std::vector<PreparedInstance> prepared = prepareSceneInstances(instances);
 
     SdfVolume volume;
     volume.resolution_ = resolution;
     volume.bounds_min_ = bounds_min;
     volume.bounds_max_ = bounds_max;
-    volume.pixels_.assign(static_cast<std::size_t>(resolution) * resolution * resolution * 4U,
-                          0.0f);
+    const std::size_t voxel_count =
+        static_cast<std::size_t>(resolution) * resolution * resolution;
+    volume.pixels_.assign(voxel_count * 4U, 0.0f);
+    volume.nearest_.assign(voxel_count, 0xFFFFU);
+
+    const glm::vec3 extent = bounds_max - bounds_min;
     const float max_distance = glm::length(extent);
     for (std::uint32_t z = 0; z < resolution; ++z) {
         for (std::uint32_t y = 0; y < resolution; ++y) {
@@ -205,34 +247,99 @@ SdfVolume buildSceneSdf(std::span<const SdfMeshInstance> instances,
                 const glm::vec3 p =
                     bounds_min + (glm::vec3(x, y, z) + 0.5f) / static_cast<float>(resolution) *
                                      extent;
-                float nearest = max_distance;
-                glm::vec3 albedo(0.0f);
-                for (const Instance& instance : prepared) {
-                    if (pointAabbDistance(p, instance.min_, instance.max_) >= nearest) {
-                        continue;
-                    }
-                    for (const Triangle& triangle : instance.triangles_) {
-                        if (pointAabbDistance(p, triangle.min_, triangle.max_) >= nearest) {
-                            continue;
-                        }
-                        const float distance = pointTriangleDistance(p, triangle.a_, triangle.b_,
-                                                                     triangle.c_);
-                        if (distance < nearest) {
-                            nearest = distance;
-                            albedo = instance.albedo_;
-                        }
-                    }
-                }
-                const std::size_t index =
-                    ((static_cast<std::size_t>(z) * resolution + y) * resolution + x) * 4U;
-                volume.pixels_[index] = nearest;
-                volume.pixels_[index + 1] = albedo.x;
-                volume.pixels_[index + 2] = albedo.y;
-                volume.pixels_[index + 3] = albedo.z;
+                const VoxelSample sample = sampleSceneVoxel(prepared, p, max_distance);
+                const std::size_t voxel =
+                    (static_cast<std::size_t>(z) * resolution + y) * resolution + x;
+                volume.pixels_[voxel * 4U] = sample.distance_;
+                volume.pixels_[voxel * 4U + 1U] = sample.albedo_.x;
+                volume.pixels_[voxel * 4U + 2U] = sample.albedo_.y;
+                volume.pixels_[voxel * 4U + 3U] = sample.albedo_.z;
+                volume.nearest_[voxel] =
+                    sample.instance_ == 0xFFFFFFFFu ? 0xFFFFU
+                                                    : static_cast<std::uint16_t>(sample.instance_);
             }
         }
     }
     return volume;
+}
+
+SdfDirtyRegion updateSceneSdf(SdfVolume& volume, std::span<const SdfMeshInstance> instances,
+                              std::uint32_t instance_index) {
+    if (volume.resolution_ < 2) {
+        throw std::invalid_argument("SDF 体积无效：分辨率不足");
+    }
+    const std::size_t voxel_count = static_cast<std::size_t>(volume.resolution_) *
+                                    volume.resolution_ * volume.resolution_;
+    if (volume.nearest_.size() != voxel_count) {
+        throw std::invalid_argument("SDF 体积缺少最近实例索引（需由 buildSceneSdf 生成）");
+    }
+    if (instance_index >= instances.size()) {
+        throw std::invalid_argument("SDF 增量更新实例索引越界");
+    }
+    const std::vector<PreparedInstance> prepared = prepareSceneInstances(instances);
+    const PreparedInstance& moved = prepared[instance_index];
+
+    const glm::vec3 extent = volume.bounds_max_ - volume.bounds_min_;
+    const float max_distance = glm::length(extent);
+    const glm::vec3 voxel_size = extent / static_cast<float>(volume.resolution_);
+
+    // 标记受影响体素：旧最近实例索引命中，或新包围盒可能成为最近
+    std::vector<std::uint8_t> dirty(voxel_count, 0U);
+    for (std::uint32_t z = 0; z < volume.resolution_; ++z) {
+        for (std::uint32_t y = 0; y < volume.resolution_; ++y) {
+            for (std::uint32_t x = 0; x < volume.resolution_; ++x) {
+                const std::size_t voxel =
+                    (static_cast<std::size_t>(z) * volume.resolution_ + y) *
+                        volume.resolution_ +
+                    x;
+                bool affected = volume.nearest_[voxel] == instance_index;
+                if (!affected) {
+                    const glm::vec3 p =
+                        volume.bounds_min_ +
+                        (glm::vec3(x, y, z) + 0.5f) / static_cast<float>(volume.resolution_) *
+                            extent;
+                    const float lower_bound = pointAabbDistance(p, moved.min_, moved.max_);
+                    // 存储距离是"其他实例"的最近距离（旧实例不是最近），
+                    // 新实例若可能更近则必须重算
+                    affected = lower_bound <= volume.pixels_[voxel * 4U] + voxel_size.x * 0.01f;
+                }
+                dirty[voxel] = affected ? 1U : 0U;
+            }
+        }
+    }
+
+    SdfDirtyRegion region;
+    region.min_ = glm::uvec3(volume.resolution_);
+    region.max_ = glm::uvec3(0U);
+    for (std::uint32_t z = 0; z < volume.resolution_; ++z) {
+        for (std::uint32_t y = 0; y < volume.resolution_; ++y) {
+            for (std::uint32_t x = 0; x < volume.resolution_; ++x) {
+                const std::size_t voxel =
+                    (static_cast<std::size_t>(z) * volume.resolution_ + y) *
+                        volume.resolution_ +
+                    x;
+                if (dirty[voxel] == 0U) {
+                    continue;
+                }
+                const glm::vec3 p =
+                    volume.bounds_min_ +
+                    (glm::vec3(x, y, z) + 0.5f) / static_cast<float>(volume.resolution_) * extent;
+                const VoxelSample sample = sampleSceneVoxel(prepared, p, max_distance);
+                volume.pixels_[voxel * 4U] = sample.distance_;
+                volume.pixels_[voxel * 4U + 1U] = sample.albedo_.x;
+                volume.pixels_[voxel * 4U + 2U] = sample.albedo_.y;
+                volume.pixels_[voxel * 4U + 3U] = sample.albedo_.z;
+                volume.nearest_[voxel] =
+                    sample.instance_ == 0xFFFFFFFFu
+                        ? 0xFFFFU
+                        : static_cast<std::uint16_t>(sample.instance_);
+                region.valid_ = true;
+                region.min_ = glm::min(region.min_, glm::uvec3(x, y, z));
+                region.max_ = glm::max(region.max_, glm::uvec3(x, y, z));
+            }
+        }
+    }
+    return region;
 }
 
 } // namespace ow::gfx

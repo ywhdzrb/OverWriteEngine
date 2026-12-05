@@ -354,7 +354,12 @@ public:
     [[nodiscard]] virtual bool beginFrame() = 0;
     // 读回颜色纹理像素（RGBA8 行优先，左上原点）。仅调试与自动化测试用：
     // 内部提交一次性命令并等待 GPU 空闲；深度/HDR 浮点格式抛异常。
+    // 3D 纹理（volume）支持 Rgba32Float：返回全部层的原始字节。
     virtual void readTexture(Texture& texture, std::vector<std::byte>& out_pixels) = 0;
+
+    // 覆盖纹理全部数据（当前用于场景 SDF 的 Rgba32Float volume）。
+    // 内部等待 GPU 空闲；调用方保证已有帧的采样不再需要旧内容。
+    virtual void updateTexture(Texture& texture, std::span<const std::byte> data) = 0;
 
     // 设置本帧的关节矩阵缓冲（set0 binding1，GPU 蒙皮）。
     // 必须在帧内第一条绑定 set0 的命令之前调用（通常在 beginFrame 之后立即调用）；
