@@ -21,6 +21,7 @@
 #include "ow/scene/scene.hpp"
 
 namespace ow::gfx {
+
 namespace {
 
 // 读取二进制文件（SPIR-V）
@@ -96,7 +97,7 @@ Renderer::Renderer(rhi::Device& device, std::string_view shader_dir,
     joint_scratch_.reserve(kMaxJoints);
     instance_keys_.reserve(256);
     instance_groups_.reserve(64);
-    instance_matrices_.reserve(kInstanceCapacityInitial);
+    instance_transforms_.reserve(kInstanceCapacityInitial);
     OW_LOG_INFO("渲染器就绪：{} 后端（Lambert / PBR / Toon + 透明 pass + GPU 蒙皮）",
                 device.backendName());
 }
@@ -254,6 +255,13 @@ bool Renderer::instancingEnabled() const noexcept {
     return instancing_enabled_;
 }
 
+Renderer::InstanceTransform Renderer::makeInstanceTransform(const glm::mat4& model) {
+    InstanceTransform transform;
+    transform.model_ = model;
+    transform.normal_ = glm::transpose(glm::inverse(model));
+    return transform;
+}
+
 void Renderer::ensureInstanceCapacity(std::uint32_t instance_count) {
     if (instance_count <= instance_capacity_) {
         return;
@@ -265,7 +273,7 @@ void Renderer::ensureInstanceCapacity(std::uint32_t instance_count) {
     // 重建两个帧槽的实例缓冲；旧缓冲由 GPU 空闲时回收（帧边界外的旧引用已提交完毕）
     device_.waitIdle();
     const std::vector<std::byte> placeholder(static_cast<std::size_t>(capacity) *
-                                             sizeof(glm::mat4));
+                                             sizeof(InstanceTransform));
     for (auto& buffer : instance_buffers_) {
         rhi::BufferDesc desc{};
         desc.usage_ = rhi::BufferUsage::Vertex;
@@ -275,7 +283,7 @@ void Renderer::ensureInstanceCapacity(std::uint32_t instance_count) {
     }
     instance_capacity_ = capacity;
     OW_LOG_INFO("实例缓冲扩容：{} 个实例（{} KB）", capacity,
-                (capacity * sizeof(glm::mat4)) / 1024);
+                (capacity * sizeof(InstanceTransform)) / 1024);
 }
 
 void Renderer::ensureTransparentSkinnedInstanceCapacity(std::uint32_t instance_count) {
@@ -331,7 +339,7 @@ void Renderer::ensureTransparentInstanceCapacity(std::uint32_t instance_count) {
     }
     device_.waitIdle();
     const std::vector<std::byte> placeholder(static_cast<std::size_t>(capacity) *
-                                             sizeof(glm::mat4));
+                                             sizeof(InstanceTransform));
     for (auto& buffer : transparent_instance_buffers_) {
         rhi::BufferDesc desc{};
         desc.usage_ = rhi::BufferUsage::Vertex;
@@ -388,18 +396,18 @@ void Renderer::buildInstanceBatches() {
         if (transparent_total > 0) {
             ensureTransparentInstanceCapacity(
                 static_cast<std::uint32_t>(transparent_total));
-            transparent_instance_matrices_.resize(transparent_total);
+            transparent_instance_transforms_.resize(transparent_total);
             std::size_t cursor = 0;
             for (InstanceGroup& group : transparent_instance_groups_) {
                 group.start_ = cursor;
                 for (const std::size_t item_index : group.items_) {
-                    transparent_instance_matrices_[cursor++] =
-                        transparent_items_[item_index].model_;
+                    transparent_instance_transforms_[cursor++] =
+                        makeInstanceTransform(transparent_items_[item_index].model_);
                     transparent_item_in_batch_[item_index] = true;
                 }
             }
             transparent_instance_buffers_[device_.frameSlot()]->updateRange(
-                std::as_bytes(std::span(transparent_instance_matrices_)), 0);
+                std::as_bytes(std::span(transparent_instance_transforms_)), 0);
         }
     }
 
@@ -425,17 +433,17 @@ void Renderer::buildInstanceBatches() {
         total += group.items_.size();
     }
     ensureInstanceCapacity(static_cast<std::uint32_t>(total));
-    instance_matrices_.resize(total);
+    instance_transforms_.resize(total);
     std::size_t cursor = 0;
     for (InstanceGroup& group : instance_groups_) {
         group.start_ = cursor;
         for (const std::size_t item_index : group.items_) {
-            instance_matrices_[cursor++] = opaque_items_[item_index].model_;
+            instance_transforms_[cursor++] = makeInstanceTransform(opaque_items_[item_index].model_);
             item_in_batch_[item_index] = true;
         }
     }
     instance_buffers_[device_.frameSlot()]->updateRange(
-        std::as_bytes(std::span(instance_matrices_)), 0);
+        std::as_bytes(std::span(instance_transforms_)), 0);
 }
 
 void Renderer::drawInstancedBatches(rhi::CommandList& commands, RendererStats& stats) {
@@ -465,7 +473,7 @@ void Renderer::drawInstancedBatches(rhi::CommandList& commands, RendererStats& s
         commands.bindIndexBuffer(first.mesh_->indexBuffer());
         commands.bindInstanceBuffer(
             instance_buffer,
-            static_cast<std::uint32_t>(group.start_ * sizeof(glm::mat4)));
+            static_cast<std::uint32_t>(group.start_ * sizeof(InstanceTransform)));
         const PushConstants push = makePushConstants(material, glm::mat4(1.0f));
         commands.pushConstants(&push, static_cast<std::uint32_t>(sizeof(push)));
         bindMaterialTextures(commands, material);
@@ -505,7 +513,7 @@ void Renderer::drawInstancedTransparentBatches(rhi::CommandList& commands,
         commands.bindIndexBuffer(first.mesh_->indexBuffer());
         commands.bindInstanceBuffer(
             instance_buffer,
-            static_cast<std::uint32_t>(group.start_ * sizeof(glm::mat4)));
+            static_cast<std::uint32_t>(group.start_ * sizeof(InstanceTransform)));
         const PushConstants push = makePushConstants(material, glm::mat4(1.0f));
         commands.pushConstants(&push, static_cast<std::uint32_t>(sizeof(push)));
         bindMaterialTextures(commands, material);
@@ -1544,6 +1552,9 @@ void Renderer::createPipelines(rhi::Device& device, std::string_view shader_dir)
             {.location_ = 5, .offset_ = 16, .componentCount_ = 4, .binding_ = 1},
             {.location_ = 6, .offset_ = 32, .componentCount_ = 4, .binding_ = 1},
             {.location_ = 7, .offset_ = 48, .componentCount_ = 4, .binding_ = 1},
+            {.location_ = 8, .offset_ = 64, .componentCount_ = 4, .binding_ = 1},
+            {.location_ = 9, .offset_ = 80, .componentCount_ = 4, .binding_ = 1},
+            {.location_ = 10, .offset_ = 96, .componentCount_ = 4, .binding_ = 1},
         };
         const auto make_instanced_desc = [&](bool cull_back,
                                              const std::vector<std::byte>& fragment,
@@ -1554,7 +1565,7 @@ void Renderer::createPipelines(rhi::Device& device, std::string_view shader_dir)
             desc.vertexLayout_ = {.stride_ = static_cast<std::uint32_t>(sizeof(Vertex)),
                                   .attributes_ = instanced_attributes,
                                   .instance_stride_ =
-                                      static_cast<std::uint32_t>(sizeof(glm::mat4))};
+                                      static_cast<std::uint32_t>(sizeof(InstanceTransform))};
             desc.depthTest_ = true;
             desc.depthWrite_ = !transparent;
             desc.cullBack_ = cull_back;

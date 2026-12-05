@@ -255,6 +255,68 @@ int main() {
                         kStressCount, stress_stats.draw_calls_, total_frame_ms / kStressFrames);
         }
 
+        // 非均匀缩放实例：带旋转的非均匀缩放下，实例化路径法线必须用逆转置矩阵，
+        // 与逐物体路径像素完全一致（mat3(model) 近似会因法线方向错误导致光照差异）
+        {
+            // 高光材质 + 斜射光：法线方向错误会明显移动镜面高光
+            const auto nonuniform_material = std::make_shared<ow::gfx::Material>();
+            nonuniform_material->base_color_ = glm::vec3(0.85f, 0.85f, 0.85f);
+            nonuniform_material->specular_ = 0.9f;
+            nonuniform_material->shininess_ = 64.0f;
+            const glm::vec3 saved_sun_direction = renderer.sunDirection();
+            renderer.setSunDirection(glm::normalize(glm::vec3(0.45f, 0.35f, 0.8f)));
+            ow::scene::Scene nonuniform_scene;
+            for (int i = 0; i < 4; ++i) {
+                const auto handle = nonuniform_scene.createEntity();
+                ow::scene::Entity* entity = nonuniform_scene.getEntity(handle);
+                entity->transform().position_ = glm::vec3(
+                    static_cast<float>(i % 2) * 1.4f - 0.7f,
+                    static_cast<float>(i / 2) * 1.2f - 0.6f, 0.0f);
+                entity->transform().rotation_ =
+                    glm::angleAxis(0.35f + static_cast<float>(i) * 0.25f,
+                                   glm::normalize(glm::vec3(0.3f, 1.0f, 0.2f)));
+                entity->transform().scale_ = glm::vec3(2.2f, 0.4f, 1.1f);
+                entity->add<ow::gfx::MeshComponent>(cube, nonuniform_material, "cube", "red");
+            }
+            const auto render_nonuniform =
+                [&](bool instancing) -> std::pair<std::vector<std::byte>, ow::gfx::RendererStats> {
+                renderer.setInstancingEnabled(instancing);
+                device->beginFrame();
+                ow::rhi::RenderTarget* targets[] = {color_target.get()};
+                ow::rhi::RenderPassDesc pass{};
+                pass.color_targets_ = targets;
+                pass.depth_target_ = depth_target.get();
+                pass.clear_color_ = {.red_ = 0.05f, .green_ = 0.06f, .blue_ = 0.08f,
+                                     .alpha_ = 1.0f};
+                device->commandList().beginPass(pass);
+                const ow::gfx::RendererStats render_stats =
+                    renderer.render(device->commandList(), {256, 256}, nonuniform_scene, camera);
+                device->commandList().endPass();
+                device->endFrame();
+                device->waitIdle();
+                std::vector<std::byte> image;
+                device->readTexture(*color_target, image);
+                return {std::move(image), render_stats};
+            };
+            const auto [instanced_image, instanced_stats] = render_nonuniform(true);
+            const auto [per_object_image, per_object_stats] = render_nonuniform(false);
+            renderer.setInstancingEnabled(true);
+            renderer.setSunDirection(saved_sun_direction);
+            int max_diff = 0;
+            for (std::size_t i = 0; i + 3 < instanced_image.size(); i += 4) {
+                for (std::size_t channel = 0; channel < 3; ++channel) {
+                    max_diff = std::max(max_diff,
+                                        std::abs(static_cast<int>(instanced_image[i + channel]) -
+                                                 static_cast<int>(per_object_image[i + channel])));
+                }
+            }
+            check(instanced_stats.draw_calls_ < per_object_stats.draw_calls_,
+                  "非均匀缩放场景实例化生效（draw call 更少）");
+            check(max_diff == 0, "非均匀缩放实例与逐物体路径像素完全一致（法线逆转置）");
+            std::printf("[OK] render_smoke 非均匀缩放实例：draw calls %u -> %u，最大像素差 %d\n",
+                        per_object_stats.draw_calls_, instanced_stats.draw_calls_, max_diff);
+        }
+
         // 透明实例：2 个重叠的半透明红色立方体，像素应为背景与物体色的混合
         {
             ow::scene::Scene transparent_scene;

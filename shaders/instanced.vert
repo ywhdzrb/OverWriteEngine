@@ -1,7 +1,7 @@
 #version 450
 
-// 实例化顶点着色器：模型矩阵来自实例属性（binding 1，locations 4-7）。
-// 适用于共享网格+材质的大量静态/半静态物体；非均匀缩放的实体会得到近似法线。
+// 实例化顶点着色器：模型矩阵（locations 4-7）与逆转置法线矩阵（locations 8-10）
+// 均来自实例属性（binding 1）。法线矩阵由 CPU 计算，非均匀缩放精确。
 
 layout(location = 0) in vec3 in_position;
 layout(location = 1) in vec3 in_normal;
@@ -11,6 +11,9 @@ layout(location = 4) in vec4 in_model_0;
 layout(location = 5) in vec4 in_model_1;
 layout(location = 6) in vec4 in_model_2;
 layout(location = 7) in vec4 in_model_3;
+layout(location = 8) in vec4 in_normal_0;
+layout(location = 9) in vec4 in_normal_1;
+layout(location = 10) in vec4 in_normal_2;
 
 layout(set = 0, binding = 0) uniform FrameUniforms {
     mat4 view_projection;
@@ -37,8 +40,9 @@ void main() {
     mat4 model = mat4(in_model_0, in_model_1, in_model_2, in_model_3);
     vec4 world_position = model * vec4(in_position, 1.0);
     out_world_position = world_position.xyz;
-    // 线性部分变换法线（均匀缩放精确；非均匀缩放为近似值，片元端归一化）
-    out_normal = mat3(model) * in_normal;
+    // 逆转置法线矩阵（每实例由 CPU 计算）：非均匀缩放精确
+    const mat3 normal_matrix = mat3(in_normal_0.xyz, in_normal_1.xyz, in_normal_2.xyz);
+    out_normal = normal_matrix * in_normal;
     out_uv = in_uv;
     out_color = in_color;
     gl_Position = frame.view_projection * world_position;

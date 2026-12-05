@@ -279,7 +279,13 @@ private:
     std::uint32_t instance_capacity_ = 0;
     std::vector<InstanceKey> instance_keys_;
     std::vector<InstanceGroup> instance_groups_;
-    std::vector<glm::mat4> instance_matrices_;
+    // 实例变换：模型矩阵 + 逆转置法线矩阵（非均匀缩放正确）
+    struct InstanceTransform {
+        glm::mat4 model_{1.0f};
+        glm::mat4 normal_{1.0f};
+    };
+    std::vector<InstanceTransform> instance_transforms_;
+    static InstanceTransform makeInstanceTransform(const glm::mat4& model);
     std::vector<bool> item_in_batch_;
     bool instancing_enabled_ = true;
 
@@ -288,7 +294,7 @@ private:
     std::uint32_t transparent_instance_capacity_ = 0;
     std::vector<InstanceKey> transparent_instance_keys_;
     std::vector<InstanceGroup> transparent_instance_groups_;
-    std::vector<glm::mat4> transparent_instance_matrices_;
+    std::vector<InstanceTransform> transparent_instance_transforms_;
     std::vector<bool> transparent_item_in_batch_;
     // 阴影 pass 的蒙皮槽位（组件指针 → 关节缓冲偏移），每帧重建
     std::unordered_map<const SkinnedMeshComponent*, std::uint32_t> shadow_skinned_offsets_;
