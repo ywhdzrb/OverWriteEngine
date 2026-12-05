@@ -419,8 +419,9 @@ int main() {
                                                          "cube_mat");
             }
 
-            // 固定光照参数（与 instancing_demo 一致，保证阴影可见）
-            renderer.setSunDirection(glm::normalize(glm::vec3{-0.45f, 0.9f, 0.3f}));
+            // 显式设置太阳方向（Renderer 默认即 -0.35,0.85,0.4；基础测试段会改成 0,0,1，
+            // 这里必须覆盖回来，否则水平光下地面光栅化退化、场景无可见阴影）
+            renderer.setSunDirection(glm::normalize(glm::vec3{-0.35f, 0.85f, 0.4f}));
             renderer.setSunColor({1.0f, 0.95f, 0.86f}, 2.2f);
             renderer.setAmbient({0.1f, 0.11f, 0.14f});
             ow::gfx::Camera shadow_camera;
