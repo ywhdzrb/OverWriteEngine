@@ -25,6 +25,7 @@ layout(set = 6, binding = 0) uniform sampler2D shadow_texture;
 layout(set = 8, binding = 0) uniform sampler2D layer1_texture;
 layout(set = 9, binding = 0) uniform sampler2D layer2_texture;
 layout(set = 10, binding = 0) uniform sampler2D splat_texture;
+layout(set = 11, binding = 0) uniform sampler2D emissive_texture;
 
 layout(push_constant) uniform PushConstants {
     mat4 model;
@@ -140,5 +141,7 @@ void main() {
 
     float shadow = shadowFactor(in_world_position);
     vec3 color = ambient + (diffuse + frame.sun_color.rgb * specular) * shadow;
-    out_color = vec4(color, texel.a * pc.base_color.a);
+    // 自发光：直接叠加，不受光照/阴影影响（黑纹理 = 无自发光）
+    const vec3 emissive = texture(emissive_texture, in_uv * pc.params0.zw).rgb;
+    out_color = vec4(color + emissive, texel.a * pc.base_color.a);
 }

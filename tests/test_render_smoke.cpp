@@ -974,6 +974,80 @@ int main() {
                             smooth_stddev, rough_stddev);
             }        }
 
+        // 自发光：暗光照下 emissive 材质仍亮（纯红贴图），无 emissive 对照应暗
+        {
+            std::vector<std::byte> emissive_texels(4 * 4 * 4);
+            for (std::size_t i = 0; i < emissive_texels.size(); i += 4) {
+                emissive_texels[i + 0] = std::byte{255};
+                emissive_texels[i + 1] = std::byte{0};
+                emissive_texels[i + 2] = std::byte{0};
+                emissive_texels[i + 3] = std::byte{255};
+            }
+            const auto emissive_texture = ow::gfx::Texture::create(
+                *device,
+                std::span<const std::byte>(emissive_texels.data(), emissive_texels.size()), 4,
+                4);
+            // 保存并压暗光照（自发光应在无光照时仍可见）
+            const glm::vec3 saved_sun_color = renderer.sunColor();
+            const float saved_sun_intensity = renderer.sunIntensity();
+            const glm::vec3 saved_ambient = renderer.ambient();
+            renderer.setSunColor(saved_sun_color, 0.0f);
+            renderer.setAmbient(glm::vec3(0.0f));
+
+            ow::scene::Scene emissive_scene;
+            {
+                const auto mat = std::make_shared<ow::gfx::Material>();
+                mat->base_color_ = glm::vec3(0.05f);
+                mat->emissive_ = emissive_texture;
+                const auto handle = emissive_scene.createEntity();
+                ow::scene::Entity* entity = emissive_scene.getEntity(handle);
+                entity->transform().position_ = glm::vec3(0.0f);
+                entity->add<ow::gfx::MeshComponent>(cube, mat, "cube", "red");
+            }
+            ow::scene::Scene dark_scene;
+            {
+                const auto mat = std::make_shared<ow::gfx::Material>();
+                mat->base_color_ = glm::vec3(0.05f);
+                const auto handle = dark_scene.createEntity();
+                ow::scene::Entity* entity = dark_scene.getEntity(handle);
+                entity->transform().position_ = glm::vec3(0.0f);
+                entity->add<ow::gfx::MeshComponent>(cube, mat, "cube", "red");
+            }
+            ow::gfx::Camera emissive_camera;
+            emissive_camera.setPerspective(45.0f, 0.1f, 100.0f);
+            emissive_camera.setAspectRatio(1.0f);
+            emissive_camera.setPosition({0.0f, 0.0f, 3.0f});
+            emissive_camera.setTarget({0.0f, 0.0f, 0.0f});
+            const auto render_emissive = [&](ow::scene::Scene& target) {
+                device->beginFrame();
+                ow::rhi::RenderTarget* targets[] = {color_target.get()};
+                ow::rhi::RenderPassDesc pass{};
+                pass.color_targets_ = targets;
+                pass.depth_target_ = depth_target.get();
+                pass.clear_depth_ = true;
+                pass.clear_color_ = {.red_ = 0.0f, .green_ = 0.0f, .blue_ = 0.0f,
+                                     .alpha_ = 1.0f};
+                device->commandList().beginPass(pass);
+                (void)renderer.render(device->commandList(), {256, 256}, target, emissive_camera);
+                device->commandList().endPass();
+                device->endFrame();
+                device->waitIdle();
+                std::vector<std::byte> image;
+                device->readTexture(*color_target, image);
+                const std::size_t index = (128 * 256 + 128) * 4;
+                return static_cast<int>(image[index]);
+            };
+            const int emissive_red = render_emissive(emissive_scene);
+            const int dark_red = render_emissive(dark_scene);
+            renderer.setSunColor(saved_sun_color, saved_sun_intensity);
+            renderer.setAmbient(saved_ambient);
+            check(emissive_red > 100, "自发光材质在无光照时仍亮");
+            check(emissive_red > dark_red + 50,
+                  "自发光显著提升亮度（无 emissive 对照更暗）");
+            std::printf("[OK] render_smoke 自发光：有 emissive R=%d，无 emissive R=%d\n",
+                        emissive_red, dark_red);
+        }
+
         // 透明实例：2 个重叠的半透明红色立方体，像素应为背景与物体色的混合
         {
             ow::scene::Scene transparent_scene;

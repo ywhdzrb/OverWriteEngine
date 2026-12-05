@@ -253,6 +253,7 @@ private:
     std::array<PipelineSet, 3> pipelines_{};
     std::vector<std::unique_ptr<rhi::Buffer>> frame_uniforms_;
     std::shared_ptr<Texture> white_texture_;
+    std::shared_ptr<Texture> black_texture_;
     std::shared_ptr<Texture> normal_texture_;
     std::shared_ptr<Texture> orm_texture_;
     std::shared_ptr<Texture> environment_texture_;

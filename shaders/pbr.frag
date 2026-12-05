@@ -23,6 +23,7 @@ layout(set = 0, binding = 0) uniform FrameUniforms {
 
 layout(set = 1, binding = 0) uniform sampler2D albedo_texture;
 layout(set = 6, binding = 0) uniform sampler2D shadow_texture;
+layout(set = 11, binding = 0) uniform sampler2D emissive_texture;
 layout(set = 2, binding = 0) uniform sampler2D normal_texture;
 layout(set = 3, binding = 0) uniform sampler2D metallic_roughness_texture;
 layout(set = 4, binding = 0) uniform sampler2D environment_texture;
@@ -205,5 +206,7 @@ void main() {
                             ambient_occlusion * pc.params2.y;
 
     vec3 color = ambient_diffuse + ambient_specular + direct;
-    out_color = vec4(color, texel.a * pc.base_color.a);
+    // 自发光：直接叠加，不受光照/阴影影响（黑纹理 = 无自发光）
+    const vec3 emissive = texture(emissive_texture, in_uv * pc.params0.zw).rgb;
+    out_color = vec4(color + emissive, texel.a * pc.base_color.a);
 }

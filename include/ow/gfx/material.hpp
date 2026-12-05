@@ -57,6 +57,10 @@ struct Material {
     std::shared_ptr<Texture> layer2_;
     std::shared_ptr<Texture> splat_map_;
 
+    // 自发光贴图（可空）：直接加到光照结果上（不受阴影/光照影响），
+    // 用于窗户/熔岩/霓虹等。黑纹理 = 无自发光。
+    std::shared_ptr<Texture> emissive_;
+
     // NPR（Toon）
     float rim_ = 0.6f;        // 边缘光强度
     float toon_steps_ = 3.0f;  // 光照色阶数量

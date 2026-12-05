@@ -60,6 +60,8 @@ Renderer::Renderer(rhi::Device& device, std::string_view shader_dir,
     white_texture_ = Texture::createSolid(device, glm::vec4{1.0f}, /*srgb=*/false);
     normal_texture_ = Texture::createSolid(device, {0.5f, 0.5f, 1.0f, 1.0f}, /*srgb=*/false);
     orm_texture_ = Texture::createSolid(device, glm::vec4{1.0f}, /*srgb=*/false);
+    black_texture_ = Texture::createSolid(device, glm::vec4{0.0f, 0.0f, 0.0f, 1.0f},
+                                         /*srgb=*/false);
     environment_texture_ = Texture::createSolid(device, {0.5f, 0.55f, 0.65f, 1.0f},
                                                 /*srgb=*/false);
     irradiance_texture_ = Texture::createSolid(device, {0.25f, 0.28f, 0.32f, 1.0f},
@@ -916,6 +918,8 @@ void Renderer::bindMaterialTextures(rhi::CommandList& commands, const Material& 
     bindTexture(material.layer1_, white_texture_, rhi::TextureSlot::Layer1);
     bindTexture(material.layer2_, white_texture_, rhi::TextureSlot::Layer2);
     bindTexture(material.splat_map_, white_texture_, rhi::TextureSlot::SplatMap);
+    // 自发光：缺省黑纹理（黑色 = 无自发光）
+    bindTexture(material.emissive_, black_texture_, rhi::TextureSlot::Emissive);
     commands.bindTexture(environment_texture_->rhiTexture(), rhi::TextureSlot::Environment);
     commands.bindTexture(irradiance_texture_->rhiTexture(), rhi::TextureSlot::Irradiance);
     if (shadow_ready_ && shadow_target_ != nullptr) {
