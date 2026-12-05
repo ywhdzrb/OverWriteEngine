@@ -1899,10 +1899,12 @@ static_assert(sizeof(ShadowPushConstants) == 128, "阴影推送常量必须为 1
 
 void Renderer::drawClusterItems(rhi::CommandList& commands, const Frustum& view_frustum,
                                 const glm::mat4& view_projection, RendererStats& stats) {
-    if (gpu_cluster_culling_ && cluster_cull_pipeline_ != nullptr) {
+    if (gpu_cluster_culling_ && cluster_cull_pipeline_ != nullptr && clusters_prepared_) {
         drawClusterItemsGpu(commands, view_frustum, view_projection, stats);
         return;
     }
+    // 未在 pass 前预计算（或未启用 GPU 剔除）：CPU 路径，避免 pass 内 compute dispatch
+    clusters_prepared_ = false;
     rhi::Buffer* indirect = cluster_indirect_buffers_[device_.frameSlot()].get();
     bool bound = false;
     ShadingModel bound_model = ShadingModel::Lambert;
