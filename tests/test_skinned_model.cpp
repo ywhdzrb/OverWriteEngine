@@ -203,6 +203,42 @@ int main() {
         }
     }
 
+    // 8. FBX 材质贴图提取
+    {
+        const ow::gfx::SkeletalModel textured = ow::gfx::loadFbxSkeletalModel(
+            std::string(OW_ASSET_DIR) + "/models/FbxArmTextured.fbx");
+        check(!textured.parts_.empty(), "贴图 FBX 网格块存在");
+        if (!textured.parts_.empty()) {
+            const ow::gfx::ModelMaterial& material = textured.parts_.front().material_;
+            check(material.albedo_image_ != nullptr, "FBX 基础色贴图已提取");
+            if (material.albedo_image_ != nullptr) {
+                check(material.albedo_image_->width_ > 0 &&
+                          material.albedo_image_->height_ > 0,
+                      "FBX 贴图尺寸有效");
+                const auto& pixels = material.albedo_image_->pixels_;
+                check(pixels.size() ==
+                          static_cast<std::size_t>(material.albedo_image_->width_) *
+                              material.albedo_image_->height_ * 4,
+                      "FBX 贴图像素数量");
+                bool has_red = false;
+                bool has_bright = false;
+                for (std::size_t i = 0; i + 3 < pixels.size(); i += 4) {
+                    const int r = static_cast<int>(pixels[i]);
+                    const int g = static_cast<int>(pixels[i + 1]);
+                    const int b = static_cast<int>(pixels[i + 2]);
+                    if (r > g + 50 && r > b + 50) {
+                        has_red = true;
+                    }
+                    if (r > 200 && g > 200 && b > 200) {
+                        has_bright = true;
+                    }
+                }
+                check(has_red, "FBX 贴图包含红色格子像素");
+                check(has_bright, "FBX 贴图包含亮色格子像素");
+            }
+        }
+    }
+
     if (g_failures == 0) {
         std::printf("[OK] skinned_model 全部用例通过\n");
         return 0;

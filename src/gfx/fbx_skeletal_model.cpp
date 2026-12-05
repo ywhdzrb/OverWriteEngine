@@ -14,8 +14,11 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
+#include <cstring>
 #include <format>
+#include <fstream>
 #include <memory>
+#include <vector>
 #include <numeric>
 #include <stdexcept>
 #include <string>
@@ -25,6 +28,7 @@
 
 #include <glm/gtc/matrix_transform.hpp>
 
+#include <stb_image.h>
 #include <ufbx.h>
 
 #include "ow/log.hpp"
@@ -79,7 +83,80 @@ void decomposeTrs(const glm::mat4& matrix, glm::vec3& translation, glm::quat& ro
     rotation = glm::normalize(glm::quat_cast(basis));
 }
 
-ModelMaterial readMaterial(const ufbx_material* material, std::string_view path) {
+// 从 ufbx 纹理提取 RGBA8 像素：优先内嵌 content，其次 texture_files 缓存，最后读绝对路径。
+std::shared_ptr<ModelImage> extractTexture(const ufbx_scene* scene,
+                                           const ufbx_texture* texture,
+                                           std::string_view model_path) {
+    if (texture == nullptr) {
+        return nullptr;
+    }
+    const unsigned char* data = nullptr;
+    std::size_t size = 0;
+    std::vector<unsigned char> file_data;
+
+    if (texture->content.data != nullptr && texture->content.size > 0) {
+        data = static_cast<const unsigned char*>(texture->content.data);
+        size = texture->content.size;
+    } else if (texture->file_index != UFBX_NO_INDEX &&
+               texture->file_index < scene->texture_files.count) {
+        const ufbx_texture_file& file = scene->texture_files.data[texture->file_index];
+        if (file.content.data != nullptr && file.content.size > 0) {
+            data = static_cast<const unsigned char*>(file.content.data);
+            size = file.content.size;
+        } else if (file.absolute_filename.data != nullptr) {
+            const std::string file_path(file.absolute_filename.data,
+                                        file.absolute_filename.length);
+            std::ifstream input(file_path, std::ios::binary | std::ios::ate);
+            if (input.is_open()) {
+                const auto length = static_cast<std::size_t>(input.tellg());
+                input.seekg(0);
+                file_data.resize(length);
+                input.read(reinterpret_cast<char*>(file_data.data()),
+                           static_cast<std::streamsize>(length));
+                data = file_data.data();
+                size = file_data.size();
+            }
+        }
+    } else if (texture->absolute_filename.data != nullptr) {
+        const std::string file_path(texture->absolute_filename.data,
+                                    texture->absolute_filename.length);
+        std::ifstream input(file_path, std::ios::binary | std::ios::ate);
+        if (input.is_open()) {
+            const auto length = static_cast<std::size_t>(input.tellg());
+            input.seekg(0);
+            file_data.resize(length);
+            input.read(reinterpret_cast<char*>(file_data.data()),
+                       static_cast<std::streamsize>(length));
+            data = file_data.data();
+            size = file_data.size();
+        }
+    }
+    if (data == nullptr || size == 0) {
+        OW_LOG_WARN("{}：贴图数据缺失（{}）", kLogTag, model_path);
+        return nullptr;
+    }
+
+    int width = 0;
+    int height = 0;
+    int channels = 0;
+    unsigned char* pixels = stbi_load_from_memory(data, static_cast<int>(size), &width,
+                                                  &height, &channels, STBI_rgb_alpha);
+    if (pixels == nullptr) {
+        OW_LOG_WARN("{}：贴图解码失败（{}）", kLogTag, stbi_failure_reason());
+        return nullptr;
+    }
+    auto image = std::make_shared<ModelImage>();
+    image->width_ = static_cast<std::uint32_t>(width);
+    image->height_ = static_cast<std::uint32_t>(height);
+    image->pixels_.resize(static_cast<std::size_t>(width) *
+                          static_cast<std::size_t>(height) * 4U);
+    std::memcpy(image->pixels_.data(), pixels, image->pixels_.size());
+    stbi_image_free(pixels);
+    return image;
+}
+
+ModelMaterial readMaterial(const ufbx_scene* scene, const ufbx_material* material,
+                           std::string_view path) {
     ModelMaterial result;
     if (material == nullptr) {
         return result;
@@ -98,7 +175,8 @@ ModelMaterial readMaterial(const ufbx_material* material, std::string_view path)
         result.metallic_ = static_cast<float>(material->pbr.metalness.value_real);
     }
     if (material->pbr.base_color.texture != nullptr) {
-        OW_LOG_WARN("{}：FBX 骨骼模型暂不支持基础色贴图（{}）", kLogTag, path);
+        result.albedo_image_ = extractTexture(scene, material->pbr.base_color.texture, path);
+        // 有贴图时基色乘以贴图（FBX 常见语义：base_color 为因子）
     }
     return result;
 }
@@ -235,9 +313,9 @@ SkeletalModel loadFbxSkeletalModel(std::string_view path) {
 
         SkinnedPart part;
         if (mesh->materials.count > 0) {
-            part.material_ = readMaterial(mesh->materials.data[0], path);
+            part.material_ = readMaterial(scene.get(), mesh->materials.data[0], path);
         } else if (node->materials.count > 0) {
-            part.material_ = readMaterial(node->materials.data[0], path);
+            part.material_ = readMaterial(scene.get(), node->materials.data[0], path);
         }
 
         part.vertices_.resize(mesh->num_indices);

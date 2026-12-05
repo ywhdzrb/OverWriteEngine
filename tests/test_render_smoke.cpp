@@ -11,6 +11,7 @@
 #include <ow/gfx/renderer.hpp>
 #include <ow/gfx/skinned_mesh.hpp>
 #include <ow/gfx/skinned_model.hpp>
+#include <ow/gfx/texture.hpp>
 #include <ow/gfx/window.hpp>
 #include <ow/rhi/rhi.hpp>
 #include <ow/rhi/vulkan.hpp>
@@ -230,6 +231,76 @@ int main() {
             std::printf("[OK] render_smoke 蒙皮：中心 R=%d G=%d B=%d，draw calls=%u\n",
                         skin_center[0], skin_center[1], skin_center[2],
                         skin_stats.draw_calls_);
+        }
+
+        // 带贴图蒙皮：FBX 基础色贴图（红白格子）应出现在渲染结果中
+        {
+            const auto textured_model = std::make_shared<ow::gfx::SkeletalModel>(
+                ow::gfx::loadSkeletalModel(std::string(OW_ASSET_DIR) +
+                                           "/models/FbxArmTextured.fbx"));
+            check(textured_model->parts_.front().material_.albedo_image_ != nullptr,
+                  "带贴图 FBX 的贴图已提取");
+            if (textured_model->parts_.front().material_.albedo_image_ != nullptr) {
+                const auto& image = *textured_model->parts_.front().material_.albedo_image_;
+                const auto albedo_texture = ow::gfx::Texture::create(
+                    *device, image.pixels_, image.width_, image.height_, true);
+                const auto textured_mesh = ow::gfx::SkinnedMesh::create(
+                    *device, textured_model->parts_.front());
+                const auto textured_animator = std::make_shared<ow::anim::Animator>();
+                textured_animator->setBoneCount(textured_model->skeleton_.boneCount());
+                textured_animator->play(&textured_model->clips_.front(), 0.0f);
+                textured_animator->update(0.3f);
+                const auto textured_material = std::make_shared<ow::gfx::Material>();
+                textured_material->base_color_ = glm::vec3(1.0f);
+                textured_material->albedo_ = albedo_texture;
+
+                ow::scene::Scene textured_scene;
+                const auto handle = textured_scene.createEntity();
+                auto& component = textured_scene.getEntity(handle)
+                                      ->add<ow::gfx::SkinnedMeshComponent>();
+                component.mesh_ = textured_mesh;
+                component.model_ = textured_model;
+                component.animator_ = textured_animator;
+                component.material_ = textured_material;
+                ow::gfx::Camera textured_camera;
+                textured_camera.setPerspective(45.0f, 0.1f, 100.0f);
+                textured_camera.setAspectRatio(1.0f);
+                textured_camera.setPosition({0.0f, 1.5f, 4.0f});
+                textured_camera.setTarget({0.0f, 1.2f, 0.0f});
+
+                device->beginFrame();
+                ow::rhi::RenderTarget* textured_targets[] = {color_target.get()};
+                ow::rhi::RenderPassDesc textured_pass{};
+                textured_pass.color_targets_ = textured_targets;
+                textured_pass.depth_target_ = depth_target.get();
+                textured_pass.clear_color_ = {.red_ = 0.05f, .green_ = 0.06f,
+                                              .blue_ = 0.08f, .alpha_ = 1.0f};
+                device->commandList().beginPass(textured_pass);
+                (void)renderer.render(device->commandList(), {256, 256}, textured_scene,
+                                      textured_camera);
+                device->commandList().endPass();
+                device->endFrame();
+                device->waitIdle();
+                device->readTexture(*color_target, pixels);
+                const auto textured_center = pixel(128, 128);
+                check(textured_center[0] > 150, "贴图蒙皮中心像素红色通道高");
+                check(textured_center[0] > corner[0] + 60, "贴图蒙皮中心非背景色");
+                // 整图必须存在红色格子像素：证明基础色贴图确实被采样（默认白色材质无法产生红色）
+                bool has_red_pixels = false;
+                for (int y = 0; y < 256; y += 4) {
+                    for (int x = 0; x < 256; x += 4) {
+                        const auto sample = pixel(x, y);
+                        if (sample[0] > 140 && sample[0] > sample[1] + 50 &&
+                            sample[0] > sample[2] + 50) {
+                            has_red_pixels = true;
+                        }
+                    }
+                }
+                check(has_red_pixels, "贴图蒙皮渲染包含红色格子像素");
+                std::printf("[OK] render_smoke 贴图蒙皮：中心 R=%d G=%d B=%d，红色格子=%d\n",
+                            textured_center[0], textured_center[1], textured_center[2],
+                            has_red_pixels ? 1 : 0);
+            }
         }
     } catch (const std::exception& error) {
         std::fprintf(stderr, "[FAIL] 渲染冒烟异常：%s\n", error.what());
