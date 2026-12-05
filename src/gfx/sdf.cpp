@@ -85,6 +85,7 @@ std::vector<PreparedInstance> prepareSceneInstances(std::span<const SdfMeshInsta
         }
         PreparedInstance result;
         result.albedo_ = instance.albedo_;
+        result.emission_ = instance.emission_;
         result.min_ = glm::vec3(std::numeric_limits<float>::max());
         result.max_ = glm::vec3(-std::numeric_limits<float>::max());
         result.triangles_.reserve(instance.indices_.size() / 3);
@@ -116,6 +117,7 @@ std::vector<PreparedInstance> prepareSceneInstances(std::span<const SdfMeshInsta
 struct VoxelSample {
     float distance_ = 0.0f;
     glm::vec3 albedo_{0.0f};
+    glm::vec3 emission_{0.0f};
     std::uint32_t instance_ = 0xFFFFFFFFu;  // 0xFFFFFFFF = 没有命中
     bool triangle_tested_ = false;         // 是否至少做过一次三角形距离
 };
@@ -149,6 +151,7 @@ VoxelSample sampleSceneVoxel(const Container& prepared, const glm::vec3& p,
             if (distance < sample.distance_) {
                 sample.distance_ = distance;
                 sample.albedo_ = candidate.albedo_;
+                sample.emission_ = candidate.emission_;
                 sample.instance_ = instance;
             }
         }
@@ -202,6 +205,7 @@ struct SdfInstanceCache::Impl {
         std::shared_ptr<const LocalGeometry> geometry_;
         glm::mat4 transform_{1.0f};
         glm::vec3 albedo_{0.0f};
+        glm::vec3 emission_{0.0f};
         std::shared_ptr<const SdfPreparedInstance> world_;
         std::size_t generation_ = 0;
     };
@@ -247,9 +251,10 @@ struct SdfInstanceCache::Impl {
     // 只做局部 → 世界的矩阵变换（不重新读取顶点/索引）
     std::shared_ptr<const SdfPreparedInstance> transformGeometry(
         const LocalGeometry& local, const glm::mat4& transform, const glm::vec3& albedo,
-        SdfInstanceCache::Stats& stats) {
+        const glm::vec3& emission, SdfInstanceCache::Stats& stats) {
         auto prepared = std::make_shared<SdfPreparedInstance>();
         prepared->albedo_ = albedo;
+        prepared->emission_ = emission;
         prepared->min_ = glm::vec3(std::numeric_limits<float>::max());
         prepared->max_ = glm::vec3(-std::numeric_limits<float>::max());
         prepared->triangles_.reserve(local.triangles_.size());
@@ -323,7 +328,7 @@ std::vector<const SdfPreparedInstance*> SdfInstanceCache::prepare(
         if (instance.id_ == 0) {
             // 无稳定 ID：几何可共享，但实例状态无法跨次复用
             impl.untracked_.push_back(impl.transformGeometry(
-                *local, instance.transform_, instance.albedo_, stats));
+                *local, instance.transform_, instance.albedo_, instance.emission_, stats));
             result.push_back(impl.untracked_.back().get());
             ++stats.rebuilt_instances_;
             continue;
@@ -333,7 +338,7 @@ std::vector<const SdfPreparedInstance*> SdfInstanceCache::prepare(
         if (entry.generation_ == impl.generation_) {
             // 重复 ID：不缓存该实例，避免两个实例互相覆盖同一槽位
             impl.untracked_.push_back(impl.transformGeometry(
-                *local, instance.transform_, instance.albedo_, stats));
+                *local, instance.transform_, instance.albedo_, instance.emission_, stats));
             result.push_back(impl.untracked_.back().get());
             ++stats.rebuilt_instances_;
             continue;
@@ -341,7 +346,7 @@ std::vector<const SdfPreparedInstance*> SdfInstanceCache::prepare(
         const bool geometry_same = entry.world_ != nullptr && entry.geometry_ == local;
         const bool fully_same =
             geometry_same && Impl::sameTransform(entry.transform_, instance.transform_) &&
-            entry.albedo_ == instance.albedo_;
+            entry.albedo_ == instance.albedo_ && entry.emission_ == instance.emission_;
         entry.generation_ = impl.generation_;
         if (fully_same) {
             ++stats.reused_instances_;
@@ -353,11 +358,12 @@ std::vector<const SdfPreparedInstance*> SdfInstanceCache::prepare(
         } else {
             ++stats.rebuilt_instances_;
         }
-        entry.world_ =
-            impl.transformGeometry(*local, instance.transform_, instance.albedo_, stats);
+        entry.world_ = impl.transformGeometry(*local, instance.transform_, instance.albedo_,
+                                              instance.emission_, stats);
         entry.geometry_ = std::move(local);
         entry.transform_ = instance.transform_;
         entry.albedo_ = instance.albedo_;
+        entry.emission_ = instance.emission_;
         result.push_back(entry.world_.get());
     }
 
@@ -410,6 +416,7 @@ SdfVolume buildMeshSdf(std::span<const Vertex> vertices, std::span<const std::ui
     volume.bounds_max_ = bounds_max;
     volume.pixels_.assign(static_cast<std::size_t>(resolution) * resolution * resolution * 4U,
                           0.0f);
+    volume.emission_.assign(volume.pixels_.size(), 0.0f);
 
     const glm::vec3 extent = bounds_max - bounds_min;
     const float max_distance = glm::length(extent);
@@ -454,6 +461,7 @@ SdfVolume buildSceneSdf(std::span<const SdfMeshInstance> instances,
     const std::size_t voxel_count =
         static_cast<std::size_t>(resolution) * resolution * resolution;
     volume.pixels_.assign(voxel_count * 4U, 0.0f);
+    volume.emission_.assign(voxel_count * 4U, 0.0f);
     volume.nearest_.assign(voxel_count, 0xFFFFU);
     volume.instance_count_ = static_cast<std::uint32_t>(instances.size());
 
@@ -477,6 +485,10 @@ SdfVolume buildSceneSdf(std::span<const SdfMeshInstance> instances,
                 volume.pixels_[voxel * 4U + 1U] = sample.albedo_.x;
                 volume.pixels_[voxel * 4U + 2U] = sample.albedo_.y;
                 volume.pixels_[voxel * 4U + 3U] = sample.albedo_.z;
+                volume.emission_[voxel * 4U] = sample.emission_.x;
+                volume.emission_[voxel * 4U + 1U] = sample.emission_.y;
+                volume.emission_[voxel * 4U + 2U] = sample.emission_.z;
+                volume.emission_[voxel * 4U + 3U] = 0.0f;
                 volume.nearest_[voxel] =
                     sample.instance_ == 0xFFFFFFFFu ? 0xFFFFU
                                                     : static_cast<std::uint16_t>(sample.instance_);
@@ -517,6 +529,10 @@ SdfDirtyRegion recomputeDirtyVoxels(SdfVolume& volume,
                 volume.pixels_[voxel * 4U + 1U] = sample.albedo_.x;
                 volume.pixels_[voxel * 4U + 2U] = sample.albedo_.y;
                 volume.pixels_[voxel * 4U + 3U] = sample.albedo_.z;
+                volume.emission_[voxel * 4U] = sample.emission_.x;
+                volume.emission_[voxel * 4U + 1U] = sample.emission_.y;
+                volume.emission_[voxel * 4U + 2U] = sample.emission_.z;
+                volume.emission_[voxel * 4U + 3U] = 0.0f;
                 volume.nearest_[voxel] =
                     sample.instance_ == 0xFFFFFFFFu
                         ? 0xFFFFU
@@ -701,6 +717,7 @@ SdfVolume buildSceneSdfWithReuse(const SdfVolume& previous,
     volume.bounds_min_ = bounds_min;
     volume.bounds_max_ = bounds_max;
     volume.pixels_.assign(voxel_count * 4U, 0.0f);
+    volume.emission_.assign(voxel_count * 4U, 0.0f);
     volume.nearest_.assign(voxel_count, 0xFFFFU);
     volume.instance_count_ = static_cast<std::uint32_t>(instances.size());
 
@@ -726,6 +743,11 @@ SdfVolume buildSceneSdfWithReuse(const SdfVolume& previous,
                         source.x;
                     std::memcpy(&volume.pixels_[voxel_index * 4U],
                                 &previous.pixels_[source_index * 4U], 4U * sizeof(float));
+                    if (previous.emission_.size() == previous.pixels_.size()) {
+                        std::memcpy(&volume.emission_[voxel_index * 4U],
+                                    &previous.emission_[source_index * 4U],
+                                    4U * sizeof(float));
+                    }
                     volume.nearest_[voxel_index] = previous.nearest_[source_index];
                     ++reused;
                     continue;
@@ -740,6 +762,10 @@ SdfVolume buildSceneSdfWithReuse(const SdfVolume& previous,
                 volume.pixels_[voxel_index * 4U + 1U] = sample.albedo_.x;
                 volume.pixels_[voxel_index * 4U + 2U] = sample.albedo_.y;
                 volume.pixels_[voxel_index * 4U + 3U] = sample.albedo_.z;
+                volume.emission_[voxel_index * 4U] = sample.emission_.x;
+                volume.emission_[voxel_index * 4U + 1U] = sample.emission_.y;
+                volume.emission_[voxel_index * 4U + 2U] = sample.emission_.z;
+                volume.emission_[voxel_index * 4U + 3U] = 0.0f;
                 volume.nearest_[voxel_index] =
                     sample.instance_ == 0xFFFFFFFFu
                         ? 0xFFFFU
@@ -765,7 +791,7 @@ bool sameInstanceContent(const SdfMeshInstance& a, const SdfMeshInstance& b) {
         a.mesh_holder_.get() != b.mesh_holder_.get() || a.mesh_revision_ != b.mesh_revision_) {
         return false;
     }
-    if (a.albedo_ != b.albedo_) {
+    if (a.albedo_ != b.albedo_ || a.emission_ != b.emission_) {
         return false;
     }
     for (int column = 0; column < 4; ++column) {
@@ -963,6 +989,7 @@ SdfVolume buildSceneSdfWithDeltaReuse(const SdfVolume& previous,
     volume.bounds_min_ = bounds_min;
     volume.bounds_max_ = bounds_max;
     volume.pixels_.assign(voxel_count * 4U, 0.0f);
+    volume.emission_.assign(voxel_count * 4U, 0.0f);
     volume.nearest_.assign(voxel_count, 0xFFFFU);
     volume.instance_count_ = static_cast<std::uint32_t>(current_instances.size());
     volume.field_limit_ = field_limit;
@@ -1076,6 +1103,11 @@ SdfVolume buildSceneSdfWithDeltaReuse(const SdfVolume& previous,
                         source.x;
                     std::memcpy(&volume.pixels_[voxel_index * 4U],
                                 &previous.pixels_[source_index * 4U], 4U * sizeof(float));
+                    if (previous.emission_.size() == previous.pixels_.size()) {
+                        std::memcpy(&volume.emission_[voxel_index * 4U],
+                                    &previous.emission_[source_index * 4U],
+                                    4U * sizeof(float));
+                    }
                     const std::uint16_t nearest = previous.nearest_[source_index];
                     volume.nearest_[voxel_index] =
                         nearest != 0xFFFFU && nearest < remap.size() ? remap[nearest] : 0xFFFFU;
@@ -1092,6 +1124,10 @@ SdfVolume buildSceneSdfWithDeltaReuse(const SdfVolume& previous,
                 volume.pixels_[voxel_index * 4U + 1U] = sample.albedo_.x;
                 volume.pixels_[voxel_index * 4U + 2U] = sample.albedo_.y;
                 volume.pixels_[voxel_index * 4U + 3U] = sample.albedo_.z;
+                volume.emission_[voxel_index * 4U] = sample.emission_.x;
+                volume.emission_[voxel_index * 4U + 1U] = sample.emission_.y;
+                volume.emission_[voxel_index * 4U + 2U] = sample.emission_.z;
+                volume.emission_[voxel_index * 4U + 3U] = 0.0f;
                 volume.nearest_[voxel_index] =
                     sample.instance_ == 0xFFFFFFFFu
                         ? 0xFFFFU

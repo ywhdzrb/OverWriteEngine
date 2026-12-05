@@ -32,6 +32,9 @@ struct SdfVolume {
     glm::vec3 bounds_min_{0.0f};
     glm::vec3 bounds_max_{0.0f};
     std::vector<float> pixels_;  // resolution^3 * 4
+    // 每体素自发辐射 RGB（resolution^3 * 4，A 未用）：GI 命中处直接累加。
+    // 与 pixels_ 并行；未构建/旧路径可为空（GI 视为 0）。
+    std::vector<float> emission_;
     // 每体素最近实例索引（与 pixels_ 一一对应；0xFFFF = 无实例）。
     // buildSceneSdf 填充；buildMeshSdf 不填充（增量更新需要它）。
     std::vector<std::uint16_t> nearest_;
@@ -65,6 +68,8 @@ struct SdfMeshInstance {
     // 调用方提供的稳定实例 ID（0 = 未提供，回退到指针/内容身份）。
     // 实例移动/列表重建时 ID 不变，delta 可复用未受影响的重叠体素。
     std::uint64_t id_ = 0;
+    // 自发辐射亮度（HDR，线性）。GI 在命中处累加；0 = 不自发光。
+    glm::vec3 emission_{0.0f};
 };
 
 // 预处理后的三角形（局部或世界空间；min/max 为三角形 AABB）
@@ -82,6 +87,7 @@ struct SdfPreparedInstance {
     glm::vec3 min_{0.0f};
     glm::vec3 max_{0.0f};
     glm::vec3 albedo_{0.0f};
+    glm::vec3 emission_{0.0f};
 };
 
 // 实例预处理几何缓存（UE Mesh SDF / card 缓存的 CPU 类比）。

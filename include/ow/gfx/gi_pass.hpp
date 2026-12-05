@@ -48,9 +48,12 @@ public:
 
     // 渲染当前帧 GI 并累积；view_projection 为当前相机矩阵，
     // sdf_bounds_size 为世界包围盒尺寸（非 max）。
+    // emission_texture：与 SDF 同分辨率的自发辐射体积（RGBA32F/RGBA16F，RGB =
+    // 辐射亮度），为空时绑定 1×1×1 零体积。emission_texture 不被本函数持有。
     void render(rhi::CommandList& commands, rhi::Texture& depth, rhi::Texture& sdf_texture,
                 const glm::vec3& sdf_bounds_min, const glm::vec3& sdf_bounds_size,
-                const glm::mat4& view_projection, const glm::vec3& camera_position);
+                const glm::mat4& view_projection, const glm::vec3& camera_position,
+                rhi::Texture* emission_texture = nullptr);
 
     // 累积结果（上一次 render 的输出，可直接作为纹理采样）
     [[nodiscard]] rhi::Texture& result() noexcept;
@@ -77,6 +80,8 @@ private:
 
     rhi::Device& device_;
     rhi::Extent2D extent_{};
+    // 无 emission 纹理时的零体积回退（sampler3D 不能留空）
+    std::unique_ptr<rhi::Texture> emission_fallback_;
     // 按帧槽分开：CPU 写当前帧 uniform 时，GPU 可能仍在读取前几帧的缓冲
     std::vector<std::unique_ptr<rhi::Buffer>> uniform_buffers_;
     std::vector<std::unique_ptr<rhi::PassUniformSet>> uniform_sets_;

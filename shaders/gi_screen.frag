@@ -22,6 +22,7 @@ layout(set = 14, binding = 0) uniform GiUniforms {
 
 layout(set = 1, binding = 0) uniform sampler2D depth_texture;
 layout(set = 13, binding = 0) uniform sampler3D sdf_texture;
+layout(set = 11, binding = 0) uniform sampler3D emission_texture;
 
 // 世界坐标 → SDF 距离（超出包围盒视为无穷远）
 float sampleSceneSdf(vec3 world_position) {
@@ -36,6 +37,14 @@ float sampleSceneSdf(vec3 world_position) {
 vec3 sampleSceneSdfAlbedo(vec3 world_position) {
     const vec3 uv = (world_position - gi.sdf_bounds_min.xyz) / gi.sdf_bounds_size.xyz;
     return texture(sdf_texture, clamp(uv, vec3(0.0), vec3(1.0))).gba;
+}
+
+vec3 sampleSceneSdfEmission(vec3 world_position) {
+    const vec3 uv = (world_position - gi.sdf_bounds_min.xyz) / gi.sdf_bounds_size.xyz;
+    if (any(lessThan(uv, vec3(0.0))) || any(greaterThan(uv, vec3(1.0)))) {
+        return vec3(0.0);
+    }
+    return texture(emission_texture, uv).rgb;
 }
 
 // 12 位哈希：像素 + 帧种子 → 伪随机数（蓝噪声近似）
@@ -97,6 +106,8 @@ vec3 tracePath(vec3 origin, vec3 direction, vec2 pixel, float frame_seed) {
         if (!hit) {
             break;
         }
+        // 自发光直接按当前路径吞吐量累加；随后仍按反照率继续反射
+        indirect += throughput * sampleSceneSdfEmission(position);
         throughput *= sampleSceneSdfAlbedo(position);
         indirect += throughput;
         // 下一次反弹：以 SDF 梯度法线为基准的余弦半球采样

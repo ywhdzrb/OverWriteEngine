@@ -3,6 +3,7 @@
 #include "ow/gfx/gi_pass.hpp"
 
 #include <algorithm>
+#include <array>
 #include <format>
 #include <fstream>
 #include <span>
@@ -44,6 +45,21 @@ GiPass::GiPass(rhi::Device& device, std::string_view shader_dir, rhi::Extent2D e
         uniform_desc.data_ = std::as_bytes(std::span(&initial, 1));
         uniform_buffers_[slot] = device_.createBuffer(uniform_desc);
         uniform_sets_[slot] = device_.createPassUniformSet(*uniform_buffers_[slot]);
+    }
+
+    // 零发射体积：默认让所有既有调用方保持无自发光。
+    // 用 32³ 而不是 1³：RHI 的 1×1×1 3D 纹理在部分驱动/验证层下
+    // 与 sampler3D 组合会触发描述符集绑定告警。
+    {
+        std::vector<float> zeros(32U * 32U * 32U * 4U, 0.0f);
+        rhi::TextureDesc desc{};
+        desc.size_ = {32, 32};
+        desc.format_ = rhi::TextureFormat::Rgba32Float;
+        desc.pixels_ = std::as_bytes(std::span(zeros));
+        desc.volume_ = true;
+        desc.depth_ = 32;
+        desc.generateMipmaps_ = false;
+        emission_fallback_ = device_.createTexture(desc);
     }
 
     createTargets();
@@ -109,7 +125,8 @@ void GiPass::createPipelines(std::string_view shader_dir) {
 
 void GiPass::render(rhi::CommandList& commands, rhi::Texture& depth, rhi::Texture& sdf_texture,
                     const glm::vec3& sdf_bounds_min, const glm::vec3& sdf_bounds_size,
-                    const glm::mat4& view_projection, const glm::vec3& camera_position) {
+                    const glm::mat4& view_projection, const glm::vec3& camera_position,
+                    rhi::Texture* emission_texture) {
     const rhi::Extent2D depth_extent = depth.size();
     if (depth_extent.width_ != extent_.width_ || depth_extent.height_ != extent_.height_) {
         throw std::runtime_error("GiPass：深度缓冲尺寸与 GI 目标不一致");
@@ -151,6 +168,9 @@ void GiPass::render(rhi::CommandList& commands, rhi::Texture& depth, rhi::Textur
         commands.bindPassUniformSet(*uniform_sets_[frame_slot]);
         commands.bindTexture(depth, rhi::TextureSlot::Albedo);
         commands.bindTexture(sdf_texture, rhi::TextureSlot::Sdf);
+        commands.bindTexture(emission_texture != nullptr ? *emission_texture
+                                                         : *emission_fallback_,
+                             rhi::TextureSlot::Emissive);
         commands.draw(3);
         commands.endPass();
     }

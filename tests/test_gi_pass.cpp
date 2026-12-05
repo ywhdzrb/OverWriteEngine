@@ -759,8 +759,9 @@ int main() {
             check(measured4 > 1.05, "HDR GI 超过 8 位上限（线性 1.0）");
         }
 
-        // 8. 屏外辐射源：红色 SDF-only 外壳（不在渲染场景中、位于相机视锥外）
-        //    向可见地面投射红色间接光。单次反弹的入射辐射应等于外壳辐射亮度 4.0。
+        // 8. 屏外/自发光：红色 SDF-only 外壳（emission=2, albedo=0.5）包围可见
+        //    灰色地面。单次反弹入射 = E + ρ；N 次反弹 = E(1+ρ+…+ρ^(N-1)) +
+        //    (ρ+…+ρ^N)。外壳不在渲染场景中，验证 SDF GI 不依赖屏幕空间颜色。
         {
             GeometryData floor_geometry = makePlaneData(4.0f);
             GeometryData shell_geometry = makeCubeData();
@@ -768,17 +769,29 @@ int main() {
                 std::swap(shell_geometry.indices_[i + 1], shell_geometry.indices_[i + 2]);
             }
             const glm::mat4 shell_transform = glm::scale(glm::mat4(1.0f), glm::vec3(4.0f));
-            const glm::vec3 shell_radiance{4.0f, 0.0f, 0.0f};
             const glm::vec3 sdf_min{-3.0f};
             const glm::vec3 sdf_max{3.0f};
-            const gfx::SdfMeshInstance with_shell[] = {
+            const glm::vec3 kShellAlbedo{0.5f, 0.0f, 0.0f};
+            const auto make_shell_instances = [&](float emission) {
+                auto instances = std::array<gfx::SdfMeshInstance, 2>{{
+                    {floor_geometry.vertices_, floor_geometry.indices_, glm::mat4(1.0f),
+                     kShellAlbedo, nullptr, 0, 0, glm::vec3(emission, 0.0f, 0.0f)},
+                    {shell_geometry.vertices_, shell_geometry.indices_, shell_transform,
+                     kShellAlbedo, nullptr, 0, 0, glm::vec3(emission, 0.0f, 0.0f)},
+                }};
+                return instances;
+            };
+            const auto shell2 = make_shell_instances(2.0f);
+            const auto shell4 = make_shell_instances(4.0f);
+            const std::array<gfx::SdfMeshInstance, 1> floor_only = {{
                 {floor_geometry.vertices_, floor_geometry.indices_, glm::mat4(1.0f),
-                 glm::vec3(0.5f)},
-                {shell_geometry.vertices_, shell_geometry.indices_, shell_transform,
-                 shell_radiance}};
-            const gfx::SdfMeshInstance without_shell[] = {
-                {floor_geometry.vertices_, floor_geometry.indices_, glm::mat4(1.0f),
-                 glm::vec3(0.5f)}};
+                 kShellAlbedo, nullptr, 0, 0, glm::vec3(2.0f, 0.0f, 0.0f)},
+            }};
+
+            struct GiSdf {
+                std::unique_ptr<rhi::Texture> distance;
+                std::unique_ptr<rhi::Texture> emission;
+            };
             const auto build_gi_sdf = [&](const gfx::SdfMeshInstance* instances,
                                           std::size_t count) {
                 const gfx::SdfVolume volume =
@@ -786,20 +799,25 @@ int main() {
                 rhi::TextureDesc desc{};
                 desc.size_ = {32, 32};
                 desc.format_ = rhi::TextureFormat::Rgba32Float;
-                desc.pixels_ = std::as_bytes(std::span(volume.pixels_));
                 desc.volume_ = true;
                 desc.depth_ = 32;
                 desc.generateMipmaps_ = false;
-                return device->createTexture(desc);
+                desc.pixels_ = std::as_bytes(std::span(volume.pixels_));
+                GiSdf result;
+                result.distance = device->createTexture(desc);
+                desc.pixels_ = std::as_bytes(std::span(volume.emission_));
+                result.emission = device->createTexture(desc);
+                return result;
             };
-            const auto shell_sdf = build_gi_sdf(with_shell, 2);
-            const auto empty_sdf = build_gi_sdf(without_shell, 1);
+            GiSdf shell2_sdf = build_gi_sdf(shell2.data(), shell2.size());
+            GiSdf shell4_sdf = build_gi_sdf(shell4.data(), shell4.size());
+            GiSdf empty_sdf = build_gi_sdf(floor_only.data(), floor_only.size());
 
             scene::Scene floor_scene;
             const auto floor_mesh = std::make_shared<gfx::Mesh>(
                 *device, floor_geometry.vertices_, floor_geometry.indices_);
             auto floor_material = std::make_shared<gfx::Material>();
-            floor_material->base_color_ = glm::vec3(0.5f);
+            floor_material->base_color_ = kShellAlbedo;
             const auto floor_entity = floor_scene.createEntity();
             floor_scene.getEntity(floor_entity)
                 ->add<gfx::MeshComponent>(floor_mesh, floor_material, "floor", "floor");
@@ -814,9 +832,9 @@ int main() {
             constexpr int kOffscreenFrames = 64;
             const std::uint32_t floor_center = (kSize / 2U) * kSize + kSize / 2U;
 
-            const auto run_offscreen = [&](rhi::Texture& sdf_texture) {
+            const auto run_offscreen = [&](GiSdf& sdf, std::uint32_t bounces) {
                 gfx::GiPass pass(*device, OW_SHADER_DIR, {kSize, kSize});
-                pass.setBounceCount(1);
+                pass.setBounceCount(bounces);
                 for (int frame = 0; frame < kOffscreenFrames; ++frame) {
                     device->beginFrame();
                     {
@@ -829,9 +847,9 @@ int main() {
                         (void)renderer.render(cmd, {kSize, kSize}, floor_scene, floor_camera);
                         cmd.endPass();
                     }
-                    pass.render(device->commandList(), *depth_target, sdf_texture,
-                                sdf_min, sdf_max - sdf_min, floor_vp,
-                                floor_camera.position());
+                    pass.render(device->commandList(), *depth_target, *sdf.distance, sdf_min,
+                                sdf_max - sdf_min, floor_vp, floor_camera.position(),
+                                sdf.emission.get());
                     device->endFrame();
                 }
                 device->waitIdle();
@@ -843,13 +861,28 @@ int main() {
                     static_cast<float>(giChannel(pixels, floor_center, 2) / 255.0));
             };
 
-            const glm::vec3 lit = run_offscreen(*shell_sdf);
-            const glm::vec3 unlit = run_offscreen(*empty_sdf);
-            std::printf("[INFO] 屏外辐射：有外壳 RGB=(%.3f,%.3f,%.3f)，无外壳 R=%.3f\n",
-                        lit.r, lit.g, lit.b, unlit.r);
-            check(lit.r > 3.2f && lit.r < 4.8f, "屏外红色辐射源向可见地面投射能量");
-            check(lit.g < 0.2f && lit.b < 0.2f, "屏外贡献保持红色");
-            check(unlit.r < 0.2f, "移除屏外外壳后无泄漏能量");
+            const glm::vec3 lit1 = run_offscreen(shell2_sdf, 1);
+            const glm::vec3 lit4 = run_offscreen(shell2_sdf, 4);
+            const glm::vec3 dynamic = run_offscreen(shell4_sdf, 4);
+            const glm::vec3 unlit = run_offscreen(empty_sdf, 4);
+            const double rho = kShellAlbedo.r;
+            const double emission_series =
+                2.0 * (1.0 + rho + rho * rho + rho * rho * rho);
+            const double albedo_series = rho + rho * rho + rho * rho * rho +
+                                         rho * rho * rho * rho;
+            const double analytic1 = 2.0 + rho;
+            const double analytic4 = emission_series + albedo_series;
+            const double analytic_dynamic = 2.0 * emission_series + albedo_series;
+            std::printf("[INFO] 屏外自发光：1 次=%.3f(解析 %.3f)，4 次=%.3f(解析 %.3f)，"
+                        "E=4 时=%.3f(解析 %.3f)，无外壳=%.3f\n",
+                        lit1.r, analytic1, lit4.r, analytic4, dynamic.r,
+                        analytic_dynamic, unlit.r);
+            check(std::abs(lit1.r - analytic1) < 0.1, "单次反弹：自发光+反照率能量正确");
+            check(std::abs(lit4.r - analytic4) < 0.15, "四次反弹：自发光多反弹解析级数正确");
+            check(std::abs(dynamic.r - analytic_dynamic) < 0.2,
+                  "动态提高发光强度后 GI 按解析级数增长");
+            check(lit4.g < 0.1f && lit4.b < 0.1f, "屏外贡献保持红色");
+            check(unlit.r < 0.1f, "移除屏外外壳后无泄漏能量");
         }
 
         check(device->validationErrorCount() == 0, "无 Vulkan 验证错误");
