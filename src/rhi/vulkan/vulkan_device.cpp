@@ -899,7 +899,8 @@ public:
                    : VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
         transition(commands, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, source_access,
                    VK_ACCESS_SHADER_READ_BIT, source_stage,
-                   VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT);
+                   VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT |
+                       VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT);
     }
 
 private:
@@ -1269,7 +1270,9 @@ private:
 // 描述符集在管线内分配（每管线一个），bindComputeStorageBuffer 更新后绑定。
 class VulkanComputePipeline final : public Pipeline {
 public:
-    VulkanComputePipeline(Context& context, const ComputePipelineDesc& desc) : context_(context) {
+    VulkanComputePipeline(Context& context, VkDescriptorSetLayout texture_layout,
+                          const ComputePipelineDesc& desc)
+        : context_(context) {
         if (desc.storage_buffer_count_ == 0) {
             throw std::runtime_error("计算管线至少需要 1 个 storage buffer");
         }
@@ -1295,7 +1298,7 @@ public:
 
             VkDescriptorPoolSize pool_size{};
             pool_size.type = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
-            pool_size.descriptorCount = storage_count_;
+            pool_size.descriptorCount = storage_count_ * max_sets;
             VkDescriptorPoolCreateInfo pool_info{};
             pool_info.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO;
             pool_info.maxSets = max_sets;
@@ -1317,10 +1320,12 @@ public:
             VkPushConstantRange range{};
             range.stageFlags = VK_SHADER_STAGE_COMPUTE_BIT;
             range.size = desc.pushConstantSize_;
+            const std::array<VkDescriptorSetLayout, 2> set_layouts{set_layout_,
+                                                                   texture_layout};
             VkPipelineLayoutCreateInfo layout_info{};
             layout_info.sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO;
-            layout_info.setLayoutCount = 1;
-            layout_info.pSetLayouts = &set_layout_;
+            layout_info.setLayoutCount = desc.sampled_texture_ ? 2U : 1U;
+            layout_info.pSetLayouts = set_layouts.data();
             if (desc.pushConstantSize_ > 0) {
                 layout_info.pushConstantRangeCount = 1;
                 layout_info.pPushConstantRanges = &range;
@@ -1571,6 +1576,22 @@ public:
         const VkDescriptorSet set = compute_pipeline_->descriptorSet(set_slot);
         vkCmdBindDescriptorSets(command_buffer_, VK_PIPELINE_BIND_POINT_COMPUTE,
                                 compute_pipeline_->layout(), 0, 1, &set, 0, nullptr);
+    }
+
+    void bindComputeTexture(Texture& texture, std::uint32_t set_index) override {
+        if (compute_pipeline_ == nullptr) {
+            throw std::runtime_error("绑定计算纹理前必须先绑定计算管线");
+        }
+        VkDescriptorSet set = VK_NULL_HANDLE;
+        if (auto* vulkan_texture = dynamic_cast<VulkanTexture*>(&texture)) {
+            set = vulkan_texture->descriptorSet();
+        } else if (auto* render_target = dynamic_cast<VulkanRenderTarget*>(&texture)) {
+            set = render_target->descriptorSet();
+        } else {
+            throw std::runtime_error("未知纹理类型（非 Vulkan 后端资源）");
+        }
+        vkCmdBindDescriptorSets(command_buffer_, VK_PIPELINE_BIND_POINT_COMPUTE,
+                                compute_pipeline_->layout(), set_index, 1, &set, 0, nullptr);
     }
 
     void dispatch(std::uint32_t group_x, std::uint32_t group_y,
@@ -1930,7 +1951,7 @@ public:
 
     [[nodiscard]] std::unique_ptr<Pipeline> createComputePipeline(
         const ComputePipelineDesc& desc) override {
-        return std::make_unique<VulkanComputePipeline>(context_, desc);
+        return std::make_unique<VulkanComputePipeline>(context_, texture_layout_, desc);
     }
 
     [[nodiscard]] std::unique_ptr<Texture> createTexture(const TextureDesc& desc) override {
@@ -2033,7 +2054,8 @@ private:
         texture_binding.binding = 0;
         texture_binding.descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
         texture_binding.descriptorCount = 1;
-        texture_binding.stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT;
+        texture_binding.stageFlags =
+            VK_SHADER_STAGE_FRAGMENT_BIT | VK_SHADER_STAGE_COMPUTE_BIT;
 
         VkDescriptorSetLayoutCreateInfo texture_info{};
         texture_info.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO;

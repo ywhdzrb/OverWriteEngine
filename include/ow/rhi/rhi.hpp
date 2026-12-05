@@ -158,6 +158,8 @@ struct ComputePipelineDesc {
     std::uint32_t max_descriptor_sets_ = 1;
     // 推送常量字节数（0 = 不使用；计算阶段可见）
     std::uint32_t pushConstantSize_ = 0;
+    // set 1 = 单个 combined image sampler（深度/颜色纹理采样，如 HZB 生成）
+    bool sampled_texture_ = false;
 };
 
 // GPU 缓冲（顶点/索引/uniform 共用；用途在创建时确定）
@@ -273,6 +275,8 @@ public:
     virtual void bindComputePipeline(Pipeline& pipeline) = 0;
     virtual void bindComputeStorageBuffer(Buffer& buffer, std::uint32_t binding,
                                           std::uint32_t set_slot = 0) = 0;
+    // set 1（或指定 set）：采样纹理（纹理自带 descriptor set，与图形路径共用布局）
+    virtual void bindComputeTexture(Texture& texture, std::uint32_t set_index = 1) = 0;
     virtual void dispatch(std::uint32_t group_x, std::uint32_t group_y,
                           std::uint32_t group_z) = 0;
     // 计算写入 → 后续顶点/绘制/间接读取的内存屏障（全局作用域）

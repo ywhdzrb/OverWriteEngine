@@ -173,7 +173,7 @@ foreach(shader_file shaders/object.vert shaders/object.frag shaders/skinned.vert
         shaders/fullscreen.vert shaders/post.frag shaders/sky.frag
         shaders/shadow.vert shaders/shadow.frag
         shaders/bright.frag shaders/blur.frag shaders/composite.frag
-        shaders/compute_test.comp shaders/cluster_cull.comp)
+        shaders/compute_test.comp shaders/cluster_cull.comp shaders/hzb.comp)
     get_filename_component(shader_name ${shader_file} NAME)
     set(spirv_file ${OW_SHADER_DIR}/${shader_name}.spv)
     add_custom_command(
@@ -419,6 +419,14 @@ if(BUILD_TESTING)
         OW_SHADER_DIR="${OW_SHADER_DIR}"
     )
     add_test(NAME test_collect_cache COMMAND test_collect_cache)
+
+    add_executable(test_hzb tests/test_hzb.cpp)
+    target_link_libraries(test_hzb PRIVATE ow_engine)
+    target_compile_options(test_hzb PRIVATE ${OW_WARNINGS})
+    target_compile_definitions(test_hzb PRIVATE
+        OW_SHADER_DIR="${OW_SHADER_DIR}"
+    )
+    add_test(NAME test_hzb COMMAND test_hzb)
 
     add_executable(test_cluster_cull_gpu tests/test_cluster_cull_gpu.cpp)
     target_link_libraries(test_cluster_cull_gpu PRIVATE ow_engine)

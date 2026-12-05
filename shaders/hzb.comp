@@ -1,0 +1,36 @@
+#version 450
+// HZB（层级深度缓冲）单级缩减：每个输出 texel 覆盖 depth_size/hzb_size 的矩形区域，
+// 取区域最大深度（遮挡剔除的保守值：max 表示该区域最远可见表面）。
+// 绑定：set 0 binding 0 = HZB 输出（float 数组），set 1 binding 0 = 深度纹理。
+// push constant：hzb_size（输出尺寸）、depth_size（输入深度尺寸）。
+layout(local_size_x = 8, local_size_y = 8) in;
+
+layout(set = 0, binding = 0) writeonly buffer Hzb {
+    float values[];
+};
+layout(set = 1, binding = 0) uniform sampler2D depth_texture;
+
+layout(push_constant) uniform Push {
+    uvec2 hzb_size;
+    uvec2 depth_size;
+} push;
+
+void main() {
+    const uvec2 coord = gl_GlobalInvocationID.xy;
+    if (coord.x >= push.hzb_size.x || coord.y >= push.hzb_size.y) {
+        return;
+    }
+    const uvec2 scale = max(push.depth_size / push.hzb_size, uvec2(1));
+    const uvec2 base = coord * scale;
+    float max_depth = 0.0;
+    for (uint y = 0; y < scale.y; ++y) {
+        for (uint x = 0; x < scale.x; ++x) {
+            const uvec2 pixel = base + uvec2(x, y);
+            if (pixel.x >= push.depth_size.x || pixel.y >= push.depth_size.y) {
+                continue;
+            }
+            max_depth = max(max_depth, texelFetch(depth_texture, ivec2(pixel), 0).r);
+        }
+    }
+    values[coord.y * push.hzb_size.x + coord.x] = max_depth;
+}
