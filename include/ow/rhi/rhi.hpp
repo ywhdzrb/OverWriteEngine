@@ -154,6 +154,8 @@ struct PipelineDesc {
 struct ComputePipelineDesc {
     std::span<const std::byte> computeShader_{};
     std::uint32_t storage_buffer_count_ = 1;
+    // 预分配的描述符集数量（同帧多个 dispatch 需要不同槽位，避免录制中互相覆盖）
+    std::uint32_t max_descriptor_sets_ = 1;
     // 推送常量字节数（0 = 不使用；计算阶段可见）
     std::uint32_t pushConstantSize_ = 0;
 };
@@ -269,7 +271,8 @@ public:
 
     // 计算管线：绑定后绑定 storage buffer（set 0 binding）并 dispatch
     virtual void bindComputePipeline(Pipeline& pipeline) = 0;
-    virtual void bindComputeStorageBuffer(Buffer& buffer, std::uint32_t binding) = 0;
+    virtual void bindComputeStorageBuffer(Buffer& buffer, std::uint32_t binding,
+                                          std::uint32_t set_slot = 0) = 0;
     virtual void dispatch(std::uint32_t group_x, std::uint32_t group_y,
                           std::uint32_t group_z) = 0;
     // 计算写入 → 后续顶点/绘制/间接读取的内存屏障（全局作用域）

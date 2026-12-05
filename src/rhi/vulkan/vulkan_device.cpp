@@ -1274,6 +1274,8 @@ public:
             throw std::runtime_error("计算管线至少需要 1 个 storage buffer");
         }
         storage_count_ = desc.storage_buffer_count_;
+        const std::uint32_t max_sets = std::max(desc.max_descriptor_sets_, 1U);
+        set_count_ = max_sets;
         VkShaderModule module = createShaderModule(desc.computeShader_);
         try {
             std::vector<VkDescriptorSetLayoutBinding> bindings(storage_count_);
@@ -1296,18 +1298,20 @@ public:
             pool_size.descriptorCount = storage_count_;
             VkDescriptorPoolCreateInfo pool_info{};
             pool_info.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO;
-            pool_info.maxSets = 1;
+            pool_info.maxSets = max_sets;
             pool_info.poolSizeCount = 1;
             pool_info.pPoolSizes = &pool_size;
             requireSuccess(vkCreateDescriptorPool(context_.device(), &pool_info, nullptr, &pool_),
                            "计算描述符池创建");
 
+            std::vector<VkDescriptorSetLayout> layouts(max_sets, set_layout_);
             VkDescriptorSetAllocateInfo alloc_info{};
             alloc_info.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO;
             alloc_info.descriptorPool = pool_;
-            alloc_info.descriptorSetCount = 1;
-            alloc_info.pSetLayouts = &set_layout_;
-            requireSuccess(vkAllocateDescriptorSets(context_.device(), &alloc_info, &set_),
+            alloc_info.descriptorSetCount = max_sets;
+            alloc_info.pSetLayouts = layouts.data();
+            sets_.resize(max_sets, VK_NULL_HANDLE);
+            requireSuccess(vkAllocateDescriptorSets(context_.device(), &alloc_info, sets_.data()),
                            "计算描述符集分配");
 
             VkPushConstantRange range{};
@@ -1351,9 +1355,12 @@ public:
     VulkanComputePipeline& operator=(const VulkanComputePipeline&) = delete;
 
     // 更新指定 binding 的 storage buffer 并保持描述符集有效
-    void bindBuffer(VkBuffer buffer, std::uint32_t binding) {
+    void bindBuffer(VkBuffer buffer, std::uint32_t binding, std::uint32_t set_slot) {
         if (binding >= storage_count_) {
             throw std::runtime_error("计算 storage buffer binding 越界");
+        }
+        if (set_slot >= sets_.size()) {
+            throw std::runtime_error("计算描述符集槽位越界");
         }
         VkDescriptorBufferInfo info{};
         info.buffer = buffer;
@@ -1361,7 +1368,7 @@ public:
         info.range = VK_WHOLE_SIZE;
         VkWriteDescriptorSet write{};
         write.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
-        write.dstSet = set_;
+        write.dstSet = sets_[set_slot];
         write.dstBinding = binding;
         write.descriptorCount = 1;
         write.descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
@@ -1371,7 +1378,9 @@ public:
 
     [[nodiscard]] VkPipeline handle() const noexcept { return pipeline_; }
     [[nodiscard]] VkPipelineLayout layout() const noexcept { return layout_; }
-    [[nodiscard]] VkDescriptorSet descriptorSet() const noexcept { return set_; }
+    [[nodiscard]] VkDescriptorSet descriptorSet(std::uint32_t set_slot) const noexcept {
+        return sets_[set_slot];
+    }
 
 private:
     VkShaderModule createShaderModule(std::span<const std::byte> code) const {
@@ -1397,7 +1406,7 @@ private:
         if (pool_ != VK_NULL_HANDLE) {
             vkDestroyDescriptorPool(context_.device(), pool_, nullptr);
             pool_ = VK_NULL_HANDLE;
-            set_ = VK_NULL_HANDLE;
+            sets_.clear();
         }
         if (set_layout_ != VK_NULL_HANDLE) {
             vkDestroyDescriptorSetLayout(context_.device(), set_layout_, nullptr);
@@ -1407,9 +1416,10 @@ private:
 
     Context& context_;
     std::uint32_t storage_count_ = 0;
+    std::uint32_t set_count_ = 0;
     VkDescriptorSetLayout set_layout_ = VK_NULL_HANDLE;
     VkDescriptorPool pool_ = VK_NULL_HANDLE;
-    VkDescriptorSet set_ = VK_NULL_HANDLE;
+    std::vector<VkDescriptorSet> sets_;
     VkPipelineLayout layout_ = VK_NULL_HANDLE;
     VkPipeline pipeline_ = VK_NULL_HANDLE;
 };
@@ -1551,12 +1561,14 @@ public:
         current_push_stage_ = VK_SHADER_STAGE_COMPUTE_BIT;
     }
 
-    void bindComputeStorageBuffer(Buffer& buffer, std::uint32_t binding) override {
+    void bindComputeStorageBuffer(Buffer& buffer, std::uint32_t binding,
+                                  std::uint32_t set_slot) override {
         if (compute_pipeline_ == nullptr) {
             throw std::runtime_error("绑定计算 storage buffer 前必须先绑定计算管线");
         }
-        compute_pipeline_->bindBuffer(static_cast<VulkanBuffer&>(buffer).handle(), binding);
-        const VkDescriptorSet set = compute_pipeline_->descriptorSet();
+        compute_pipeline_->bindBuffer(static_cast<VulkanBuffer&>(buffer).handle(), binding,
+                                      set_slot);
+        const VkDescriptorSet set = compute_pipeline_->descriptorSet(set_slot);
         vkCmdBindDescriptorSets(command_buffer_, VK_PIPELINE_BIND_POINT_COMPUTE,
                                 compute_pipeline_->layout(), 0, 1, &set, 0, nullptr);
     }

@@ -140,6 +140,12 @@ public:
     void setInstancingEnabled(bool enabled) noexcept;
     [[nodiscard]] bool instancingEnabled() const noexcept;
 
+    // 虚拟几何剔除路径：false = CPU 逐簇剔除（默认），true = GPU compute 剔除
+    void setGpuClusterCulling(bool enabled) noexcept { gpu_cluster_culling_ = enabled; }
+
+    // 调试：读回某实体最近一次 GPU 剔除的可见 cluster 数（需 waitIdle 后调用）
+    [[nodiscard]] std::uint32_t debugClusterVisibleCount(life::Handle<scene::Entity> handle);
+
     // 方向光级联阴影：在 beginFrame 之后、场景 pass 之前调用（内部完成深度 pass）。
     // 以相机视锥计算 4 级级联，渲染到 4096 图集的 4 个象限；调用后场景绘制会采样阴影。
     void renderShadow(rhi::CommandList& commands, const scene::Scene& scene,
@@ -199,6 +205,7 @@ private:
         // 非空 = 虚拟几何路径（MeshComponent::clusters_ 非空）：
         // 逐 cluster 视锥剔除 + 间接绘制，不参与实例化合批
         const MeshComponent* cluster_component_ = nullptr;
+        life::Handle<scene::Entity> handle_{};  // GPU 剔除资源索引key
         glm::mat4 model_{1.0f};
         float distance_ = 0.0f;
         // LOD dither 过渡：-1 = 无过渡；0..1 = 近级淡出进度（远级共享同值）
@@ -251,9 +258,33 @@ private:
 
     // 计算全部蒙皮实例的关节矩阵并上传到本帧槽位（render/renderShadow 前调用）
     void prepareSkinnedJoints();
-    // 虚拟几何（Nanite 风格阶段 1）：逐 cluster 视锥剔除后间接绘制
+    // 虚拟几何（Nanite 风格）：逐 cluster 视锥剔除后间接绘制（CPU 或 GPU 路径）
     void drawClusterItems(rhi::CommandList& commands, const Frustum& view_frustum,
                           RendererStats& stats);
+    void drawClusterItemsGpu(rhi::CommandList& commands, const Frustum& view_frustum,
+                             RendererStats& stats);
+
+    // 每实体的 GPU 剔除资源（cluster 数据 / 间接命令 / 可见计数）
+    struct GpuCluster {
+        glm::vec4 sphere_;  // xyz = 局部球心，w = 半径
+        glm::uvec4 range_;  // x = first_index，y = index_count
+    };
+    struct ClusterGpuResources {
+        std::unique_ptr<rhi::Buffer> clusters_;
+        std::unique_ptr<rhi::Buffer> commands_;
+        std::unique_ptr<rhi::Buffer> count_;
+        std::size_t cluster_count_ = 0;
+        const Mesh* mesh_ = nullptr;
+    };
+    [[nodiscard]] ClusterGpuResources& ensureClusterResources(
+        life::Handle<scene::Entity> handle, const MeshComponent& component);
+
+    static constexpr std::uint32_t kMaxGpuClusterEntities = 64;
+    bool gpu_cluster_culling_ = false;
+    std::unique_ptr<rhi::Pipeline> cluster_cull_pipeline_;
+    std::vector<std::unique_ptr<rhi::Buffer>> cluster_planes_buffers_;
+    std::unordered_map<life::Handle<scene::Entity>, ClusterGpuResources, EntityHandleHash>
+        cluster_resources_;
     // 单实体准备：返回槽位偏移，失败返回 false
     bool prepareSkinnedSlot(const SkinnedDrawItem& item, std::uint32_t slot,
                             std::uint32_t& offset);

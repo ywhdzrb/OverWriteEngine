@@ -13,6 +13,7 @@
 
 #include "ow/gfx/camera.hpp"
 #include "ow/gfx/clusterized_mesh.hpp"
+#include "ow/gfx/frustum.hpp"
 #include "ow/gfx/mesh.hpp"
 #include "ow/gfx/mesh_component.hpp"
 #include "ow/gfx/platform.hpp"
@@ -183,12 +184,42 @@ int main() {
                   std::memcmp(pixels.data(), normal_pixels.data(), pixels.size()) == 0,
               "剔除后像素与普通路径一致（剔除的 cluster 本不可见）");
 
+        // 3.5 GPU 剔除路径：计数与 CPU 视锥预期一致，像素与 CPU 路径完全一致
+        {
+            const gfx::Frustum near_frustum =
+                gfx::Frustum::fromMatrix(camera.projectionMatrix() * camera.viewMatrix());
+            std::uint32_t expected_visible = 0;
+            for (const gfx::MeshCluster& cluster : clusters) {
+                if (near_frustum.intersectsSphere(cluster.bounds_center_,
+                                                  cluster.bounds_radius_)) {
+                    ++expected_visible;
+                }
+            }
+            renderer.setGpuClusterCulling(true);
+            render_frame();
+            device->readTexture(*color_target, pixels);
+            check(renderer.debugClusterVisibleCount(handle) == expected_visible,
+                  "GPU 剔除计数与 CPU 视锥预期一致");
+            check(pixels.size() == normal_pixels.size() &&
+                      std::memcmp(pixels.data(), normal_pixels.data(), pixels.size()) == 0,
+                  "GPU 剔除路径与 CPU 路径像素完全一致");
+        }
+
         // 4. 相机背对平面：全部 cluster 剔除，无绘制
         camera.setPosition({4.0f, 20.0f, 4.0f});
         camera.setTarget({4.0f, 20.0f, 30.0f});
         const gfx::RendererStats behind_stats = render_frame();
         check(behind_stats.cluster_visible_ == 0 && behind_stats.draw_calls_ == 0,
               "相机背对平面时全部 cluster 剔除且无绘制");
+
+        // 4.5 GPU 路径背对：实体已被收集阶段视锥剔除（GPU 剔除不运行），画面为背景。
+        // 计数缓冲保留上一次 GPU 剔除结果，因此这里只断言像素。
+        {
+            render_frame();
+            device->readTexture(*color_target, pixels);
+            const std::size_t center = (64U * 128U + 64U) * 4U;
+            check(static_cast<int>(pixels[center]) == 0, "GPU 剔除：背对时中心像素为背景");
+        }
 
         if (g_failures == 0) {
             std::printf("[OK] cluster_mesh 全部用例通过\n");

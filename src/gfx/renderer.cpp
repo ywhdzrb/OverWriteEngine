@@ -108,6 +108,30 @@ Renderer::Renderer(rhi::Device& device, std::string_view shader_dir,
             buffer = device_.createBuffer(desc);
         }
     }
+    // GPU 剔除：compute 管线（set0 = cluster/planes/commands/count）+ 每帧槽视锥平面
+    try {
+        const std::vector<std::byte> code =
+            readBinaryFile(std::format("{}/cluster_cull.comp.spv", shader_dir));
+        rhi::ComputePipelineDesc desc{};
+        desc.computeShader_ = code;
+        desc.storage_buffer_count_ = 4;
+        desc.max_descriptor_sets_ = kMaxGpuClusterEntities;
+        desc.pushConstantSize_ = static_cast<std::uint32_t>(sizeof(glm::mat4));
+        cluster_cull_pipeline_ = device_.createComputePipeline(desc);
+    } catch (...) {
+        cluster_cull_pipeline_ = nullptr;  // 缺少计算着色器时回退 CPU 剔除
+    }
+    {
+        std::array<glm::vec4, 6> zero_planes{};
+        cluster_planes_buffers_.resize(device_.frameSlotCount());
+        for (auto& buffer : cluster_planes_buffers_) {
+            rhi::BufferDesc desc{};
+            desc.usage_ = rhi::BufferUsage::Storage;
+            desc.data_ = std::as_bytes(std::span(zero_planes));
+            desc.dynamic_ = true;
+            buffer = device_.createBuffer(desc);
+        }
+    }
     // 探针 fallback cube：全白 1x1（无 cube 探针时绑定 set7，避免未绑定采样）
     {
         std::vector<std::byte> white_cube(6 * 4, std::byte{255});
@@ -215,6 +239,7 @@ void Renderer::appendCachedItem(const scene::Entity& entity,
 }
 
 void Renderer::removeCachedItem(life::Handle<scene::Entity> handle) {
+    cluster_resources_.erase(handle);
     for (auto it = skinned_entities_.begin(); it != skinned_entities_.end(); ++it) {
         if (*it == handle) {
             *it = skinned_entities_.back();
@@ -240,6 +265,7 @@ void Renderer::rebuildCollectCache(const scene::Scene& scene) {
     collect_cache_.clear();
     collect_cache_index_.clear();
     skinned_entities_.clear();
+    cluster_resources_.clear();
     scene.forEachEntity([&](life::Handle<scene::Entity> handle, const scene::Entity& entity) {
         appendCachedItem(entity, handle);
     });
@@ -353,6 +379,7 @@ RendererStats Renderer::render(rhi::CommandList& commands, rhi::Extent2D extent,
                 continue;
             }
             DrawItem item{};
+            item.handle_ = cached.handle_;
             const MeshComponent* mesh_component = cached.mesh_component_;
             item.mesh_ = mesh_component->mesh_.get();
             item.material_ = cached.material_;
@@ -428,6 +455,7 @@ RendererStats Renderer::render(rhi::CommandList& commands, rhi::Extent2D extent,
             mesh_component->material_ != nullptr ? mesh_component->material_.get()
                                                  : &default_material_;
         DrawItem item{};
+        item.handle_ = handle;
         item.mesh_ = mesh_component->mesh_.get();
         item.material_ = material;
         item.model_ = entity.transform().matrix();
@@ -1628,6 +1656,10 @@ static_assert(sizeof(ShadowPushConstants) == 128, "阴影推送常量必须为 1
 
 void Renderer::drawClusterItems(rhi::CommandList& commands, const Frustum& view_frustum,
                                 RendererStats& stats) {
+    if (gpu_cluster_culling_ && cluster_cull_pipeline_ != nullptr) {
+        drawClusterItemsGpu(commands, view_frustum, stats);
+        return;
+    }
     rhi::Buffer* indirect = cluster_indirect_buffers_[device_.frameSlot()].get();
     bool bound = false;
     ShadingModel bound_model = ShadingModel::Lambert;
@@ -1695,6 +1727,146 @@ void Renderer::drawClusterItems(rhi::CommandList& commands, const Frustum& view_
         indirect->updateRange(std::as_bytes(std::span(cluster_commands_)), 0);
         commands.drawIndexedIndirect(
             *indirect, 0, static_cast<std::uint32_t>(cluster_commands_.size()),
+            static_cast<std::uint32_t>(sizeof(ClusterIndirectCommand)));
+        ++stats.draw_calls_;
+        ++stats.opaque_;
+    }
+}
+
+
+Renderer::ClusterGpuResources& Renderer::ensureClusterResources(
+    life::Handle<scene::Entity> handle, const MeshComponent& component) {
+    ClusterGpuResources& resources = cluster_resources_[handle];
+    const std::size_t cluster_count = component.clusters_.size();
+    if (resources.clusters_ != nullptr && resources.cluster_count_ == cluster_count &&
+        resources.mesh_ == component.mesh_.get()) {
+        return resources;
+    }
+    std::vector<GpuCluster> clusters;
+    clusters.reserve(cluster_count);
+    for (const MeshCluster& cluster : component.clusters_) {
+        clusters.push_back(GpuCluster{glm::vec4(cluster.bounds_center_, cluster.bounds_radius_),
+                                      glm::uvec4(cluster.first_index_, cluster.index_count_, 0,
+                                                 0)});
+    }
+    rhi::BufferDesc cluster_desc{};
+    cluster_desc.usage_ = rhi::BufferUsage::Storage;
+    cluster_desc.data_ = std::as_bytes(std::span(clusters));
+    resources.clusters_ = device_.createBuffer(cluster_desc);
+
+    std::vector<std::uint32_t> commands(cluster_count * 5, 0);
+    rhi::BufferDesc command_desc{};
+    command_desc.usage_ = rhi::BufferUsage::Storage;
+    command_desc.data_ = std::as_bytes(std::span(commands));
+    command_desc.dynamic_ = true;  // 调试读回/主机可写
+    resources.commands_ = device_.createBuffer(command_desc);
+
+    const std::uint32_t zero = 0;
+    rhi::BufferDesc count_desc{};
+    count_desc.usage_ = rhi::BufferUsage::Storage;
+    count_desc.data_ = std::as_bytes(std::span(&zero, 1));
+    count_desc.dynamic_ = true;
+    resources.count_ = device_.createBuffer(count_desc);
+
+    resources.cluster_count_ = cluster_count;
+    resources.mesh_ = component.mesh_.get();
+    return resources;
+}
+
+std::uint32_t Renderer::debugClusterVisibleCount(life::Handle<scene::Entity> handle) {
+    const auto it = cluster_resources_.find(handle);
+    if (it == cluster_resources_.end() || it->second.count_ == nullptr) {
+        return 0;
+    }
+    std::uint32_t count = 0;
+    it->second.count_->readRange(std::as_writable_bytes(std::span(&count, 1)), 0);
+    return count;
+}
+
+void Renderer::drawClusterItemsGpu(rhi::CommandList& commands, const Frustum& view_frustum,
+                                   RendererStats& stats) {
+    std::vector<const DrawItem*> items;
+    for (const DrawItem& item : opaque_items_) {
+        if (item.cluster_component_ != nullptr && !item.cluster_component_->clusters_.empty()) {
+            items.push_back(&item);
+            stats.cluster_total_ +=
+                static_cast<std::uint32_t>(item.cluster_component_->clusters_.size());
+        }
+    }
+    if (items.empty()) {
+        return;
+    }
+    if (items.size() > kMaxGpuClusterEntities) {
+        // 超出预分配描述符集槽位：本帧回退 CPU 逐簇剔除
+        gpu_cluster_culling_ = false;
+        drawClusterItems(commands, view_frustum, stats);
+        gpu_cluster_culling_ = true;
+        return;
+    }
+
+    // 视锥平面上传（所有实体共享）
+    rhi::Buffer& planes = *cluster_planes_buffers_[device_.frameSlot()];
+    const std::array<glm::vec4, 6> plane_data = view_frustum.planes_;
+    planes.updateRange(std::as_bytes(std::span(plane_data)), 0);
+
+    // 第一遍：GPU 剔除（每实体独立描述符集槽位，避免录制中互相覆盖）
+    commands.bindComputePipeline(*cluster_cull_pipeline_);
+    std::uint32_t slot = 0;
+    for (const DrawItem* item : items) {
+        ClusterGpuResources& resources =
+            ensureClusterResources(item->handle_, *item->cluster_component_);
+        const std::uint32_t zero = 0;
+        resources.count_->updateRange(std::as_bytes(std::span(&zero, 1)), 0);
+        commands.bindComputeStorageBuffer(*resources.clusters_, 0, slot);
+        commands.bindComputeStorageBuffer(planes, 1, slot);
+        commands.bindComputeStorageBuffer(*resources.commands_, 2, slot);
+        commands.bindComputeStorageBuffer(*resources.count_, 3, slot);
+        commands.pushConstants(&item->model_, static_cast<std::uint32_t>(sizeof(glm::mat4)));
+        commands.dispatch(1, 1, 1);
+        ++slot;
+    }
+    commands.computeBarrier();
+
+    // 第二遍：按材质状态绘制（可见数量由 GPU 计数决定）
+    bool bound = false;
+    ShadingModel bound_model = ShadingModel::Lambert;
+    bool bound_double = false;
+    for (const DrawItem* item : items) {
+        ClusterGpuResources& resources = cluster_resources_[item->handle_];
+        if (!bound || item->material_->shading_ != bound_model ||
+            item->material_->double_sided_ != bound_double) {
+            bound_model = item->material_->shading_;
+            bound_double = item->material_->double_sided_;
+            bindPipeline(commands, bound_model, /*transparent=*/false, bound_double);
+            bound = true;
+        }
+        PushConstants push = makePushConstants(*item->material_, item->model_);
+        Texture* probe_cube = nullptr;
+        if (item->material_->shading_ == ShadingModel::Pbr) {
+            probe_cube = selectProbeCube(glm::vec3(item->model_[3]));
+            push.params2_.w = probe_cube != nullptr ? 1.0f : 0.0f;
+        }
+        commands.pushConstants(&push, static_cast<std::uint32_t>(sizeof(push)));
+        bindMaterialTextures(commands, *item->material_);
+        if (item->material_->shading_ == ShadingModel::Pbr) {
+            commands.bindTexture(probe_cube != nullptr ? probe_cube->rhiTexture()
+                                                       : probe_fallback_cube_->rhiTexture(),
+                                 rhi::TextureSlot::Probe);
+        }
+        if (!environment_probes_.empty()) {
+            const auto [radiance, irradiance] = selectEnvironment(glm::vec3(item->model_[3]));
+            if (radiance != nullptr) {
+                commands.bindTexture(radiance->rhiTexture(), rhi::TextureSlot::Environment);
+            }
+            if (irradiance != nullptr) {
+                commands.bindTexture(irradiance->rhiTexture(), rhi::TextureSlot::Irradiance);
+            }
+        }
+        commands.bindVertexBuffer(item->mesh_->vertexBuffer());
+        commands.bindIndexBuffer(item->mesh_->indexBuffer());
+        commands.drawIndexedIndirectCount(
+            *resources.commands_, 0, *resources.count_, 0,
+            static_cast<std::uint32_t>(resources.cluster_count_),
             static_cast<std::uint32_t>(sizeof(ClusterIndirectCommand)));
         ++stats.draw_calls_;
         ++stats.opaque_;
