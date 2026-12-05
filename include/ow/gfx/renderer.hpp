@@ -333,6 +333,7 @@ private:
     static constexpr std::size_t kLargeSceneThreshold = 5000;
     struct CachedItem {
         life::Handle<scene::Entity> handle_{};
+        const scene::Entity* entity_ = nullptr;  // 实体存活期间稳定（revision 保证）
         const MeshComponent* mesh_component_ = nullptr;
         const Material* material_ = nullptr;
         glm::mat4 model_{1.0f};

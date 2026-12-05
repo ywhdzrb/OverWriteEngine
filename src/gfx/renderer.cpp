@@ -147,15 +147,27 @@ RendererStats Renderer::render(rhi::CommandList& commands, rhi::Extent2D extent,
         collect_cache_entity_count_ == scene_entity_count;
     if (use_collect_cache) {
         for (const CachedItem& cached : collect_cache_) {
-            const float distance = glm::length(glm::vec3(cached.model_[3]) - camera_position);
-            if (!view_frustum.intersectsSphere(cached.world_center_, cached.world_radius_)) {
+            // 动态支持：每帧从实体重读 Transform（矩阵/包围球），组件指针与网格不变
+            if (cached.entity_ == nullptr) {
+                continue;
+            }
+            const glm::mat4 model = cached.entity_->transform().matrix();
+            const Mesh& cached_mesh = *cached.mesh_component_->mesh_;
+            const glm::vec3 world_center =
+                glm::vec3(model * glm::vec4(cached_mesh.boundsCenter(), 1.0f));
+            const float world_scale =
+                std::max({glm::length(glm::vec3(model[0])), glm::length(glm::vec3(model[1])),
+                          glm::length(glm::vec3(model[2]))});
+            const float distance = glm::length(glm::vec3(model[3]) - camera_position);
+            if (!view_frustum.intersectsSphere(world_center,
+                                               cached_mesh.boundsRadius() * world_scale)) {
                 ++stats.culled_;
                 continue;
             }
             DrawItem item{};
             item.mesh_ = cached.mesh_component_->mesh_.get();
             item.material_ = cached.material_;
-            item.model_ = cached.model_;
+            item.model_ = model;
             item.distance_ = distance;
             Mesh* second_mesh = nullptr;
             const MeshComponent* mesh_component = cached.mesh_component_;
@@ -200,7 +212,7 @@ RendererStats Renderer::render(rhi::CommandList& commands, rhi::Extent2D extent,
         }
     } else {
         collect_cache_.clear();
-        scene.forEachEntity([&](life::Handle<scene::Entity>, const scene::Entity& entity) {
+        scene.forEachEntity([&](life::Handle<scene::Entity> handle, const scene::Entity& entity) {
         if (!entity.visible()) {
             return;
         }
@@ -265,7 +277,7 @@ RendererStats Renderer::render(rhi::CommandList& commands, rhi::Extent2D extent,
         // 大场景：缓存未视锥的实体快照（供后续帧复用）
         if (scene_entity_count >= kLargeSceneThreshold) {
             collect_cache_.push_back(CachedItem{
-                {}, mesh_component, material, item.model_, world_center,
+                handle, &entity, mesh_component, material, item.model_, world_center,
                 mesh_component->mesh_->boundsRadius() * world_scale});
         }
         if (!view_frustum.intersectsSphere(

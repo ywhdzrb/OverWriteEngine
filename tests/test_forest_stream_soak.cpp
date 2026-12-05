@@ -211,6 +211,7 @@ int main() {
         depth_desc.format_ = ow::rhi::RenderTargetFormat::Depth32Float;
         const auto depth_target = device->createRenderTarget(depth_desc);
 
+        const bool moving_entities = std::getenv("OW_FOREST_MOVING") != nullptr;
         const auto render_frame = [&](int frame_index) {
             const int active_cell = (frame_index / kSwitchInterval) % g_cells;
             const glm::vec3 cell_center(static_cast<float>(active_cell) * kCellSpacing, 0.0f,
@@ -218,6 +219,15 @@ int main() {
             camera.setPosition(cell_center + glm::vec3(0.0f, 30.0f, 60.0f));
             camera.setTarget(cell_center + glm::vec3(0.0f, 5.0f, 0.0f));
             renderer.setTime(static_cast<float>(frame_index) * 0.016f);
+            if (moving_entities) {
+                // 模拟动态大场景：每帧移动约 1/10 实体（Transform 变化，场景无增删）
+                scene.forEachEntity([&](ow::life::Handle<ow::scene::Entity> handle,
+                                        ow::scene::Entity& entity) {
+                    if (handle.index % 10 == 0) {
+                        entity.transform().position_.x += 0.01f;
+                    }
+                });
+            }
             // load 默认 125 覆盖相邻 2 块；10 万同时用 OW_FOREST_LOAD_RADIUS=1000
             streamer.update(camera.position(), g_load_radius, 220.0f,
                             g_load_radius + 25.0f);
@@ -294,8 +304,12 @@ int main() {
         check(last_stats.draw_calls_ > 0 && last_stats.draw_calls_ <= 200,
               "森林流送 draw call <= 200（实例化/合并生效）");
         check(last_stats.opaque_ >= 3000, "流送实体大量参与渲染（opaque 千级+）");
-        // 10 万同时（load 2000）走大场景 collect 缓存，预算收紧到 300ms
-        const double frame_budget = g_load_radius > 500.0f ? 300.0 : 250.0;
+        // 10 万同时（load 2000）：静态缓存预算 300ms；动态（OW_FOREST_MOVING）
+        // 每帧 10 万 Transform 重读 + 视锥/LOD/组装，预算 400ms
+        double frame_budget = g_load_radius > 500.0f ? 300.0 : 250.0;
+        if (moving_entities) {
+            frame_budget = 400.0;
+        }
         check(p95_ms < frame_budget, "森林流送帧时 p95 在预算内");
         check(rss_at_end < rss_after_warmup + 64u * 1024u * 1024u, "RSS 增长 < 64MB");
         check(gpu_at_end <= gpu_after_warmup + 1024u * 1024u, "GPU 显式分配无增长");
