@@ -177,7 +177,8 @@ foreach(shader_file shaders/object.vert shaders/object.frag shaders/skinned.vert
         shaders/compute_test.comp shaders/cluster_cull.comp shaders/hzb.comp
         shaders/storage_image_test.comp shaders/storage_image_resolve.frag
         shaders/software_raster.comp shaders/visibility_resolve.frag
-        shaders/software_raster_cluster.comp)
+        shaders/software_raster_cluster.comp
+        shaders/raster_compare.vert shaders/raster_compare.frag)
     get_filename_component(shader_name ${shader_file} NAME)
     set(spirv_file ${OW_SHADER_DIR}/${shader_name}.spv)
     add_custom_command(
@@ -470,6 +471,14 @@ if(BUILD_TESTING)
         OW_SHADER_DIR="${OW_SHADER_DIR}"
     )
     add_test(NAME test_cluster_cull_gpu COMMAND test_cluster_cull_gpu)
+
+    add_executable(test_software_raster_hw tests/test_software_raster_hw.cpp)
+    target_link_libraries(test_software_raster_hw PRIVATE ow_engine)
+    target_compile_options(test_software_raster_hw PRIVATE ${OW_WARNINGS})
+    target_compile_definitions(test_software_raster_hw PRIVATE
+        OW_SHADER_DIR="${OW_SHADER_DIR}"
+    )
+    add_test(NAME test_software_raster_hw COMMAND test_software_raster_hw)
 
     add_executable(test_software_raster_depth tests/test_software_raster_depth.cpp)
     target_link_libraries(test_software_raster_depth PRIVATE ow_engine)
