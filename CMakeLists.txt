@@ -106,6 +106,7 @@ add_library(ow_engine STATIC
     src/gfx/mesh.cpp
     src/gfx/clusterized_mesh.cpp
     src/gfx/sdf.cpp
+    src/gfx/sdf_clipmap.cpp
     src/gfx/gi_pass.cpp
     src/gfx/gi_temporal.cpp
     src/gfx/skinned_mesh.cpp
@@ -479,6 +480,11 @@ if(BUILD_TESTING)
     target_compile_definitions(test_mrt PRIVATE
         OW_SHADER_DIR="${OW_SHADER_DIR}"
     )
+    add_executable(test_sdf_clipmap tests/test_sdf_clipmap.cpp)
+    target_link_libraries(test_sdf_clipmap PRIVATE ow_engine)
+    target_compile_options(test_sdf_clipmap PRIVATE ${OW_WARNINGS})
+    ow_test(test_sdf_clipmap test_sdf_clipmap)
+
     add_executable(test_sdf_incremental tests/test_sdf_incremental.cpp)
     target_link_libraries(test_sdf_incremental PRIVATE ow_engine)
     target_compile_options(test_sdf_incremental PRIVATE ${OW_WARNINGS})
