@@ -1113,6 +1113,188 @@ int main() {
                         lower_red);
         }
 
+        // 地形 splat：splat 图左列权重 0（底层绿）、右列权重 1（层1红）
+        {
+            const auto make_solid_texture = [&](glm::u8vec4 color) {
+                std::vector<std::byte> texels(4 * 4 * 4);
+                for (std::size_t i = 0; i < texels.size(); i += 4) {
+                    texels[i + 0] = static_cast<std::byte>(color.r);
+                    texels[i + 1] = static_cast<std::byte>(color.g);
+                    texels[i + 2] = static_cast<std::byte>(color.b);
+                    texels[i + 3] = std::byte{255};
+                }
+                return ow::gfx::Texture::create(
+                    *device, std::span<const std::byte>(texels.data(), texels.size()), 4, 4);
+            };
+            const auto layer1_texture = make_solid_texture(glm::u8vec4(255, 0, 0, 255));
+            const auto layer2_texture = make_solid_texture(glm::u8vec4(0, 0, 255, 255));
+            // 8x8 权重图：左 4 列为 0、右 4 列为 255（减少线性过滤的边界插值）
+            std::vector<std::byte> splat_texels(8 * 8 * 4);
+            for (int y = 0; y < 8; ++y) {
+                for (int x = 0; x < 8; ++x) {
+                    const std::size_t offset = (static_cast<std::size_t>(y) * 8 + x) * 4;
+                    const std::uint8_t weight = x < 4 ? 0 : 255;
+                    splat_texels[offset + 0] = static_cast<std::byte>(weight);
+                    splat_texels[offset + 1] = std::byte{0};
+                    splat_texels[offset + 2] = std::byte{0};
+                    splat_texels[offset + 3] = std::byte{255};
+                }
+            }
+            const auto splat_texture = ow::gfx::Texture::create(
+                *device, std::span<const std::byte>(splat_texels.data(), splat_texels.size()),
+                8, 8);
+
+            const auto terrain_mesh = ow::gfx::Mesh::createPlane(*device, 20.0f);
+            const auto terrain_material = std::make_shared<ow::gfx::Material>();
+            terrain_material->base_color_ = glm::vec3(0.1f, 0.8f, 0.1f);
+            terrain_material->terrain_splat_ = true;
+            terrain_material->layer1_ = layer1_texture;
+            terrain_material->layer2_ = layer2_texture;
+            terrain_material->splat_map_ = splat_texture;
+            ow::scene::Scene terrain_scene;
+            {
+                const auto handle = terrain_scene.createEntity();
+                ow::scene::Entity* entity = terrain_scene.getEntity(handle);
+                entity->transform().position_ = glm::vec3(0.0f);
+                entity->transform().scale_ = glm::vec3(1.0f);
+                entity->add<ow::gfx::MeshComponent>(terrain_mesh, terrain_material, "ground",
+                                                    "ground");
+            }
+            ow::gfx::Camera terrain_camera;
+            terrain_camera.setPerspective(45.0f, 0.1f, 100.0f);
+            terrain_camera.setAspectRatio(1.0f);
+            terrain_camera.setPosition({0.0f, 6.0f, 8.0f});
+            terrain_camera.setTarget({0.0f, 0.0f, 0.0f});
+            device->beginFrame();
+            ow::rhi::RenderTarget* targets[] = {color_target.get()};
+            ow::rhi::RenderPassDesc pass{};
+            pass.color_targets_ = targets;
+            pass.depth_target_ = depth_target.get();
+            pass.clear_color_ = {.red_ = 0.05f, .green_ = 0.06f, .blue_ = 0.08f, .alpha_ = 1.0f};
+            device->commandList().beginPass(pass);
+            (void)renderer.render(device->commandList(), {256, 256}, terrain_scene,
+                                  terrain_camera);
+            device->commandList().endPass();
+            device->endFrame();
+            device->waitIdle();
+            device->readTexture(*color_target, pixels);
+            const auto terrain_pixel = [&](int x, int y) {
+                const std::size_t index = (static_cast<std::size_t>(y) * 256 + x) * 4;
+                return std::array<int, 3>{static_cast<int>(pixels[index]),
+                                          static_cast<int>(pixels[index + 1]),
+                                          static_cast<int>(pixels[index + 2])};
+            };
+            const auto left = terrain_pixel(40, 150);
+            const auto right = terrain_pixel(216, 150);
+            check(left[1] > left[0] + 40 && left[1] > left[2] + 40,
+                  "地形 splat 左半显示底层绿色");
+            check(right[0] > right[1] + 40 && right[0] > right[2] + 40,
+                  "地形 splat 右半显示层1红色");
+            std::printf("[OK] render_smoke 地形 splat：左(%d,%d,%d) 右(%d,%d,%d)\n", left[0],
+                        left[1], left[2], right[0], right[1], right[2]);
+        }
+
+        // PBR reflectivity 防回归：同一探针环境下 reflectivity 0/1 的镜面反射应不同
+        // （params2.y 曾被 LOD fade 覆盖为 -1，镜面项变负；漫反射会掩盖该问题）
+        {
+            std::vector<std::byte> reflect_checker(8 * 8 * 4);
+            for (int y = 0; y < 8; ++y) {
+                for (int x = 0; x < 8; ++x) {
+                    const std::size_t offset = (static_cast<std::size_t>(y) * 8 + x) * 4;
+                    const std::uint8_t value = ((x + y) % 2 == 0) ? 255 : 0;
+                    reflect_checker[offset + 0] = static_cast<std::byte>(value);
+                    reflect_checker[offset + 1] = static_cast<std::byte>(value);
+                    reflect_checker[offset + 2] = static_cast<std::byte>(value);
+                    reflect_checker[offset + 3] = std::byte{255};
+                }
+            }
+            const auto reflect_texture = ow::gfx::Texture::create(
+                *device,
+                std::span<const std::byte>(reflect_checker.data(), reflect_checker.size()), 8,
+                8);
+            ow::scene::Scene reflect_scene;
+            const auto reflect_material = std::make_shared<ow::gfx::Material>();
+            reflect_material->albedo_ = reflect_texture;
+            reflect_material->base_color_ = glm::vec3(1.0f);
+            reflect_material->double_sided_ = true;
+            {
+                const auto handle = reflect_scene.createEntity();
+                ow::scene::Entity* entity = reflect_scene.getEntity(handle);
+                entity->transform().scale_ = glm::vec3(200.0f);
+                entity->add<ow::gfx::MeshComponent>(cube, reflect_material, "cube", "red");
+            }
+            ow::rhi::RenderTargetDesc reflect_color_desc{};
+            reflect_color_desc.size_ = {128, 128};
+            reflect_color_desc.format_ = ow::rhi::RenderTargetFormat::Bgra8Srgb;
+            const auto reflect_color = device->createRenderTarget(reflect_color_desc);
+            ow::rhi::RenderTargetDesc reflect_depth_desc{};
+            reflect_depth_desc.size_ = {128, 128};
+            reflect_depth_desc.format_ = ow::rhi::RenderTargetFormat::Depth32Float;
+            const auto reflect_depth = device->createRenderTarget(reflect_depth_desc);
+            const auto reflect_probe = renderer.captureEnvironmentProbe(
+                reflect_scene, glm::vec3(0.0f), *reflect_color, *reflect_depth, 128);
+
+            const auto make_reflect_sphere = [&](float x, float reflectivity) {
+                const auto mat = std::make_shared<ow::gfx::Material>();
+                mat->shading_ = ow::gfx::ShadingModel::Pbr;
+                mat->base_color_ = glm::vec3(0.05f);
+                mat->metallic_ = 1.0f;
+                mat->roughness_ = 0.1f;
+                mat->reflectivity_ = reflectivity;
+                const auto handle = reflect_scene.createEntity();
+                ow::scene::Entity* entity = reflect_scene.getEntity(handle);
+                entity->transform().position_ = glm::vec3(x, 0.0f, 0.0f);
+                entity->add<ow::gfx::MeshComponent>(cube, mat, "cube", "red");
+            };
+            make_reflect_sphere(-1.5f, 0.0f);
+            make_reflect_sphere(1.5f, 1.0f);
+            renderer.addEnvironmentProbe({.position_ = {0.0f, 0.0f, 0.0f},
+                                          .radius_ = 10.0f,
+                                          .radiance_ = reflect_probe,
+                                          .irradiance_ = reflect_probe,
+                                          .cube_ = true});
+            ow::gfx::Camera reflect_camera;
+            reflect_camera.setPerspective(45.0f, 0.1f, 100.0f);
+            reflect_camera.setAspectRatio(1.0f);
+            reflect_camera.setPosition({0.0f, 0.0f, 6.0f});
+            reflect_camera.setTarget({0.0f, 0.0f, 0.0f});
+            device->beginFrame();
+            ow::rhi::RenderTarget* targets[] = {color_target.get()};
+            ow::rhi::RenderPassDesc pass{};
+            pass.color_targets_ = targets;
+            pass.depth_target_ = depth_target.get();
+            pass.clear_depth_ = true;
+            pass.clear_color_ = {.red_ = 0.05f, .green_ = 0.06f, .blue_ = 0.08f, .alpha_ = 1.0f};
+            device->commandList().beginPass(pass);
+            (void)renderer.render(device->commandList(), {256, 256}, reflect_scene,
+                                  reflect_camera);
+            device->commandList().endPass();
+            device->endFrame();
+            device->waitIdle();
+            device->readTexture(*color_target, pixels);
+            renderer.clearEnvironmentProbes();
+            const auto reflect_region_avg = [&](int x0, int x1) {
+                long long sum = 0;
+                int count = 0;
+                for (int y = 110; y < 146; ++y) {
+                    for (int x = x0; x < x1; ++x) {
+                        const std::size_t index = (static_cast<std::size_t>(y) * 256 + x) * 4;
+                        sum += static_cast<int>(pixels[index]) +
+                               static_cast<int>(pixels[index + 1]) +
+                               static_cast<int>(pixels[index + 2]);
+                        ++count;
+                    }
+                }
+                return count > 0 ? sum / count : 0;
+            };
+            const long long no_reflect = reflect_region_avg(70, 106);
+            const long long full_reflect = reflect_region_avg(150, 186);
+            check(full_reflect > no_reflect + 30,
+                  "reflectivity 1 的镜面反射明显强于 reflectivity 0（params2.y 未被覆盖）");
+            std::printf("[OK] render_smoke reflectivity 防回归：无反射=%lld 全反射=%lld\n",
+                        no_reflect, full_reflect);
+        }
+
         // 透明实例：2 个重叠的半透明红色立方体，像素应为背景与物体色的混合
         {
             ow::scene::Scene transparent_scene;
