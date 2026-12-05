@@ -656,7 +656,7 @@ if(BUILD_TESTING)
     # 示例自动化冒烟：启动 60 帧后自动退出，断言无崩溃（需要显示环境）
     ow_test(test_example_first_person ow_first_person --frames 60 --no-validation)
     ow_test(test_example_forest_demo ow_forest_demo --frames 60 --no-validation)
-    ow_test(test_example_gi_demo ow_gi_demo --frames 60 --no-validation)
+    ow_test(test_example_gi_demo ow_gi_demo --frames 240 --no-validation)
     set_tests_properties(test_example_first_person test_example_forest_demo
         test_example_gi_demo PROPERTIES
         TIMEOUT 180

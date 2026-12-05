@@ -8,10 +8,12 @@
 // 运行方式：ctest --test-dir build -R test_gi_pass --output-on-failure
 
 #include <algorithm>
+#include <cmath>
 #include <cstddef>
 #include <cstdio>
 #include <cstring>
 #include <fstream>
+#include <limits>
 #include <memory>
 #include <vector>
 
@@ -116,6 +118,24 @@ GeometryData makeCubeData() {
 glm::vec3 reconstructWorld(const glm::mat4& inv_view_projection, float u, float v, float depth) {
     glm::vec4 clip = inv_view_projection * glm::vec4(u * 2.0f - 1.0f, v * 2.0f - 1.0f, depth, 1.0f);
     return glm::vec3(clip) / clip.w;
+}
+
+// IEEE 754 binary16 → float（Rgba16Float 读回）
+float halfToFloat(std::uint16_t half) {
+    const std::uint32_t sign = (half >> 15U) & 1U;
+    const std::uint32_t exponent = (half >> 10U) & 0x1FU;
+    const std::uint32_t mantissa = half & 0x3FFU;
+    float value = 0.0f;
+    if (exponent == 0U) {
+        value = std::ldexp(static_cast<float>(mantissa), -24);
+    } else if (exponent == 31U) {
+        value = mantissa == 0U ? std::numeric_limits<float>::infinity()
+                               : std::numeric_limits<float>::quiet_NaN();
+    } else {
+        value = std::ldexp(static_cast<float>(mantissa | 0x400U),
+                           static_cast<int>(exponent) - 25);
+    }
+    return sign != 0U ? -value : value;
 }
 
 } // namespace
@@ -276,15 +296,25 @@ int main() {
         check(near_cube_pixels.size() > 100, "选中足够的红盒附近像素");
 
         // 1. 地面 GI 非零 + 红盒附近偏红
+        // 场景颜色目标仍是 8 位；GI 累积目标是 Rgba16Float
         const auto channel = [](const std::vector<std::byte>& pixels, std::uint32_t index,
                                 int c) {
             return static_cast<double>(pixels[index * 4U + static_cast<std::size_t>(c)]);
         };
+        const auto giChannel = [](const std::vector<std::byte>& pixels, std::uint32_t index,
+                                  int c) {
+            std::uint16_t raw = 0;
+            std::memcpy(&raw,
+                        pixels.data() + static_cast<std::size_t>(index) * 8U +
+                            static_cast<std::size_t>(c) * 2U,
+                        sizeof(raw));
+            return static_cast<double>(halfToFloat(raw)) * 255.0;  // 与旧 8 位阈值可比
+        };
         const std::vector<std::byte>& converged = accumulated_frames.back();
         double mean_luminance = 0.0;
         for (std::uint32_t index : ground_pixels) {
-            mean_luminance += (channel(converged, index, 0) + channel(converged, index, 1) +
-                               channel(converged, index, 2)) / 3.0;
+            mean_luminance += (giChannel(converged, index, 0) + giChannel(converged, index, 1) +
+                               giChannel(converged, index, 2)) / 3.0;
         }
         mean_luminance /= static_cast<double>(ground_pixels.size());
         std::printf("[INFO] 地面 GI 平均亮度=%.2f\n", mean_luminance);
@@ -293,8 +323,8 @@ int main() {
         double near_red = 0.0;
         double near_green = 0.0;
         for (std::uint32_t index : near_cube_pixels) {
-            near_red += channel(converged, index, 0);
-            near_green += channel(converged, index, 1);
+            near_red += giChannel(converged, index, 0);
+            near_green += giChannel(converged, index, 1);
         }
         near_red /= static_cast<double>(near_cube_pixels.size());
         near_green /= static_cast<double>(near_cube_pixels.size());
@@ -308,7 +338,7 @@ int main() {
                 double sum = 0.0;
                 double sum_sq = 0.0;
                 for (int frame = 8; frame < kFrames; ++frame) {
-                    const double value = channel(frames[frame], index, 0);
+                    const double value = giChannel(frames[frame], index, 0);
                     sum += value;
                     sum_sq += value * value;
                 }
@@ -357,9 +387,9 @@ int main() {
             double mean1 = 0.0;
             double mean3 = 0.0;
             for (std::uint32_t index : ground_pixels) {
-                mean1 += (channel(gi1, index, 0) + channel(gi1, index, 1) + channel(gi1, index, 2)) /
+                mean1 += (giChannel(gi1, index, 0) + giChannel(gi1, index, 1) + giChannel(gi1, index, 2)) /
                          3.0;
-                mean3 += (channel(gi3, index, 0) + channel(gi3, index, 1) + channel(gi3, index, 2)) /
+                mean3 += (giChannel(gi3, index, 0) + giChannel(gi3, index, 1) + giChannel(gi3, index, 2)) /
                          3.0;
             }
             mean1 /= static_cast<double>(ground_pixels.size());
@@ -487,7 +517,7 @@ int main() {
             double total = 0.0;
             for (std::uint32_t index : compare_pixels) {
                 for (int c = 0; c < 3; ++c) {
-                    total += std::abs(channel(result, index, c) - channel(raw, index, c));
+                    total += std::abs(giChannel(result, index, c) - giChannel(raw, index, c));
                 }
             }
             return total / (static_cast<double>(compare_pixels.size()) * 3.0);
@@ -505,8 +535,8 @@ int main() {
             double mean_sum = 0.0;
             double mean_sq = 0.0;
             int soak_samples = 0;
-            int saturated_pixels = 0;
-            int max_value = 0;
+            int non_finite = 0;
+            double max_value = 0.0;
             for (int i = 0; i < kSoakFrames; ++i) {
                 const float angle = 0.02f * static_cast<float>(i + 1);
                 camera.setPosition({std::sin(angle) * 4.5f, 2.4f, std::cos(angle) * 4.5f});
@@ -518,13 +548,12 @@ int main() {
                 double frame_sum = 0.0;
                 for (std::uint32_t index = 0; index < kSize * kSize; ++index) {
                     for (int c = 0; c < 3; ++c) {
-                        const int value = static_cast<int>(
-                            output.accumulated_[index * 4U + static_cast<std::size_t>(c)]);
-                        frame_sum += static_cast<double>(value);
-                        max_value = std::max(max_value, value);
-                        if (value >= 255) {
-                            ++saturated_pixels;
+                        const double value = giChannel(output.accumulated_, index, c);
+                        if (!std::isfinite(value)) {
+                            ++non_finite;
                         }
+                        frame_sum += value;
+                        max_value = std::max(max_value, value);
                     }
                 }
                 const double frame_mean = frame_sum / (static_cast<double>(kSize) * kSize * 3.0);
@@ -534,11 +563,79 @@ int main() {
             }
             const double mean = mean_sum / static_cast<double>(soak_samples);
             const double variance = mean_sq / static_cast<double>(soak_samples) - mean * mean;
-            std::printf("[INFO] 轨道 soak：%d 帧，末段均值=%.3f 均值方差=%.5f 最大像素=%d 饱和=%d\n",
-                        kSoakFrames, mean, variance, max_value, saturated_pixels);
+            std::printf("[INFO] 轨道 soak：%d 帧，末段均值=%.3f 均值方差=%.5f 最大像素=%.1f 非有限=%d\n",
+                        kSoakFrames, mean, variance, max_value, non_finite);
             check(mean > 0.5 && mean < 40.0, "轨道 soak 期间 GI 均值保持有界");
             check(variance < 1.0, "轨道 soak 末段帧间均值稳定");
-            check(saturated_pixels == 0 && max_value < 255, "轨道 soak 无饱和/发散像素");
+            check(non_finite == 0 && max_value < 4.0 * 255.0, "轨道 soak 无 NaN/发散（HDR 三次反弹上限）");
+        }
+
+        // 7. HDR 炉膛：封闭白盒内间接光约等于反弹次数（3.0），8 位目标会钳到 1.0
+        {
+            GeometryData furnace_geometry = makeCubeData();
+            for (std::size_t i = 0; i + 2 < furnace_geometry.indices_.size(); i += 3) {
+                std::swap(furnace_geometry.indices_[i + 1], furnace_geometry.indices_[i + 2]);
+            }
+            const glm::mat4 furnace_transform = glm::scale(glm::mat4(1.0f), glm::vec3(3.0f));
+            const glm::vec3 furnace_min{-2.0f};
+            const glm::vec3 furnace_max{2.0f};
+            const gfx::SdfMeshInstance furnace_instances[] = {
+                {furnace_geometry.vertices_, furnace_geometry.indices_, furnace_transform,
+                 glm::vec3(1.0f)}};
+            const gfx::SdfVolume furnace_volume =
+                gfx::buildSceneSdf(furnace_instances, furnace_min, furnace_max, 32);
+            rhi::TextureDesc furnace_sdf_desc{};
+            furnace_sdf_desc.size_ = {32, 32};
+            furnace_sdf_desc.format_ = rhi::TextureFormat::Rgba32Float;
+            furnace_sdf_desc.pixels_ = std::as_bytes(std::span(furnace_volume.pixels_));
+            furnace_sdf_desc.volume_ = true;
+            furnace_sdf_desc.depth_ = 32;
+            furnace_sdf_desc.generateMipmaps_ = false;
+            const auto furnace_sdf = device->createTexture(furnace_sdf_desc);
+
+            scene::Scene furnace_scene;
+            const auto furnace_mesh = std::make_shared<gfx::Mesh>(
+                *device, furnace_geometry.vertices_, furnace_geometry.indices_);
+            auto furnace_material = std::make_shared<gfx::Material>();
+            furnace_material->base_color_ = glm::vec3(1.0f);
+            furnace_material->double_sided_ = true;
+            const auto furnace_entity = furnace_scene.createEntity();
+            furnace_scene.getEntity(furnace_entity)
+                ->add<gfx::MeshComponent>(furnace_mesh, furnace_material, "furnace", "furnace");
+            furnace_scene.getEntity(furnace_entity)->transform().scale_ = glm::vec3(3.0f);
+
+            gfx::Camera furnace_camera;
+            furnace_camera.setPerspective(60.0f, 0.1f, 20.0f);
+            furnace_camera.setAspectRatio(1.0f);
+            furnace_camera.setPosition({0.0f, 0.0f, 0.0f});
+            furnace_camera.setTarget({0.0f, 0.0f, -1.0f});
+
+            gfx::GiPass furnace_gi(*device, OW_SHADER_DIR, {kSize, kSize});
+            device->beginFrame();
+            {
+                rhi::CommandList& cmd = device->commandList();
+                rhi::RenderTarget* targets[] = {color_target.get()};
+                rhi::RenderPassDesc pass_desc{};
+                pass_desc.color_targets_ = targets;
+                pass_desc.depth_target_ = depth_target.get();
+                pass_desc.clear_color_ = {.red_ = 0.0f, .green_ = 0.0f, .blue_ = 0.0f,
+                                          .alpha_ = 1.0f};
+                cmd.beginPass(pass_desc);
+                (void)renderer.render(cmd, {kSize, kSize}, furnace_scene, furnace_camera);
+                cmd.endPass();
+                furnace_gi.render(cmd, *depth_target, *furnace_sdf, furnace_min,
+                                  furnace_max - furnace_min,
+                                  furnace_camera.projectionMatrix() * furnace_camera.viewMatrix(),
+                                  furnace_camera.position());
+            }
+            device->endFrame();
+            device->waitIdle();
+            const std::vector<std::byte> furnace_pixels =
+                readTextureData(*device, furnace_gi.current());
+            const std::uint32_t center_index = (kSize / 2U) * kSize + kSize / 2U;
+            const double center_gi = giChannel(furnace_pixels, center_index, 0);
+            std::printf("[INFO] 炉膛 GI R=%.1f（8 位上限 255，HDR 三次反弹期望 ~765）\n", center_gi);
+            check(center_gi > 1.5 * 255.0, "HDR GI 超过 8 位上限（消除 1.0 钳制）");
         }
 
         check(device->validationErrorCount() == 0, "无 Vulkan 验证错误");

@@ -11,12 +11,14 @@
 #include <ow/gfx/post_process.hpp>
 #include <ow/gfx/renderer.hpp>
 #include <ow/gfx/sdf.hpp>
+#include <ow/gfx/sdf_clipmap.hpp>
 #include <ow/gfx/window.hpp>
 #include <ow/input.hpp>
 #include <ow/log.hpp>
 #include <ow/rhi/rhi.hpp>
 #include <ow/rhi/vulkan.hpp>
 #include <ow/scene/scene.hpp>
+#include <ow/task.hpp>
 
 #include <glm/glm.hpp>
 #include <glm/gtc/matrix_transform.hpp>
@@ -163,7 +165,6 @@ int main(int argc, char** argv) {
     scene.getEntity(ground_entity)
         ->add<gfx::MeshComponent>(ground_mesh, ground_material, "ground", "ground");
 
-    life::Handle<scene::Entity> moving_entity;  // 蓝盒：演示动态 SDF 增量更新
     for (std::size_t i = 0; i < boxes.size(); ++i) {
         const auto mesh = std::make_shared<gfx::Mesh>(*device, boxes[i].geometry_.vertices_,
                                                       boxes[i].geometry_.indices_);
@@ -172,9 +173,6 @@ int main(int argc, char** argv) {
         const auto entity = scene.createEntity();
         scene.getEntity(entity)->add<gfx::MeshComponent>(mesh, material, "box", "box");
         scene.getEntity(entity)->transform().position_ = boxes[i].position_;
-        if (i == 2) {
-            moving_entity = entity;
-        }
     }
 
     // 场景 SDF：与渲染几何同源
@@ -186,14 +184,22 @@ int main(int argc, char** argv) {
             {box.geometry_.vertices_, box.geometry_.indices_,
              glm::translate(glm::mat4(1.0f), box.position_), box.albedo_});
     }
-    const glm::vec3 sdf_min{-12.0f};
-    const glm::vec3 sdf_max{12.0f};
-    const glm::vec3 sdf_size = sdf_max - sdf_min;
-    gfx::SdfVolume volume = gfx::buildSceneSdf(sdf_instances, sdf_min, sdf_max, 64);
+    // 大世界 SDF clipmap：固定 64^3 体积跟随相机，超过阈值时后台重建
+    TaskScheduler scheduler(2);
+    gfx::SceneSdfClipmap clipmap(scheduler, {
+                                                .resolution_ = 64,
+                                                .extent_ = 32.0f,
+                                                .recenter_fraction_ = 0.25f,
+                                            });
+    camera.setPosition({0.0f, 4.3f, 9.0f});
+    camera.setTarget({0.0f, 0.9f, 0.0f});
+    clipmap.update(camera.position(), sdf_instances);
+    clipmap.wait();
+    const gfx::SdfVolume& initial_volume = clipmap.volume();
     rhi::TextureDesc sdf_desc{};
     sdf_desc.size_ = {64, 64};
     sdf_desc.format_ = rhi::TextureFormat::Rgba32Float;
-    sdf_desc.pixels_ = std::as_bytes(std::span(volume.pixels_));
+    sdf_desc.pixels_ = std::as_bytes(std::span(initial_volume.pixels_));
     sdf_desc.volume_ = true;
     sdf_desc.depth_ = 64;
     sdf_desc.generateMipmaps_ = false;
@@ -221,6 +227,8 @@ int main(int argc, char** argv) {
     auto fps_window = start_time;
     int frames_since_log = 0;
     int frame = 0;
+    int stream_count = 0;
+    glm::vec3 last_center = clipmap.center();
 
     while (!window.closeRequested()) {
         input.beginFrame();
@@ -239,20 +247,20 @@ int main(int argc, char** argv) {
 
         const auto now = std::chrono::steady_clock::now();
         const float seconds = std::chrono::duration<float>(now - start_time).count();
-        const float angle = seconds * 0.16f;
+        // 自动测试用帧驱动（保证 60 帧内多次跨越流送阈值）；交互模式用真实时间
+        const float angle = options.frames > 0 ? static_cast<float>(frame) * 0.05f
+                                               : seconds * 0.16f;
         camera.setPosition({std::sin(angle) * 9.0f, 4.3f, std::cos(angle) * 9.0f});
         camera.setTarget({0.0f, 0.9f, 0.0f});
 
-        // 蓝盒左右移动：同步渲染实体与 SDF 实例，定期增量更新并上传体积纹理
-        const glm::vec3 moving_position{0.4f + std::sin(seconds * 1.1f) * 2.0f, 0.35f, 1.9f};
-        scene.getEntity(moving_entity)->transform().position_ = moving_position;
-        sdf_instances[3].transform_ = glm::translate(glm::mat4(1.0f), moving_position);
-        if (frame % 6 == 0) {
-            const gfx::SdfDirtyRegion dirty = gfx::updateSceneSdf(volume, sdf_instances, 3);
-            if (dirty.valid_) {
-                device->updateTexture(*sdf_texture,
-                                      std::as_bytes(std::span(volume.pixels_)));
-            }
+        // 相机移动超过阈值：应用后台重建的大世界 SDF 体积并上传纹理
+        if (clipmap.update(camera.position(), sdf_instances)) {
+            device->updateTexture(*sdf_texture,
+                                  std::as_bytes(std::span(clipmap.volume().pixels_)));
+            last_center = clipmap.center();
+            ++stream_count;
+            OW_LOG_INFO("SDF 流送 #{}：中心 ({:.1f}, {:.1f}, {:.1f})", stream_count,
+                        last_center.x, last_center.y, last_center.z);
         }
 
         if (!device->beginFrame()) {
@@ -287,7 +295,8 @@ int main(int argc, char** argv) {
         commands.endPass();
 
         // 屏幕空间路径追踪 GI：用本帧深度更新累积结果，供下一帧材质采样
-        gi_pass.render(commands, *depth_target, *sdf_texture, sdf_min, sdf_size,
+        gi_pass.render(commands, *depth_target, *sdf_texture, clipmap.volume().bounds_min_,
+                       clipmap.volume().bounds_max_ - clipmap.volume().bounds_min_,
                        camera.projectionMatrix() * camera.viewMatrix(), camera.position());
 
         post_process.prepare(commands, *color_target);
@@ -311,6 +320,22 @@ int main(int argc, char** argv) {
     }
 
     device->waitIdle();
+    clipmap.wait();
+    // 退出前把最后一个完成的体积也应用掉（保证短帧数运行也能验证流送链路）
+    if (clipmap.hasVolume() && clipmap.center() != last_center) {
+        device->updateTexture(*sdf_texture,
+                              std::as_bytes(std::span(clipmap.volume().pixels_)));
+        last_center = clipmap.center();
+        ++stream_count;
+        OW_LOG_INFO("SDF 流送 #{}（退出前应用）：中心 ({:.1f}, {:.1f}, {:.1f})", stream_count,
+                    last_center.x, last_center.y, last_center.z);
+    }
+    OW_LOG_INFO("流送统计：应用 {} 次，最后中心 ({:.1f}, {:.1f}, {:.1f})", stream_count,
+                clipmap.center().x, clipmap.center().y, clipmap.center().z);
+    if (options.frames > 0 && stream_count == 0) {
+        OW_LOG_ERROR("流送自检失败：{} 帧内没有应用新的 SDF 体积", frame);
+        return 1;
+    }
     if (device->validationErrorCount() > 0) {
         OW_LOG_ERROR("验证层上报 {} 条错误", device->validationErrorCount());
         return 1;

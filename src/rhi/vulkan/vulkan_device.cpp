@@ -184,6 +184,19 @@ VkFormat textureFormat(TextureFormat format) noexcept {
     }
 }
 
+std::size_t vkFormatPixelBytes(VkFormat format) noexcept {
+    switch (format) {
+        case VK_FORMAT_R32G32B32A32_SFLOAT:
+            return 16U;
+        case VK_FORMAT_R16G16B16A16_SFLOAT:
+            return 8U;
+        case VK_FORMAT_R32G32_UINT:
+            return 8U;
+        default:
+            return 4U;
+    }
+}
+
 std::uint32_t texturePixelBytes(TextureFormat format) noexcept {
     switch (format) {
         case TextureFormat::Rgba32Float:
@@ -2023,13 +2036,16 @@ public:
         if (is_depth && format != VK_FORMAT_D32_SFLOAT) {
             throw std::runtime_error("readTexture 深度读回仅支持 D32_SFLOAT");
         }
+        pixel_bytes = vkFormatPixelBytes(format);
         const bool bgra = !is_depth &&
                           (format == VK_FORMAT_B8G8R8A8_SRGB ||
                            format == VK_FORMAT_B8G8R8A8_UNORM);
         const bool float_volume = is_volume && format == VK_FORMAT_R32G32B32A32_SFLOAT;
-        if (!is_depth && !bgra && !float_volume && format != VK_FORMAT_R8G8B8A8_SRGB &&
-            format != VK_FORMAT_R8G8B8A8_UNORM) {
-            throw std::runtime_error("readTexture 仅支持 8 位颜色格式（volume 支持 Rgba32Float）");
+        const bool half_float = format == VK_FORMAT_R16G16B16A16_SFLOAT;
+        if (!is_depth && !bgra && !float_volume && !half_float &&
+            format != VK_FORMAT_R8G8B8A8_SRGB && format != VK_FORMAT_R8G8B8A8_UNORM) {
+            throw std::runtime_error(
+                "readTexture 支持 8 位颜色、Rgba16Float 与 Rgba32Float volume");
         }
 
         const VkImageAspectFlags aspect =

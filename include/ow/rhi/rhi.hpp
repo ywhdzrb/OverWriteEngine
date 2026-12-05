@@ -352,8 +352,8 @@ public:
     // 帧管理：beginFrame 获取交换链图像并开启录制；false = 本帧跳过（最小化/重建中）。
     // 注意：beginFrame 不开启渲染 pass；绘制前必须调用 beginSwapchainPass（或 beginPass 做离屏）。
     [[nodiscard]] virtual bool beginFrame() = 0;
-    // 读回颜色纹理像素（RGBA8 行优先，左上原点）。仅调试与自动化测试用：
-    // 内部提交一次性命令并等待 GPU 空闲；深度/HDR 浮点格式抛异常。
+    // 读回颜色纹理像素（行优先，左上原点）。仅调试与自动化测试用：
+    // 内部提交一次性命令并等待 GPU 空闲。支持 RGBA8、Rgba16Float；
     // 3D 纹理（volume）支持 Rgba32Float：返回全部层的原始字节。
     virtual void readTexture(Texture& texture, std::vector<std::byte>& out_pixels) = 0;
 

@@ -180,6 +180,12 @@ int main() {
             device->waitIdle();
         };
 
+        // 预热：让 GPU 进入稳定频率，避免微秒级基准的时钟抖动
+        for (int i = 0; i < 3; ++i) {
+            run_tile();
+            run_brute();
+        }
+
         // 计时（各 20 次取中位，waitIdle 含 GPU 时间）
         std::vector<double> tile_ms;
         std::vector<double> brute_ms;

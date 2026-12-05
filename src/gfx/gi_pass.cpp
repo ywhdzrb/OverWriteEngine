@@ -74,8 +74,8 @@ void GiPass::createTargets() {
     const auto make_target = [&]() {
         rhi::RenderTargetDesc desc{};
         desc.size_ = extent_;
-        // 间接光为低频线性量；8 位无符号足够，且与 readTexture 读回能力一致
-        desc.format_ = rhi::RenderTargetFormat::Rgba8Unorm;
+        // GI 是线性辐射度，路径追踪多反弹可能超过 1.0：用半浮点避免每帧钳制
+        desc.format_ = rhi::RenderTargetFormat::Rgba16Float;
         return device_.createRenderTarget(desc);
     };
     current_ = make_target();
@@ -98,7 +98,7 @@ void GiPass::createPipelines(std::string_view shader_dir) {
         desc.depthTest_ = false;
         desc.depthWrite_ = false;
         desc.cullBack_ = false;
-        desc.color_format_ = rhi::RenderTargetFormat::Rgba8Unorm;
+        desc.color_format_ = rhi::RenderTargetFormat::Rgba16Float;
         return device_.createPipeline(desc);
     };
 
