@@ -3,7 +3,9 @@
 #include "ow/editor/gizmo_math.hpp"
 
 #include <algorithm>
+#include <glm/gtc/constants.hpp>
 #include <cmath>
+#include <limits>
 
 namespace ow::editor {
 
@@ -123,6 +125,79 @@ int pickAxis(const glm::vec2& mouse, const glm::vec2& origin,
         }
     }
     return best_axis;
+}
+
+float rotationAngleOnAxis(const glm::vec3& axis, const glm::vec3& pivot,
+                          const glm::vec3& start_point, const glm::vec3& current_point) noexcept {
+    const float axis_length = glm::length(axis);
+    if (axis_length < 1e-6f) {
+        return 0.0f;
+    }
+    const glm::vec3 normal = axis / axis_length;
+    // 投影到垂直于轴的平面：去掉沿轴分量
+    const glm::vec3 start_plane =
+        (start_point - pivot) - normal * glm::dot(start_point - pivot, normal);
+    const glm::vec3 current_plane =
+        (current_point - pivot) - normal * glm::dot(current_point - pivot, normal);
+    const float start_length = glm::length(start_plane);
+    const float current_length = glm::length(current_plane);
+    if (start_length < 1e-5f || current_length < 1e-5f) {
+        return 0.0f;
+    }
+    const glm::vec3 from = start_plane / start_length;
+    const glm::vec3 to = current_plane / current_length;
+    float angle = std::acos(glm::clamp(glm::dot(from, to), -1.0f, 1.0f));
+    // 右手定则：from × to 与轴同向时为正角
+    if (glm::dot(glm::cross(from, to), normal) < 0.0f) {
+        angle = -angle;
+    }
+    return angle;
+}
+
+float distanceToRotationRing(const glm::vec2& mouse, const glm::mat4& view_projection,
+                             const glm::vec3& center, const glm::vec3& axis, float radius,
+                             glm::vec2 viewport_size, int segments) noexcept {
+    if (segments < 3 || radius <= 0.0f) {
+        return std::numeric_limits<float>::infinity();
+    }
+    const float axis_length = glm::length(axis);
+    if (axis_length < 1e-6f) {
+        return std::numeric_limits<float>::infinity();
+    }
+    const glm::vec3 normal = axis / axis_length;
+    // 选一个与轴不平行的参考向量，构造圆环平面内的正交基
+    const glm::vec3 reference =
+        std::abs(normal.y) > 0.9f ? glm::vec3(1.0f, 0.0f, 0.0f) : glm::vec3(0.0f, 1.0f, 0.0f);
+    const glm::vec3 tangent = glm::normalize(glm::cross(reference, normal));
+    const glm::vec3 bitangent = glm::cross(normal, tangent);
+    float best = std::numeric_limits<float>::infinity();
+    glm::vec2 previous_screen{0.0f};
+    bool previous_valid = false;
+    for (int index = 0; index <= segments; ++index) {
+        const float angle = glm::two_pi<float>() * static_cast<float>(index) /
+                            static_cast<float>(segments);
+        const glm::vec3 point =
+            center + (tangent * std::cos(angle) + bitangent * std::sin(angle)) * radius;
+        glm::vec2 screen{0.0f};
+        if (!projectToViewport(view_projection, point, viewport_size, screen)) {
+            previous_valid = false;
+            continue;
+        }
+        if (previous_valid) {
+            best = std::min(best, distanceToSegment(mouse, previous_screen, screen));
+        }
+        previous_screen = screen;
+        previous_valid = true;
+    }
+    return best;
+}
+
+float scaleFactorAlongAxis(float drag_delta, float reference_length) noexcept {
+    if (reference_length < 1e-5f) {
+        return 1.0f;
+    }
+    // 拖拽超过手柄长度两倍时仍允许继续放大，但缩放不为负
+    return std::max(0.01f, 1.0f + drag_delta / reference_length);
 }
 
 } // namespace ow::editor

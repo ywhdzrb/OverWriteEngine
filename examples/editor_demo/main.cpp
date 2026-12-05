@@ -1,4 +1,5 @@
 // 场景编辑器（最小版本）：实体列表、变换编辑、添加/删除、JSON 保存/加载。
+// Gizmo：G 平移 / R 旋转 / S 缩放（世界轴；旋转用四元数增量合成）。
 // 运行：ow_editor_demo [--self-test] [--frames N] [--no-validation]
 // 操作：F1 面板开关；F5 保存 editor_scene.json；F9 加载；Esc 退出。
 // 自检：--self-test 自动保存 → 修改 → 加载 → 校验实体数与位置后退出（无需交互）。
@@ -195,6 +196,7 @@ int main(int argc, char** argv) {
             ow::life::Handle<ow::scene::Entity> target_handle{};
             glm::vec3 moved_position(0.0f);
             bool dragged = false;
+            bool has_target = false;
             scene.forEachEntity([&](ow::life::Handle<ow::scene::Entity> handle,
                                     ow::scene::Entity& entity) {
                 if (dragged) {
@@ -221,6 +223,7 @@ int main(int argc, char** argv) {
                     moved_position = entity.transform().position_;
                     target_handle = handle;
                     dragged = true;
+                    has_target = true;
                 }
             });
             if (!dragged) {
@@ -242,6 +245,51 @@ int main(int argc, char** argv) {
                 if (!persisted) {
                     std::fprintf(stderr, "[FAIL] 拖拽结果未持久化\n");
                     ++failures;
+                }
+            }
+
+            // 旋转/缩放数学 + 持久化：世界轴增量旋转与轴向缩放保存后应保持
+            if (has_target) {
+                if (ow::scene::Entity* entity = scene.getEntity(target_handle)) {
+                    const glm::vec3 pivot = entity->transform().position_;
+                    const glm::quat start_rotation = entity->transform().rotation_;
+                    const glm::vec3 axis(0.0f, 1.0f, 0.0f);
+                    const float angle = ow::editor::rotationAngleOnAxis(
+                        axis, pivot, pivot + glm::vec3(1.0f, 0.0f, 0.0f),
+                        pivot + glm::vec3(0.0f, 0.0f, -1.0f));
+                    if (std::abs(angle - glm::half_pi<float>()) > 1e-3f) {
+                        std::fprintf(stderr, "[FAIL] 旋转 gizmo 数学：期望 +90°，得到 %.3f\n",
+                                     static_cast<double>(angle));
+                        ++failures;
+                    }
+                    entity->transform().rotation_ =
+                        glm::angleAxis(angle, axis) * start_rotation;
+                    const float factor = ow::editor::scaleFactorAlongAxis(0.75f, 1.5f);
+                    entity->transform().scale_ =
+                        glm::max(entity->transform().scale_ * factor, glm::vec3(0.01f));
+                    const glm::quat expected_rotation = entity->transform().rotation_;
+                    const glm::vec3 expected_scale = entity->transform().scale_;
+
+                    ow::scene::saveSceneFile(scene, kScenePath);
+                    ow::scene::loadSceneFile(scene, kScenePath);
+                    ow::gfx::resolveSceneAssets(scene, assets);
+                    bool rotation_persisted = false;
+                    bool scale_persisted = false;
+                    if (const ow::scene::Entity* reloaded = scene.getEntity(target_handle)) {
+                        rotation_persisted =
+                            std::abs(glm::dot(reloaded->transform().rotation_,
+                                              expected_rotation)) > 0.9999f;
+                        scale_persisted = glm::length(reloaded->transform().scale_ -
+                                                      expected_scale) < 1e-3f;
+                    }
+                    if (!rotation_persisted) {
+                        std::fprintf(stderr, "[FAIL] 旋转未持久化\n");
+                        ++failures;
+                    }
+                    if (!scale_persisted) {
+                        std::fprintf(stderr, "[FAIL] 缩放未持久化\n");
+                        ++failures;
+                    }
                 }
             }
         } catch (const std::exception& error) {
@@ -284,6 +332,13 @@ int main(int argc, char** argv) {
     ow::editor::Ray gizmo_axis_start_ray_{};
     bool gizmo_visible = false;
     int gizmo_hovered_axis = -1;
+    // 变换模式：G 平移 / R 旋转 / S 缩放
+    enum class GizmoMode { Translate, Rotate, Scale };
+    GizmoMode gizmo_mode = GizmoMode::Translate;
+    glm::quat gizmo_start_rotation_{1.0f, 0.0f, 0.0f, 0.0f};
+    glm::vec3 gizmo_start_scale_{1.0f};
+    bool gizmo_scale_uniform = false;
+    float gizmo_scale_start_distance = 0.0f;
     glm::vec2 gizmo_origin_screen_{0.0f};
     std::array<glm::vec2, 3> gizmo_axis_screens_{};
     const glm::vec3 kAxisDirs[3] = {glm::vec3(1.0f, 0.0f, 0.0f),
@@ -377,6 +432,16 @@ int main(int argc, char** argv) {
             }
             ImGui::EndGroup();
             ImGui::Separator();
+            {
+                int mode = static_cast<int>(gizmo_mode);
+                ImGui::TextUnformatted("Gizmo 模式");
+                ImGui::RadioButton("平移 (G)", &mode, 0);
+                ImGui::SameLine();
+                ImGui::RadioButton("旋转 (R)", &mode, 1);
+                ImGui::SameLine();
+                ImGui::RadioButton("缩放 (S)", &mode, 2);
+                gizmo_mode = static_cast<GizmoMode>(mode);
+            }
             ImGui::Text("撤销：%zu（%s）| 重做：%zu（%s）", undo_stack.undoCount(),
                         undo_stack.undoName().c_str(), undo_stack.redoCount(),
                         undo_stack.redoName().c_str());
@@ -426,20 +491,82 @@ int main(int argc, char** argv) {
             ImGui::EndChild();
             ImGui::End();
         });
-        // 轴手柄：屏幕空间画线（悬停高亮）
+        // 变换手柄：按模式绘制（悬停高亮）
         overlay->setHud([&]() {
-            if (!gizmo_visible) {
+            if (!gizmo_visible || !selected.has_value()) {
+                return;
+            }
+            const ow::scene::Entity* entity = scene.getEntity(*selected);
+            if (entity == nullptr) {
                 return;
             }
             auto* draw_list = ImGui::GetBackgroundDrawList();
             const ImU32 colors[3] = {IM_COL32(235, 90, 80, 255), IM_COL32(100, 210, 120, 255),
                                      IM_COL32(90, 150, 245, 255)};
-            for (int axis = 0; axis < 3; ++axis) {
-                const float thickness = gizmo_hovered_axis == axis ? 3.0f : 1.5f;
-                draw_list->AddLine(
-                    ImVec2(gizmo_origin_screen_.x, gizmo_origin_screen_.y),
-                    ImVec2(gizmo_axis_screens_[axis].x, gizmo_axis_screens_[axis].y),
-                    colors[axis], thickness);
+            // 缩放手柄长度与轴手柄一致（1.5 世界单位）
+            constexpr float kHandleLength = 1.5f;
+            if (gizmo_mode == GizmoMode::Rotate) {
+                const glm::mat4 view_projection =
+                    camera.projectionMatrix() * camera.viewMatrix();
+                const glm::vec2 viewport(static_cast<float>(window.logicalWidth()),
+                                         static_cast<float>(window.logicalHeight()));
+                const glm::vec3 center = entity->transform().position_;
+                constexpr int kSegments = 64;
+                for (int axis = 0; axis < 3; ++axis) {
+                    const glm::vec3 normal = kAxisDirs[axis];
+                    const glm::vec3 reference = std::abs(normal.y) > 0.9f
+                                                    ? glm::vec3(1.0f, 0.0f, 0.0f)
+                                                    : glm::vec3(0.0f, 1.0f, 0.0f);
+                    const glm::vec3 tangent = glm::normalize(glm::cross(reference, normal));
+                    const glm::vec3 bitangent = glm::cross(normal, tangent);
+                    ImVec2 points[kSegments + 1];
+                    int count = 0;
+                    bool visible = true;
+                    for (int index = 0; index <= kSegments; ++index) {
+                        const float angle = glm::two_pi<float>() * static_cast<float>(index) /
+                                            static_cast<float>(kSegments);
+                        const glm::vec3 world =
+                            center +
+                            (tangent * std::cos(angle) + bitangent * std::sin(angle)) *
+                                kHandleLength;
+                        glm::vec2 screen{0.0f};
+                        if (!ow::editor::projectToViewport(view_projection, world, viewport,
+                                                           screen)) {
+                            visible = false;
+                            break;
+                        }
+                        points[count++] = ImVec2(screen.x, screen.y);
+                    }
+                    if (visible) {
+                        draw_list->AddPolyline(points, count, colors[axis], ImDrawFlags_None,
+                                               gizmo_hovered_axis == axis ? 3.0f : 1.5f);
+                    }
+                }
+            } else {
+                for (int axis = 0; axis < 3; ++axis) {
+                    const float thickness = gizmo_hovered_axis == axis ? 3.0f : 1.5f;
+                    draw_list->AddLine(
+                        ImVec2(gizmo_origin_screen_.x, gizmo_origin_screen_.y),
+                        ImVec2(gizmo_axis_screens_[axis].x, gizmo_axis_screens_[axis].y),
+                        colors[axis], thickness);
+                }
+                if (gizmo_mode == GizmoMode::Scale) {
+                    // 轴末端方块 + 中心均匀缩放手柄
+                    for (int axis = 0; axis < 3; ++axis) {
+                        const ImVec2 end(gizmo_axis_screens_[axis].x,
+                                        gizmo_axis_screens_[axis].y);
+                        draw_list->AddRectFilled(ImVec2(end.x - 4.0f, end.y - 4.0f),
+                                                 ImVec2(end.x + 4.0f, end.y + 4.0f),
+                                                 colors[axis]);
+                    }
+                    const ImU32 center_color =
+                        gizmo_hovered_axis == 3 ? IM_COL32(255, 220, 120, 255)
+                                                : IM_COL32(210, 210, 210, 255);
+                    draw_list->AddRectFilled(
+                        ImVec2(gizmo_origin_screen_.x - 4.0f, gizmo_origin_screen_.y - 4.0f),
+                        ImVec2(gizmo_origin_screen_.x + 4.0f, gizmo_origin_screen_.y + 4.0f),
+                        center_color);
+                }
             }
         });
     } catch (const std::exception& error) {
@@ -473,6 +600,15 @@ int main(int argc, char** argv) {
                 if (input.keyPressed(ow::input::Key::F9)) {
                     load_scene();
                 }
+                if (input.keyPressed(ow::input::Key::G)) {
+                    gizmo_mode = GizmoMode::Translate;
+                }
+                if (input.keyPressed(ow::input::Key::R)) {
+                    gizmo_mode = GizmoMode::Rotate;
+                }
+                if (input.keyPressed(ow::input::Key::S)) {
+                    gizmo_mode = GizmoMode::Scale;
+                }
                 if (input.keyDown(ow::input::Key::LeftCtrl)) {
                     if (input.keyPressed(ow::input::Key::Z)) {
                         if (input.keyDown(ow::input::Key::LeftShift)) {
@@ -496,7 +632,22 @@ int main(int argc, char** argv) {
                             gizmo_drag_axis = gizmo_hovered_axis;
                             gizmo_axis_start_ray_ = ray;
                             gizmo_start_position_ = entity->transform().position_;
-                        } else {
+                            gizmo_start_rotation_ = entity->transform().rotation_;
+                            gizmo_start_scale_ = entity->transform().scale_;
+                            gizmo_scale_uniform =
+                                gizmo_mode == GizmoMode::Scale && gizmo_hovered_axis == 3;
+                            if (gizmo_mode == GizmoMode::Rotate && gizmo_drag_axis < 3) {
+                                // 旋转拖拽需要射线与「过 pivot、法线 = 世界轴」平面的起点交点
+                                if (!ow::editor::rayPlaneIntersection(
+                                        ray, kAxisDirs[gizmo_drag_axis], gizmo_start_position_,
+                                        gizmo_start_hit_)) {
+                                    gizmo_dragging = false;
+                                }
+                            } else if (gizmo_scale_uniform) {
+                                gizmo_scale_start_distance = glm::length(
+                                    input.mousePosition() - gizmo_origin_screen_);
+                            }
+                        } else if (gizmo_mode == GizmoMode::Translate) {
                             gizmo_plane_normal_ =
                                 glm::normalize(camera.target() - camera.position());
                             gizmo_plane_point_ = entity->transform().position_;
@@ -514,7 +665,37 @@ int main(int argc, char** argv) {
                 if (gizmo_dragging &&
                     input.mouseButtonDown(ow::input::MouseButton::Left)) {
                     if (ow::scene::Entity* entity = scene.getEntity(*selected)) {
-                        if (gizmo_drag_axis >= 0) {
+                        if (gizmo_mode == GizmoMode::Rotate && gizmo_drag_axis >= 0) {
+                            glm::vec3 hit(0.0f);
+                            if (ow::editor::rayPlaneIntersection(
+                                    mouseRay(), kAxisDirs[gizmo_drag_axis],
+                                    gizmo_start_position_, hit)) {
+                                // 世界空间增量旋转：左乘起始四元数
+                                const float angle = ow::editor::rotationAngleOnAxis(
+                                    kAxisDirs[gizmo_drag_axis], gizmo_start_position_,
+                                    gizmo_start_hit_, hit);
+                                entity->transform().rotation_ =
+                                    glm::angleAxis(angle, kAxisDirs[gizmo_drag_axis]) *
+                                    gizmo_start_rotation_;
+                            }
+                        } else if (gizmo_mode == GizmoMode::Scale && gizmo_scale_uniform) {
+                            const float distance = glm::length(
+                                input.mousePosition() - gizmo_origin_screen_);
+                            const float ratio = gizmo_scale_start_distance > 1e-3f
+                                                    ? distance / gizmo_scale_start_distance
+                                                    : 1.0f;
+                            entity->transform().scale_ =
+                                glm::max(gizmo_start_scale_ * ratio, glm::vec3(0.01f));
+                        } else if (gizmo_mode == GizmoMode::Scale && gizmo_drag_axis >= 0) {
+                            const float delta = ow::editor::axisDragDelta(
+                                gizmo_axis_start_ray_, mouseRay(), gizmo_start_position_,
+                                kAxisDirs[gizmo_drag_axis]);
+                            const float factor =
+                                ow::editor::scaleFactorAlongAxis(delta, 1.5f);
+                            glm::vec3 scale = gizmo_start_scale_;
+                            scale[gizmo_drag_axis] *= factor;
+                            entity->transform().scale_ = glm::max(scale, glm::vec3(0.01f));
+                        } else if (gizmo_drag_axis >= 0) {
                             const glm::vec3 axis_direction = kAxisDirs[gizmo_drag_axis];
                             const float delta = ow::editor::axisDragDelta(
                                 gizmo_axis_start_ray_, mouseRay(), gizmo_start_position_,
@@ -538,25 +719,64 @@ int main(int argc, char** argv) {
                     gizmo_drag_axis = -1;
                     if (selected.has_value()) {
                         if (ow::scene::Entity* entity = scene.getEntity(*selected)) {
-                            const glm::vec3 final_position = entity->transform().position_;
-                            const glm::vec3 start_position = gizmo_start_position_;
-                            if (glm::length(final_position - start_position) > 1e-5f) {
-                                const auto handle = *selected;
-                                undo_stack.push(
-                                    "移动实体",
-                                    [&scene, handle, start_position] {
-                                        if (auto* target = scene.getEntity(handle)) {
-                                            target->transform().position_ = start_position;
-                                        }
-                                    },
-                                    [&scene, handle, final_position] {
-                                        if (auto* target = scene.getEntity(handle)) {
-                                            target->transform().position_ = final_position;
-                                        }
-                                    });
+                            const auto handle = *selected;
+                            if (gizmo_mode == GizmoMode::Rotate) {
+                                const glm::quat final_rotation = entity->transform().rotation_;
+                                const glm::quat start_rotation = gizmo_start_rotation_;
+                                // q 与 -q 等价：用 |dot| 判断是否真的旋转过
+                                if (1.0f - std::abs(glm::dot(final_rotation, start_rotation)) >
+                                    1e-6f) {
+                                    undo_stack.push(
+                                        "旋转实体",
+                                        [&scene, handle, start_rotation] {
+                                            if (auto* target = scene.getEntity(handle)) {
+                                                target->transform().rotation_ = start_rotation;
+                                            }
+                                        },
+                                        [&scene, handle, final_rotation] {
+                                            if (auto* target = scene.getEntity(handle)) {
+                                                target->transform().rotation_ = final_rotation;
+                                            }
+                                        });
+                                }
+                            } else if (gizmo_mode == GizmoMode::Scale) {
+                                const glm::vec3 final_scale = entity->transform().scale_;
+                                const glm::vec3 start_scale = gizmo_start_scale_;
+                                if (glm::length(final_scale - start_scale) > 1e-5f) {
+                                    undo_stack.push(
+                                        "缩放实体",
+                                        [&scene, handle, start_scale] {
+                                            if (auto* target = scene.getEntity(handle)) {
+                                                target->transform().scale_ = start_scale;
+                                            }
+                                        },
+                                        [&scene, handle, final_scale] {
+                                            if (auto* target = scene.getEntity(handle)) {
+                                                target->transform().scale_ = final_scale;
+                                            }
+                                        });
+                                }
+                            } else {
+                                const glm::vec3 final_position = entity->transform().position_;
+                                const glm::vec3 start_position = gizmo_start_position_;
+                                if (glm::length(final_position - start_position) > 1e-5f) {
+                                    undo_stack.push(
+                                        "移动实体",
+                                        [&scene, handle, start_position] {
+                                            if (auto* target = scene.getEntity(handle)) {
+                                                target->transform().position_ = start_position;
+                                            }
+                                        },
+                                        [&scene, handle, final_position] {
+                                            if (auto* target = scene.getEntity(handle)) {
+                                                target->transform().position_ = final_position;
+                                            }
+                                        });
+                                }
                             }
                         }
                     }
+                    gizmo_scale_uniform = false;
                 }
             }
         }
@@ -586,9 +806,32 @@ int main(int argc, char** argv) {
                         gizmo_origin_screen_ = origin_screen;
                         gizmo_visible = true;
                         if (!overlay || !overlay->wantsMouse()) {
-                            gizmo_hovered_axis = ow::editor::pickAxis(
-                                input.mousePosition(), origin_screen, gizmo_axis_screens_,
-                                12.0f);
+                            if (gizmo_mode == GizmoMode::Rotate) {
+                                // 旋转：鼠标到三个圆环屏幕折线的最近距离
+                                float best = 10.0f;
+                                gizmo_hovered_axis = -1;
+                                for (int axis = 0; axis < 3; ++axis) {
+                                    const float distance = ow::editor::distanceToRotationRing(
+                                        input.mousePosition(), view_projection, position,
+                                        kAxisDirs[axis], 1.5f, viewport, 64);
+                                    if (distance < best) {
+                                        best = distance;
+                                        gizmo_hovered_axis = axis;
+                                    }
+                                }
+                            } else {
+                                gizmo_hovered_axis = ow::editor::pickAxis(
+                                    input.mousePosition(), origin_screen, gizmo_axis_screens_,
+                                    12.0f);
+                                // 缩放模式：中心方块（均匀缩放）优先
+                                if (gizmo_mode == GizmoMode::Scale) {
+                                    const glm::vec2 to_center =
+                                        input.mousePosition() - origin_screen;
+                                    if (glm::length(to_center) < 10.0f) {
+                                        gizmo_hovered_axis = 3;
+                                    }
+                                }
+                            }
                         }
                     }
                 }

@@ -6,6 +6,7 @@
 #include <ow/editor/undo_stack.hpp>
 #include <ow/gfx/material.hpp>
 
+#include <glm/gtc/constants.hpp>
 #include <glm/gtc/matrix_transform.hpp>
 
 #include <cmath>
@@ -35,6 +36,62 @@ bool near(const glm::vec3& a, const glm::vec3& b, float eps = 1e-4f) {
 
 int main() {
     using namespace ow::editor;
+
+    // 0. 旋转/缩放 gizmo 数学
+    {
+        // 右手系绕 +Y：+X → -Z 为 +90°
+        check(near(rotationAngleOnAxis(glm::vec3(0.0f, 1.0f, 0.0f), glm::vec3(0.0f),
+                                       glm::vec3(1.0f, 0.0f, 0.0f),
+                                       glm::vec3(0.0f, 0.0f, -1.0f)),
+                   glm::half_pi<float>()),
+              "绕 +Y 从 +X 到 -Z 为 +90°");
+        // 右手系绕 +X：+Y → +Z 为 +90°
+        check(near(rotationAngleOnAxis(glm::vec3(1.0f, 0.0f, 0.0f), glm::vec3(0.0f),
+                                       glm::vec3(0.0f, 1.0f, 0.0f),
+                                       glm::vec3(0.0f, 0.0f, 1.0f)),
+                   glm::half_pi<float>()),
+              "绕 +X 从 +Y 到 +Z 为 +90°");
+        // 反向轴给负角
+        check(near(rotationAngleOnAxis(glm::vec3(0.0f, -1.0f, 0.0f), glm::vec3(0.0f),
+                                       glm::vec3(1.0f, 0.0f, 0.0f),
+                                       glm::vec3(0.0f, 0.0f, -1.0f)),
+                   -glm::half_pi<float>()),
+              "绕 -Y 同方向为 -90°");
+        // 同一点返回 0
+        check(near(rotationAngleOnAxis(glm::vec3(0.0f, 1.0f, 0.0f), glm::vec3(0.0f),
+                                       glm::vec3(1.0f, 0.0f, 0.0f),
+                                       glm::vec3(1.0f, 0.0f, 0.0f)),
+                   0.0f),
+              "同一点旋转角为 0");
+        // 轴向上的偏移被忽略（投影到垂直平面）
+        check(near(rotationAngleOnAxis(glm::vec3(0.0f, 1.0f, 0.0f), glm::vec3(0.0f),
+                                       glm::vec3(1.0f, 0.0f, 0.0f),
+                                       glm::vec3(0.0f, 5.0f, -1.0f)),
+                   glm::half_pi<float>()),
+              "沿轴偏移不影响旋转角");
+
+        // 缩放因子：拖拽 5、手柄长 10 → 1.5；下限 0.01
+        check(near(scaleFactorAlongAxis(5.0f, 10.0f), 1.5f), "缩放因子 1+5/10=1.5");
+        check(near(scaleFactorAlongAxis(0.0f, 10.0f), 1.0f), "无拖拽缩放因子 1");
+        check(near(scaleFactorAlongAxis(-20.0f, 10.0f), 0.01f), "缩放因子下限 0.01");
+        check(near(scaleFactorAlongAxis(5.0f, 0.0f), 1.0f), "零参考长度缩放因子 1");
+
+        // 圆环拾取：单位投影下圆环半径 0.5 → 屏幕半径 25px（视口 100x100）
+        const glm::mat4 identity(1.0f);
+        const glm::vec2 viewport(100.0f, 100.0f);
+        check(near(distanceToRotationRing(glm::vec2(75.0f, 50.0f), identity, glm::vec3(0.0f),
+                                          glm::vec3(0.0f, 0.0f, 1.0f), 0.5f, viewport, 128),
+                   0.0f, 0.5f),
+              "鼠标在圆环上距离约 0");
+        check(near(distanceToRotationRing(glm::vec2(50.0f, 50.0f), identity, glm::vec3(0.0f),
+                                          glm::vec3(0.0f, 0.0f, 1.0f), 0.5f, viewport, 128),
+                   25.0f, 1.0f),
+              "鼠标在圆心距离约半径");
+        check(near(distanceToRotationRing(glm::vec2(50.0f, 25.0f), identity, glm::vec3(0.0f),
+                                          glm::vec3(0.0f, 0.0f, 1.0f), 0.5f, viewport, 128),
+                   0.0f, 0.5f),
+              "圆环上端屏幕点距离约 0");
+    }
 
     // 1. 屏幕射线：相机在 (0,0,5) 看向原点
     {

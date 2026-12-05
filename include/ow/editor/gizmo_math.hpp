@@ -61,4 +61,24 @@ struct Ray {
                            const std::array<glm::vec2, 3>& axis_ends,
                            float threshold_pixels) noexcept;
 
+// 绕轴拖拽的旋转角（弧度，右手系正方向）：
+// 起点与当前点分别投影到「过 pivot、法线 = axis」的平面，返回两点绕轴的有向夹角。
+// 任一点与轴的投影长度过小时返回 0。
+[[nodiscard]] float rotationAngleOnAxis(const glm::vec3& axis, const glm::vec3& pivot,
+                                        const glm::vec3& start_point,
+                                        const glm::vec3& current_point) noexcept;
+
+// 鼠标到旋转圆环屏幕折线的最近距离（像素）。
+// 圆环位于过 center、法线 = axis 的平面，世界半径 radius；按 segments 段采样后
+// 投影到视口，返回鼠标到折线的最短距离。采样点全部在相机后方时返回 +inf。
+[[nodiscard]] float distanceToRotationRing(const glm::vec2& mouse,
+                                           const glm::mat4& view_projection,
+                                           const glm::vec3& center, const glm::vec3& axis,
+                                           float radius, glm::vec2 viewport_size,
+                                           int segments = 64) noexcept;
+
+// 缩放：沿轴拖拽的世界位移换算为缩放因子（1 = 不变）。
+// reference_length 为轴手柄的世界长度；结果下限 0.01，reference 过小时返回 1。
+[[nodiscard]] float scaleFactorAlongAxis(float drag_delta, float reference_length) noexcept;
+
 } // namespace ow::editor
