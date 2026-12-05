@@ -22,6 +22,7 @@
 #include <span>
 #include <string>
 #include <string_view>
+#include <unordered_map>
 #include <unordered_set>
 #include <vector>
 
@@ -64,12 +65,28 @@ public:
         float speed_ = 1.0f;
     };
 
+    // 浮点参数比较符
+    enum class CompareOp { Less, LessEqual, Greater, GreaterEqual };
+
     struct TransitionDesc {
         std::size_t from_ = kAnyState;
         std::size_t to_ = 0;
         // 空串 = 无条件转移（update 时立即触发，仅当 from 匹配当前状态）
         std::string trigger_;
         float fade_seconds_ = 0.2f;
+        // 参数条件（全部满足才触发；可与 trigger 叠加）
+        std::string float_param_;
+        CompareOp float_op_ = CompareOp::Greater;
+        float float_threshold_ = 0.0f;
+        std::string bool_param_;
+        bool bool_value_ = true;
+
+        // 常用构造：from/to/trigger/fade（参数条件后续按需设置）
+        TransitionDesc() = default;
+        TransitionDesc(std::size_t from, std::size_t to, std::string trigger = {},
+                       float fade_seconds = 0.2f)
+            : from_(from), to_(to), trigger_(std::move(trigger)),
+              fade_seconds_(fade_seconds) {}
     };
 
     // 构建
@@ -78,12 +95,20 @@ public:
     void addEvent(std::size_t state, ClipEvent event);
     void setInitialState(std::size_t state);
 
+    // 参数（参数条件驱动转移）
+    void setFloat(std::string_view name, float value);
+    void setBool(std::string_view name, bool value);
+    [[nodiscard]] float floatParam(std::string_view name) const;
+    [[nodiscard]] bool boolParam(std::string_view name) const;
+
     // 运行
     void setTrigger(std::string_view name);  // 置位触发器；被匹配的转移消费
     void update(float dt);                   // 推进时间、检查转移、采样与混合
 
     [[nodiscard]] const Pose& pose() const noexcept;
     [[nodiscard]] std::size_t currentState() const noexcept;
+    // 当前状态的本地播放时间（根运动/事件调试用）
+    [[nodiscard]] float currentStateTime() const noexcept;
     [[nodiscard]] std::size_t stateCount() const noexcept;
     // 本帧触发的事件名（update 时清空重建）
     [[nodiscard]] std::span<const std::string> events() const noexcept;
@@ -93,12 +118,15 @@ public:
 private:
     void checkEvents(std::size_t state, float old_time, float new_time);
     void startTransition(const TransitionDesc& transition);
+    [[nodiscard]] bool conditionsMet(const TransitionDesc& transition) const;
 
     std::vector<StateDesc> states_;
     std::vector<TransitionDesc> transitions_;
     std::vector<std::vector<ClipEvent>> state_events_;
     std::vector<float> state_times_;
     std::unordered_set<std::string> triggers_;
+    std::unordered_map<std::string, float> float_params_;
+    std::unordered_map<std::string, bool> bool_params_;
 
     std::size_t current_ = 0;
     std::size_t previous_ = kAnyState;

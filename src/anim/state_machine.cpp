@@ -85,6 +85,70 @@ void StateMachine::setInitialState(std::size_t state) {
     }
 }
 
+void StateMachine::setFloat(std::string_view name, float value) {
+    if (!name.empty()) {
+        float_params_[std::string(name)] = value;
+    }
+}
+
+void StateMachine::setBool(std::string_view name, bool value) {
+    if (!name.empty()) {
+        bool_params_[std::string(name)] = value;
+    }
+}
+
+float StateMachine::floatParam(std::string_view name) const {
+    const auto it = float_params_.find(std::string(name));
+    return it != float_params_.end() ? it->second : 0.0f;
+}
+
+bool StateMachine::boolParam(std::string_view name) const {
+    const auto it = bool_params_.find(std::string(name));
+    return it != bool_params_.end() ? it->second : false;
+}
+
+bool StateMachine::conditionsMet(const TransitionDesc& transition) const {
+    if (!transition.trigger_.empty() && !triggers_.contains(transition.trigger_)) {
+        return false;
+    }
+    if (!transition.float_param_.empty()) {
+        const auto it = float_params_.find(transition.float_param_);
+        if (it == float_params_.end()) {
+            return false;
+        }
+        const float value = it->second;
+        switch (transition.float_op_) {
+            case CompareOp::Less:
+                if (!(value < transition.float_threshold_)) {
+                    return false;
+                }
+                break;
+            case CompareOp::LessEqual:
+                if (!(value <= transition.float_threshold_)) {
+                    return false;
+                }
+                break;
+            case CompareOp::Greater:
+                if (!(value > transition.float_threshold_)) {
+                    return false;
+                }
+                break;
+            case CompareOp::GreaterEqual:
+                if (!(value >= transition.float_threshold_)) {
+                    return false;
+                }
+                break;
+        }
+    }
+    if (!transition.bool_param_.empty()) {
+        const auto it = bool_params_.find(transition.bool_param_);
+        if (it == bool_params_.end() || it->second != transition.bool_value_) {
+            return false;
+        }
+    }
+    return true;
+}
+
 void StateMachine::setTrigger(std::string_view name) {
     if (!name.empty()) {
         triggers_.emplace(name);
@@ -118,14 +182,16 @@ void StateMachine::update(float dt) {
             if (transition.to_ >= states_.size()) {
                 continue;
             }
-            if (transition.trigger_.empty()) {
+            if (transition.trigger_.empty() && transition.float_param_.empty() &&
+                transition.bool_param_.empty()) {
                 // 无条件转移：立即触发（目标成为当前后不会再匹配同一条）
                 startTransition(transition);
                 break;
             }
-            const auto trigger_it = triggers_.find(transition.trigger_);
-            if (trigger_it != triggers_.end()) {
-                triggers_.erase(trigger_it);
+            if (conditionsMet(transition)) {
+                if (!transition.trigger_.empty()) {
+                    triggers_.erase(transition.trigger_);
+                }
                 startTransition(transition);
                 break;
             }
@@ -178,6 +244,10 @@ const Pose& StateMachine::pose() const noexcept {
 
 std::size_t StateMachine::currentState() const noexcept {
     return current_;
+}
+
+float StateMachine::currentStateTime() const noexcept {
+    return current_ < state_times_.size() ? state_times_[current_] : 0.0f;
 }
 
 std::size_t StateMachine::stateCount() const noexcept {

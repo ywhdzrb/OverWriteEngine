@@ -90,6 +90,7 @@ add_library(ow_engine STATIC
     src/anim/clip.cpp
     src/anim/animator.cpp
     src/anim/state_machine.cpp
+    src/anim/root_motion.cpp
     src/plugin/registry.cpp
     src/scene/scene.cpp
     src/scene/serialize.cpp

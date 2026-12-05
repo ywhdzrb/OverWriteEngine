@@ -205,6 +205,73 @@ int main() {
         check(machine.events().size() == 1, "重播后事件再次触发");
     }
 
+    // 11. 浮点/布尔参数条件
+    {
+        const AnimationClip clip = constantClip(0.0f, 10.0f, true);
+        StateMachine machine;
+        const std::size_t idle = machine.addState({"idle", &clip});
+        const std::size_t run = machine.addState({"run", &clip});
+        const std::size_t jump = machine.addState({"jump", &clip});
+        StateMachine::TransitionDesc to_run;
+        to_run.from_ = idle;
+        to_run.to_ = run;
+        to_run.float_param_ = "speed";
+        to_run.float_op_ = StateMachine::CompareOp::Greater;
+        to_run.float_threshold_ = 5.0f;
+        to_run.fade_seconds_ = 0.0f;
+        machine.addTransition(to_run);
+        StateMachine::TransitionDesc to_jump;
+        to_jump.from_ = StateMachine::kAnyState;
+        to_jump.to_ = jump;
+        to_jump.bool_param_ = "grounded";
+        to_jump.bool_value_ = false;
+        to_jump.fade_seconds_ = 0.0f;
+        machine.addTransition(to_jump);
+        machine.setInitialState(idle);
+        machine.update(0.1f);
+        check(machine.currentState() == idle, "参数未设置不转移");
+        machine.setFloat("speed", 4.0f);
+        machine.update(0.1f);
+        check(machine.currentState() == idle, "未达阈值不转移");
+        machine.setFloat("speed", 6.0f);
+        machine.update(0.1f);
+        check(machine.currentState() == run, "浮点参数满足阈值后转移");
+        check(near(machine.floatParam("speed"), 6.0f), "浮点参数查询");
+        machine.setBool("grounded", true);
+        machine.update(0.1f);
+        check(machine.currentState() == run, "布尔条件不满足不转移");
+        machine.setBool("grounded", false);
+        machine.update(0.1f);
+        check(machine.currentState() == jump, "布尔参数满足后转移");
+        check(!machine.boolParam("grounded"), "布尔参数查询");
+    }
+
+    // 12. trigger + 浮点组合条件（trigger 不满足参数时不消费）
+    {
+        const AnimationClip clip = constantClip(0.0f, 10.0f, true);
+        StateMachine machine;
+        const std::size_t a = machine.addState({"a", &clip});
+        const std::size_t b = machine.addState({"b", &clip});
+        StateMachine::TransitionDesc transition;
+        transition.from_ = a;
+        transition.to_ = b;
+        transition.trigger_ = "dash";
+        transition.float_param_ = "stamina";
+        transition.float_op_ = StateMachine::CompareOp::GreaterEqual;
+        transition.float_threshold_ = 10.0f;
+        transition.fade_seconds_ = 0.0f;
+        machine.addTransition(transition);
+        machine.setInitialState(a);
+        machine.update(0.1f);
+        machine.setTrigger("dash");
+        machine.setFloat("stamina", 5.0f);
+        machine.update(0.1f);
+        check(machine.currentState() == a, "trigger 满足但参数不足不转移");
+        machine.setFloat("stamina", 12.0f);
+        machine.update(0.1f);
+        check(machine.currentState() == b, "trigger 未消费且参数满足后转移");
+    }
+
     if (g_failures == 0) {
         std::printf("[OK] state_machine 全部用例通过\n");
         return 0;

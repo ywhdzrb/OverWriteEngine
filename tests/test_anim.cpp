@@ -3,10 +3,12 @@
 
 #include <ow/anim/animator.hpp>
 #include <ow/anim/clip.hpp>
+#include <ow/anim/root_motion.hpp>
 #include <ow/anim/skeleton.hpp>
 
 #include <glm/gtc/matrix_transform.hpp>
 
+#include <algorithm>
 #include <cmath>
 #include <cstdio>
 #include <vector>
@@ -40,6 +42,26 @@ ow::anim::AnimationClip constantTranslationClip(float x, float duration, bool lo
 }
 
 } // namespace
+
+ow::anim::AnimationClip linearTranslationClip(float x0, float x1, float duration, bool loop) {
+    std::vector<ow::anim::BoneChannels> channels(1);
+    ow::anim::VectorChannel track;
+    track.times_ = {0.0f, duration};
+    track.values_ = {glm::vec3(x0, 0.0f, 0.0f), glm::vec3(x1, 0.0f, 0.0f)};
+    channels[0].translation_ = std::move(track);
+    return ow::anim::AnimationClip("linear", duration, std::move(channels), loop);
+}
+
+ow::anim::AnimationClip rotationClip(float degrees0, float degrees1, float duration,
+                                    bool loop) {
+    std::vector<ow::anim::BoneChannels> channels(1);
+    ow::anim::QuaternionChannel track;
+    track.times_ = {0.0f, duration};
+    track.values_ = {glm::angleAxis(glm::radians(degrees0), glm::vec3(0.0f, 1.0f, 0.0f)),
+                     glm::angleAxis(glm::radians(degrees1), glm::vec3(0.0f, 1.0f, 0.0f))};
+    channels[0].rotation_ = std::move(track);
+    return ow::anim::AnimationClip("rotation", duration, std::move(channels), loop);
+}
 
 int main() {
     using namespace ow::anim;
@@ -256,6 +278,52 @@ int main() {
         Animator animator;
         animator.play(nullptr, 0.2f);
         check(animator.clip() == nullptr, "空指针播放等价 stop");
+    }
+
+    // 10. 根运动：非循环线性位移
+    {
+        const AnimationClip clip = linearTranslationClip(0.0f, 10.0f, 2.0f, false);
+        const RootMotionSample sample = sampleRootMotion(clip, 0, 1.0f);
+        check(near(sample.translation_.x, 5.0f), "根骨骼通道采样");
+        const RootMotionDelta delta = computeRootMotionDelta(clip, 0, 0.5f, 1.0f);
+        check(near(delta.translation_.x, 2.5f), "非循环位移增量");
+        const RootMotionDelta first = computeRootMotionDelta(clip, 0, 0.0f, 0.1f);
+        check(near(first.translation_.x, 0.5f), "起始帧增量");
+        const RootMotionDelta backwards = computeRootMotionDelta(clip, 0, 1.0f, 0.5f);
+        check(near(backwards.translation_.x, -2.5f), "时间倒退允许负增量");
+    }
+
+    // 11. 根运动：循环跨回绕（首尾位移不同）
+    {
+        const AnimationClip clip = linearTranslationClip(0.0f, 10.0f, 10.0f, true);
+        const RootMotionDelta delta = computeRootMotionDelta(clip, 0, 9.5f, 10.5f);
+        check(near(delta.translation_.x, 1.0f), "跨回绕位移增量（尾段+首段）");
+        const RootMotionDelta same = computeRootMotionDelta(clip, 0, 2.0f, 2.5f);
+        check(near(same.translation_.x, 0.5f), "循环内增量");
+        // 时间已超过 duration 但仍在同一循环段：必须取模采样，不能 clamp 到尾帧
+        const RootMotionDelta second_cycle =
+            computeRootMotionDelta(clip, 0, 10.5f, 11.0f);
+        check(near(second_cycle.translation_.x, 0.5f), "第二循环内增量（取模采样）");
+    }
+
+    // 12. 根运动：旋转增量
+    {
+        const AnimationClip clip = rotationClip(0.0f, 180.0f, 2.0f, true);
+        const RootMotionDelta delta = computeRootMotionDelta(clip, 0, 0.5f, 1.0f);
+        const glm::vec3 axis = delta.rotation_ * glm::vec3(1.0f, 0.0f, 0.0f);
+        const float angle = glm::degrees(std::acos(std::clamp(axis.x, -1.0f, 1.0f)));
+        check(near(angle, 45.0f, 0.5f), "根骨骼旋转增量");
+    }
+
+    // 13. 根运动：缺失通道与越界骨骼
+    {
+        const AnimationClip empty("empty", 1.0f, {});
+        const RootMotionDelta delta = computeRootMotionDelta(empty, 0, 0.0f, 1.0f);
+        check(near(delta.translation_, glm::vec3(0.0f)), "缺通道位移为零");
+        check(near(delta.rotation_.w, 1.0f), "缺通道旋转为单位");
+        const AnimationClip clip = linearTranslationClip(0.0f, 1.0f, 1.0f, false);
+        const RootMotionDelta out_of_range = computeRootMotionDelta(clip, 5, 0.0f, 0.5f);
+        check(near(out_of_range.translation_, glm::vec3(0.0f)), "越界骨骼零增量");
     }
 
     if (g_failures == 0) {
