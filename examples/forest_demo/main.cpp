@@ -200,6 +200,8 @@ int main(int argc, char** argv) {
     const auto terrain_mesh = upload(geometry.terrain);
     const auto trunk_mesh = upload(geometry.trunks);
     const auto crown_mesh = upload(geometry.crowns);
+    const auto trunk_lod_mesh = upload(geometry.trunks_lod);
+    const auto crown_lod_mesh = upload(geometry.crowns_lod);
     const auto rock_mesh = upload(geometry.rocks);
     const auto grass_mesh = upload(geometry.grass);
     const auto water_mesh = upload(geometry.water);
@@ -268,8 +270,14 @@ int main(int argc, char** argv) {
     };
 
     add_entity(terrain_mesh, terrain_material, {0.0f, 0.0f, 0.0f}, glm::vec3(1.0f));
-    add_entity(trunk_mesh, trunk_material, {0.0f, 0.0f, 0.0f}, glm::vec3(1.0f));
-    add_entity(crown_mesh, crown_material, {0.0f, 0.0f, 0.0f}, glm::vec3(1.0f));
+    const auto tree_near_trunk =
+        add_entity(trunk_mesh, trunk_material, {0.0f, 0.0f, 0.0f}, glm::vec3(1.0f));
+    const auto tree_near_crown =
+        add_entity(crown_mesh, crown_material, {0.0f, 0.0f, 0.0f}, glm::vec3(1.0f));
+    const auto tree_far_trunk =
+        add_entity(trunk_lod_mesh, trunk_material, {0.0f, 0.0f, 0.0f}, glm::vec3(1.0f));
+    const auto tree_far_crown =
+        add_entity(crown_lod_mesh, crown_material, {0.0f, 0.0f, 0.0f}, glm::vec3(1.0f));
     add_entity(rock_mesh, rock_material, {0.0f, 0.0f, 0.0f}, glm::vec3(1.0f));
     add_entity(grass_mesh, grass_material, {0.0f, 0.0f, 0.0f}, glm::vec3(1.0f));
     add_entity(water_mesh, water_material,
@@ -422,6 +430,20 @@ int main(int argc, char** argv) {
             camera_position = {std::sin(orbit) * 118.0f, 31.0f + std::sin(orbit * 1.7f) * 5.0f,
                                86.0f + std::cos(orbit) * 52.0f};
             camera_target = {20.0f + std::sin(orbit * 0.6f) * 30.0f, 9.0f, -35.0f};
+            // 树木 LOD：相机距谷地中心 < 60 用高模，否则用低模合并批次
+            const bool trees_near = glm::length(camera_position - glm::vec3(0.0f)) < 60.0f;
+            if (auto* entity = scene.getEntity(tree_near_trunk)) {
+                entity->setVisible(trees_near);
+            }
+            if (auto* entity = scene.getEntity(tree_near_crown)) {
+                entity->setVisible(trees_near);
+            }
+            if (auto* entity = scene.getEntity(tree_far_trunk)) {
+                entity->setVisible(!trees_near);
+            }
+            if (auto* entity = scene.getEntity(tree_far_crown)) {
+                entity->setVisible(!trees_near);
+            }
         }
         camera.setPosition(camera_position);
         camera.setTarget(camera_target);

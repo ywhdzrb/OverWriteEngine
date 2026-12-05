@@ -14,6 +14,9 @@ struct WorldGeometry {
     ow::gfx::MeshData terrain;
     ow::gfx::MeshData trunks;
     ow::gfx::MeshData crowns;
+    // 远距离 LOD：低分段合并网格（近/远两组按相机距离切换可见性）
+    ow::gfx::MeshData trunks_lod;
+    ow::gfx::MeshData crowns_lod;
     ow::gfx::MeshData rocks;
     ow::gfx::MeshData grass;
     ow::gfx::MeshData water;

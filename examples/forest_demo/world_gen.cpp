@@ -113,6 +113,29 @@ ow::gfx::MeshData makeCrownMesh(int variant) {
     return data;
 }
 
+// 低模树冠（远距离 LOD）：2 层 6 边，顶点数约为细节版 1/5
+ow::gfx::MeshData makeCrownMeshLow(int variant) {
+    ow::gfx::MeshData data;
+    const glm::vec3 dark{0.020f, 0.058f + 0.010f * static_cast<float>(variant % 3), 0.026f};
+    const glm::vec3 light{0.052f, 0.115f + 0.015f * static_cast<float>(variant % 2), 0.042f};
+    for (int layer = 0; layer < 2; ++layer) {
+        const float t = static_cast<float>(layer) / 2.0f;
+        appendCone(data, 0.30f * t, 0.62f - 0.035f * static_cast<float>(layer),
+                   1.0f - 0.15f * static_cast<float>(layer), 6,
+                   glm::mix(dark, light, 0.25f + 0.2f * t),
+                   glm::mix(dark, light, 0.65f + 0.15f * t));
+    }
+    return data;
+}
+
+// 低模树干（远距离 LOD）：4 段圆柱
+ow::gfx::MeshData makeTrunkMeshLow(int variant) {
+    ow::gfx::MeshData data;
+    const glm::vec3 brown{0.19f + 0.03f * static_cast<float>(variant % 3), 0.145f, 0.105f};
+    appendCylinder(data, 1.0f, 0.6f, 4, brown);
+    return data;
+}
+
 // 单位树干：底半径 1、顶半径 0.6、高 1
 ow::gfx::MeshData makeTrunkMesh(int variant) {
     ow::gfx::MeshData data;
@@ -312,6 +335,8 @@ WorldGeometry buildWorldGeometry(int terrain_segments) {
 
     ow::gfx::MeshBatcher trunk_batcher;
     ow::gfx::MeshBatcher crown_batcher;
+    ow::gfx::MeshBatcher trunk_lod_batcher;
+    ow::gfx::MeshBatcher crown_lod_batcher;
     OccupancyGrid tree_cells;
     constexpr int TREE_TARGET = 2400;
     constexpr int TREE_ATTEMPTS = 30000;
@@ -344,17 +369,24 @@ WorldGeometry buildWorldGeometry(int terrain_segments) {
 
         const int trunk_variant = static_cast<int>(uniform(rng) * 3.0f) % 3;
         const int crown_variant = static_cast<int>(uniform(rng) * 5.0f) % 5;
-        trunk_batcher.add(trunk_variants[static_cast<std::size_t>(trunk_variant)],
-                          base * glm::scale(glm::mat4(1.0f),
-                                            {trunk_radius, trunk_height, trunk_radius}));
-        crown_batcher.add(
-            crown_variants[static_cast<std::size_t>(crown_variant)],
+        const glm::mat4 trunk_transform =
+            base * glm::scale(glm::mat4(1.0f), {trunk_radius, trunk_height, trunk_radius});
+        const glm::mat4 crown_transform =
             base * glm::translate(glm::mat4(1.0f), {0.0f, trunk_height * 0.22f, 0.0f}) *
-                glm::scale(glm::mat4(1.0f), {crown_radius, crown_height, crown_radius}));
+            glm::scale(glm::mat4(1.0f), {crown_radius, crown_height, crown_radius});
+        trunk_batcher.add(trunk_variants[static_cast<std::size_t>(trunk_variant)],
+                          trunk_transform);
+        crown_batcher.add(crown_variants[static_cast<std::size_t>(crown_variant)],
+                          crown_transform);
+        // 远距离 LOD：同一变换的低模网格
+        trunk_lod_batcher.add(makeTrunkMeshLow(trunk_variant), trunk_transform);
+        crown_lod_batcher.add(makeCrownMeshLow(crown_variant), crown_transform);
         ++world.tree_count;
     }
     world.trunks = trunk_batcher.take();
     world.crowns = crown_batcher.take();
+    world.trunks_lod = trunk_lod_batcher.take();
+    world.crowns_lod = crown_lod_batcher.take();
 
     // ===== 岩石 =====
     std::vector<ow::gfx::MeshData> rock_variants;
