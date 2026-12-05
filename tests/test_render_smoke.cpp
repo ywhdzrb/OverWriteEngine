@@ -688,12 +688,18 @@ int main() {
                 ow::scene::Entity* entity = cell_scene.getEntity(cell_entity);
                 entity->transform().position_ = glm::vec3(0.0f, 0.0f, 0.0f);
                 entity->transform().scale_ = glm::vec3(2.0f);
-                entity->add<ow::gfx::MeshComponent>(nullptr, nullptr, "cube", "cube_mat");
+                auto& stream_mesh =
+                    entity->add<ow::gfx::MeshComponent>(nullptr, nullptr, "cube", "cube_mat");
+                // LOD 链：cube（近）→ sphere（远），流送加载后应按资产名解析
+                stream_mesh.lod_asset_names_ = {"cube", "sphere"};
+                stream_mesh.lod_max_distances_ = {3.0f, 100.0f};
                 ow::scene::saveSceneFile(cell_scene, cell_path);
             }
 
             ow::asset::AssetManager stream_assets;
+            const auto lod_sphere = ow::gfx::Mesh::createSphere(*device, 0.6f, 16, 8);
             stream_assets.add("cube", cube);
+            stream_assets.add("sphere", lod_sphere);
             stream_assets.add("cube_mat", material);
             ow::TaskScheduler stream_tasks(2);
             ow::scene::Scene stream_scene;
@@ -704,6 +710,19 @@ int main() {
             streamer.update({0.0f, 0.0f, 0.0f}, 10.0f, 20.0f);
             streamer.waitAll();
             check(streamer.stats().entities_ == 1, "流送分块实体加载");
+            {
+                bool lod_resolved = false;
+                stream_scene.forEachEntity(
+                    [&](ow::life::Handle<ow::scene::Entity>, ow::scene::Entity& entity) {
+                        const auto* mesh = entity.get<ow::gfx::MeshComponent>();
+                        if (mesh != nullptr && mesh->lod_meshes_.size() == 2 &&
+                            mesh->lod_meshes_[0] != nullptr && mesh->lod_meshes_[1] != nullptr &&
+                            mesh->lod_max_distances_.size() == 2) {
+                            lod_resolved = true;
+                        }
+                    });
+                check(lod_resolved, "流送加载后 LOD 链按资产名解析");
+            }
 
             const auto render_stream_scene = [&]() {
                 device->beginFrame();

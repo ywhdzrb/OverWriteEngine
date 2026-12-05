@@ -28,6 +28,8 @@ struct MeshComponent final : scene::Component {
     // lod_max_distances_ 与 lod_meshes_ 等长且严格递增（最后一级可填大数）
     std::vector<std::shared_ptr<Mesh>> lod_meshes_;
     std::vector<float> lod_max_distances_;
+    // 序列化用 LOD 资产名（与 lod_meshes_ 一一对应；运行时挂指针也必须带名字才能存档）
+    std::vector<std::string> lod_asset_names_;
     std::string asset_name_;              // 网格资产名（序列化用）
     std::string material_name_;           // 材质资产名（序列化用）
 

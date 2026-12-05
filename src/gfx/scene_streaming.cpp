@@ -2,6 +2,7 @@
 
 #include "ow/gfx/scene_streaming.hpp"
 
+#include <algorithm>
 #include <cmath>
 #include <exception>
 #include <format>
@@ -37,18 +38,66 @@ std::size_t SceneStreamer::cellCount() const noexcept {
 }
 
 void SceneStreamer::update(const glm::vec3& camera_position, float load_radius,
-                           float unload_radius) {
+                           float preload_radius, float unload_radius) {
     loader_->poll();
+    // 预加载半径至少覆盖加载半径，避免语义倒挂
+    preload_radius = std::max(preload_radius, load_radius);
     for (std::size_t index = 0; index < cells_.size(); ++index) {
         Cell& cell = *cells_[index];
         const float distance = distanceTo(cell, camera_position);
-        if (cell.state_ == CellState::Unloaded && distance <= load_radius + cell.radius_) {
-            submitLoad(index);
-        } else if (cell.state_ == CellState::Loaded &&
-                   distance > unload_radius + cell.radius_) {
+        const bool in_load = distance <= load_radius + cell.radius_;
+        const bool in_preload = distance <= preload_radius + cell.radius_;
+        const bool outside_unload = distance > unload_radius + cell.radius_;
+
+        // 已挂载/已预热的块远离后卸载（释放实体与资产引用）
+        if ((cell.state_ == CellState::Loaded || cell.state_ == CellState::Preloaded) &&
+            outside_unload) {
             unload(index);
+            continue;
+        }
+        // 在途解析远离后不再挂载（完成时转 Preloaded 保留解析结果）
+        if (cell.state_ == CellState::Preloading && outside_unload) {
+            cell.want_mount_ = false;
+            continue;
+        }
+        if (in_load) {
+            cell.want_mount_ = true;
+            if (cell.state_ == CellState::Unloaded) {
+                cell.state_ = CellState::Queued;  // 进入优先级队列
+            } else if (cell.state_ == CellState::Preloaded && cell.specs_ != nullptr) {
+                // 预加载命中：解析已完成，直接挂载（无需后台等待）
+                mount(index, *cell.specs_);
+                cell.specs_.reset();
+                cell.state_ = CellState::Loaded;
+                OW_LOG_INFO("场景分块挂载（预加载命中）：{}（{} 实体）", cell.scene_file_,
+                            cell.entities_.size());
+            }
+        } else if (in_preload && cell.state_ == CellState::Unloaded) {
+            cell.want_mount_ = false;  // 纯预热：解析后不挂载
+            cell.state_ = CellState::Queued;
+        } else if (!in_load) {
+            cell.want_mount_ = false;  // 离开加载半径：保留 Preloaded 规格
         }
     }
+
+    // 优先级队列：等待解析的块按距离升序，每帧提交固定预算
+    std::vector<std::pair<float, std::size_t>> queued;
+    for (std::size_t index = 0; index < cells_.size(); ++index) {
+        if (cells_[index]->state_ == CellState::Queued) {
+            queued.emplace_back(distanceTo(*cells_[index], camera_position), index);
+        }
+    }
+    std::sort(queued.begin(), queued.end());
+    const std::size_t submit_count =
+        std::min(queued.size(), static_cast<std::size_t>(kMaxSubmitsPerUpdate));
+    for (std::size_t i = 0; i < submit_count; ++i) {
+        submitPrepare(queued[i].second);
+    }
+}
+
+void SceneStreamer::update(const glm::vec3& camera_position, float load_radius,
+                           float unload_radius) {
+    update(camera_position, load_radius, load_radius, unload_radius);
 }
 
 void SceneStreamer::waitAll() {
@@ -58,11 +107,22 @@ void SceneStreamer::waitAll() {
 SceneStreamer::Stats SceneStreamer::stats() const noexcept {
     Stats result;
     for (const std::unique_ptr<Cell>& cell : cells_) {
-        if (cell->state_ == CellState::Loaded) {
+        switch (cell->state_) {
+        case CellState::Loaded:
             ++result.loaded_cells_;
             result.entities_ += cell->entities_.size();
-        } else if (cell->state_ == CellState::Loading) {
+            break;
+        case CellState::Preloaded:
+            ++result.preloaded_cells_;
+            break;
+        case CellState::Preloading:
             ++result.loading_cells_;
+            break;
+        case CellState::Queued:
+            ++result.queued_cells_;
+            break;
+        case CellState::Unloaded:
+            break;
         }
     }
     return result;
@@ -72,9 +132,9 @@ float SceneStreamer::distanceTo(const Cell& cell, const glm::vec3& position) noe
     return glm::length(cell.center_ - position);
 }
 
-void SceneStreamer::submitLoad(std::size_t index) {
+void SceneStreamer::submitPrepare(std::size_t index) {
     Cell* cell = cells_[index].get();
-    cell->state_ = CellState::Loading;
+    cell->state_ = CellState::Preloading;
     auto specs = std::make_shared<std::vector<MountSpec>>();
     const std::string path = cell->scene_file_;
 
@@ -115,8 +175,16 @@ void SceneStreamer::submitLoad(std::size_t index) {
                 target.state_ = CellState::Unloaded;
                 return;
             }
-            mount(index, *specs);
-            OW_LOG_INFO("场景分块已挂载：{}（{} 实体）", path, target.entities_.size());
+            target.specs_ = specs;
+            if (target.want_mount_) {
+                mount(index, *specs);
+                target.specs_.reset();
+                target.state_ = CellState::Loaded;
+                OW_LOG_INFO("场景分块已挂载：{}（{} 实体）", path, target.entities_.size());
+            } else {
+                target.state_ = CellState::Preloaded;
+                OW_LOG_INFO("场景分块预加载完成：{}（{} 实体）", path, specs->size());
+            }
         });
 }
 
@@ -158,6 +226,8 @@ void SceneStreamer::unload(std::size_t index) noexcept {
         scene_.destroyEntity(handle);
     }
     cell.entities_.clear();
+    cell.specs_.reset();
+    cell.want_mount_ = false;
     cell.state_ = CellState::Unloaded;
     // Pool 延迟回收：立即 collect 释放组件与资产引用（流送卸载的语义要求）
     scene_.collect();

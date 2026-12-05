@@ -43,7 +43,9 @@ class SceneStreamer {
 public:
     struct Stats {
         std::size_t loaded_cells_ = 0;
-        std::size_t loading_cells_ = 0;
+        std::size_t preloaded_cells_ = 0;  // 解析完成、未挂载（预热点）
+        std::size_t loading_cells_ = 0;    // 后台解析中
+        std::size_t queued_cells_ = 0;     // 等待优先级队列提交
         std::size_t entities_ = 0;
     };
 
@@ -60,7 +62,13 @@ public:
     void addCell(const glm::vec3& center, float radius, std::string scene_file);
     [[nodiscard]] std::size_t cellCount() const noexcept;
 
-    // 主线程每帧调用：相机位置 → 加载/卸载决策
+    // 主线程每帧调用：相机位置 → 加载/预加载/卸载决策。
+    // load_radius 内挂载；preload_radius 内后台解析（预热点，不挂载，进入加载半径后立即挂载）；
+    // unload_radius 外卸载。preload_radius 会被提升到至少 load_radius。
+    void update(const glm::vec3& camera_position, float load_radius, float preload_radius,
+                float unload_radius);
+
+    // 兼容旧接口：预加载半径 = 加载半径
     void update(const glm::vec3& camera_position, float load_radius, float unload_radius);
 
     // 等待全部在途分块加载（测试/关闭）
@@ -77,18 +85,26 @@ private:
         std::vector<std::pair<std::string, std::string>> components_;
     };
 
-    enum class CellState { Unloaded, Loading, Loaded };
+    enum class CellState { Unloaded, Queued, Preloading, Preloaded, Loaded };
 
     struct Cell {
         glm::vec3 center_{0.0f};
         float radius_ = 0.0f;
         std::string scene_file_;
         CellState state_ = CellState::Unloaded;
+        // 后台解析完成后是否立即挂载（在加载半径内为 true）
+        bool want_mount_ = false;
+        // 预加载解析结果（Preloaded 时非空；命中加载半径后直接挂载，零等待）
+        std::shared_ptr<std::vector<MountSpec>> specs_;
         // 实体组件的 shared_ptr 即资产引用计数：卸载销毁实体即释放
         std::vector<life::Handle<scene::Entity>> entities_;
     };
 
-    void submitLoad(std::size_t index);
+    // 每次 update 最多提交的后台解析任务数（优先级队列按距离升序；
+    // 提高可加速大面积加载，但会削弱「近处优先完成」的时序保证）
+    static constexpr std::size_t kMaxSubmitsPerUpdate = 1;
+
+    void submitPrepare(std::size_t index);
     void mount(std::size_t index, const std::vector<MountSpec>& specs);
     void unload(std::size_t index) noexcept;
     [[nodiscard]] static float distanceTo(const Cell& cell,

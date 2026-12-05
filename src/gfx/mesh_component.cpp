@@ -23,11 +23,27 @@ void toJson(const MeshComponent& component, scene::Json& json) {
     if (!component.material_name_.empty()) {
         json["material"] = component.material_name_;
     }
+    if (!component.lod_asset_names_.empty()) {
+        if (!component.lod_meshes_.empty() &&
+            component.lod_asset_names_.size() != component.lod_meshes_.size()) {
+            throw std::runtime_error("LOD 链缺少资产名，无法序列化（lod_asset_names_ 必须等长）");
+        }
+        json["lod_assets"] = component.lod_asset_names_;
+        json["lod_max_distances"] = component.lod_max_distances_;
+    }
 }
 
 void fromJson(MeshComponent& component, const scene::Json& json) {
     component.asset_name_ = json.value("asset", std::string{});
     component.material_name_ = json.value("material", std::string{});
+    if (json.contains("lod_assets")) {
+        component.lod_asset_names_ = json.at("lod_assets").get<std::vector<std::string>>();
+        component.lod_max_distances_ =
+            json.at("lod_max_distances").get<std::vector<float>>();
+        if (component.lod_max_distances_.size() != component.lod_asset_names_.size()) {
+            throw std::runtime_error("LOD 资产名与距离数量不一致");
+        }
+    }
 }
 
 void resolveEntityAssets(scene::Entity& entity, const asset::AssetManager& assets) {
@@ -45,6 +61,18 @@ void resolveEntityAssets(scene::Entity& entity, const asset::AssetManager& asset
         component->material_ = assets.find<Material>(component->material_name_);
         if (component->material_ == nullptr) {
             OW_LOG_WARN("实体引用的材质资产不存在：{}", component->material_name_);
+        }
+    }
+    // LOD 链：按资产名解析，缺失项保留空指针并告警（渲染器跳过空 LOD 级）
+    if (!component->lod_asset_names_.empty()) {
+        component->lod_meshes_.clear();
+        component->lod_meshes_.reserve(component->lod_asset_names_.size());
+        for (const std::string& name : component->lod_asset_names_) {
+            std::shared_ptr<Mesh> lod = assets.find<Mesh>(name);
+            if (lod == nullptr) {
+                OW_LOG_WARN("实体引用的 LOD 网格资产不存在：{}", name);
+            }
+            component->lod_meshes_.push_back(std::move(lod));
         }
     }
 }
