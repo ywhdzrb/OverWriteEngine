@@ -56,6 +56,8 @@ struct SdfMeshInstance {
     // 可选：CPU 几何持有者。场景收集器用它保证异步构建期间 spans 有效；
     // 手工构造的实例可留空（调用方保证数据存活）
     std::shared_ptr<const Mesh> mesh_holder_{};
+    // 采集时的网格修订号快照（跨格/增量身份比较用；Mesh 共享时不能读实时值）
+    std::uint64_t mesh_revision_ = 0;
 };
 
 // 多网格合并 SDF：逐体素取所有实例表面的最近距离；

@@ -551,8 +551,7 @@ bool sameInstanceIdentity(const SdfMeshInstance& a, const SdfMeshInstance& b) {
         a.mesh_holder_.get() != b.mesh_holder_.get()) {
         return false;
     }
-    if (a.mesh_holder_ != nullptr && b.mesh_holder_ != nullptr &&
-        a.mesh_holder_->revision() != b.mesh_holder_->revision()) {
+    if (a.mesh_revision_ != b.mesh_revision_) {
         return false;
     }
     for (int column = 0; column < 4; ++column) {
@@ -765,7 +764,7 @@ std::vector<SdfMeshInstance> collectSceneSdfInstances(const scene::Scene& scene)
                                      ? component->material_->base_color_
                                      : glm::vec3(0.8f);
         instances.push_back({vertices, indices, entity.transform().matrix(), albedo,
-                             component->mesh_});
+                             component->mesh_, component->mesh_->revision()});
     });
     return instances;
 }

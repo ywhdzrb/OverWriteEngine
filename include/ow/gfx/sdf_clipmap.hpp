@@ -75,6 +75,7 @@ public:
 private:
     struct CompletedVolume {
         std::shared_ptr<SdfVolume> volume_;
+        std::vector<SdfMeshInstance> instances_;  // 该体积对应的实例快照
         std::size_t signature_ = 0;
         RebuildStats stats_;
     };
@@ -94,6 +95,8 @@ private:
     std::shared_ptr<SdfVolume> volume_;
     std::mutex mutex_;
     std::shared_ptr<CompletedVolume> completed_;
+    // 当前体积对应的实例列表（跨格增量/内容签名的基准）
+    std::vector<SdfMeshInstance> volume_instances_;
     std::atomic<bool> ready_{false};
     std::atomic<bool> building_{false};
     std::size_t volume_signature_ = 0;

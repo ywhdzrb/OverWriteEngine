@@ -40,8 +40,8 @@ bool SceneSdfClipmap::update(const glm::vec3& camera_position,
                                     : glm::vec2(camera_position.x, camera_position.z);
     if (volume_ == nullptr || glm::length(camera_xz - center_xz) > threshold) {
         const std::size_t signature = instanceSignature(instances);
-        // 只有实例集合未变化时才允许复用旧体积的重叠体素
-        const bool allow_reuse = volume_ != nullptr && signature == volume_signature_;
+        // 有旧体积时走增量/重叠复用；实例集合/内容变化由 delta 路径处理
+        const bool allow_reuse = volume_ != nullptr;
         submitBuild(camera_position, instances, signature, allow_reuse);
     }
     return applied;
@@ -79,25 +79,29 @@ void SceneSdfClipmap::submitBuild(const glm::vec3& center_position,
     const glm::vec3 bounds_min = snapBoundsMin(center_position - half);
     const glm::vec3 bounds_max = bounds_min + glm::vec3(config_.extent_);
     const std::uint32_t resolution = config_.resolution_;
-    // 旧体积快照：实例集合未变化时才允许复用
+    // 旧体积与旧实例快照：允许跨格增量（实例集合变化由 delta 身份匹配处理）
     std::shared_ptr<SdfVolume> previous = allow_reuse ? volume_ : nullptr;
+    std::vector<SdfMeshInstance> previous_instances =
+        allow_reuse ? volume_instances_ : std::vector<SdfMeshInstance>{};
     building_ = true;
-    handle_ = scheduler_.submit([this, snapshot, previous, bounds_min, bounds_max, resolution,
-                                 signature] {
+    handle_ = scheduler_.submit([this, snapshot, previous, previous_instances, bounds_min,
+                                 bounds_max, resolution, signature] {
         try {
             std::size_t reused_voxels = 0;
             std::size_t skipped_voxels = 0;
             SdfVolume built =
                 previous != nullptr
-                    ? buildSceneSdfWithReuse(*previous, *snapshot, bounds_min, bounds_max,
-                                             resolution, &reused_voxels, &skipped_voxels,
-                                             config_.sdf_max_distance_)
+                    ? buildSceneSdfWithDeltaReuse(*previous, previous_instances, *snapshot,
+                                                  bounds_min, bounds_max, resolution,
+                                                  &reused_voxels, &skipped_voxels,
+                                                  config_.sdf_max_distance_)
                     : buildSceneSdf(*snapshot, bounds_min, bounds_max, resolution,
                                     config_.sdf_max_distance_);
             const std::size_t total = static_cast<std::size_t>(resolution) * resolution *
                                       resolution;
             auto completed = std::make_shared<CompletedVolume>();
             completed->volume_ = std::make_shared<SdfVolume>(std::move(built));
+            completed->instances_ = *snapshot;
             completed->signature_ = signature;
             completed->stats_ = {reused_voxels, total - reused_voxels - skipped_voxels,
                                  skipped_voxels};
@@ -141,9 +145,7 @@ std::size_t SceneSdfClipmap::instanceSignature(
         }
         mix(reinterpret_cast<std::uintptr_t>(instance.mesh_holder_.get()));
         // 内容哈希：同一网格指针下数据更新（Mesh 修订号变化）也必须触发全量重建
-        mix(instance.mesh_holder_ != nullptr
-                ? static_cast<std::size_t>(instance.mesh_holder_->revision())
-                : 0);
+        mix(static_cast<std::size_t>(instance.mesh_revision_));
     }
     return hash;
 }
@@ -157,6 +159,7 @@ bool SceneSdfClipmap::applyCompleted() {
         return false;
     }
     volume_ = std::move(completed_->volume_);
+    volume_instances_ = std::move(completed_->instances_);
     volume_signature_ = completed_->signature_;
     stats_ = completed_->stats_;
     completed_.reset();

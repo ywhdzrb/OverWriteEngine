@@ -341,6 +341,53 @@ int main() {
             check(rebuilt < total / 3U, "受实例变化影响的重算体素有限");
         }
 
+        // ===== 3e. Clipmap 跨格增量（实例集合变化，端到端） =====
+        {
+            const GeometryData clip_plane = makePlane(200.0f);
+            const GeometryData clip_box1 = makeBox(0.6f);
+            const GeometryData clip_box2 = makeBox(0.6f);
+            const std::array<gfx::SdfMeshInstance, 2> clip_old = {{
+                {clip_plane.vertices_, clip_plane.indices_, glm::mat4(1.0f),
+                 glm::vec3(0.4f)},
+                {clip_box1.vertices_, clip_box1.indices_,
+                 glm::translate(glm::mat4(1.0f), {0.0f, 0.6f, 0.0f}),
+                 glm::vec3(0.9f, 0.1f, 0.1f)},
+            }};
+            // 新中心 +4m；索引 1 插入新盒子（原 box1 重映射到 2）
+            const std::array<gfx::SdfMeshInstance, 3> clip_new = {{
+                {clip_plane.vertices_, clip_plane.indices_, glm::mat4(1.0f),
+                 glm::vec3(0.4f)},
+                {clip_box2.vertices_, clip_box2.indices_,
+                 glm::translate(glm::mat4(1.0f), {2.5f, 0.6f, 2.5f}),
+                 glm::vec3(0.1f, 0.8f, 0.1f)},
+                {clip_box1.vertices_, clip_box1.indices_,
+                 glm::translate(glm::mat4(1.0f), {0.0f, 0.6f, 0.0f}),
+                 glm::vec3(0.9f, 0.1f, 0.1f)},
+            }};
+            gfx::SceneSdfClipmap clip_delta(scheduler, {
+                                                        .resolution_ = 32,
+                                                        .extent_ = 16.0f,
+                                                        .recenter_fraction_ = 0.25f,
+                                                    });
+            (void)clip_delta.update({0.0f, 0.0f, 0.0f}, clip_old);
+            clip_delta.wait();
+            (void)clip_delta.update({4.0f, 0.0f, 0.0f}, clip_new);
+            clip_delta.wait();
+            const gfx::SdfVolume clip_reference =
+                gfx::buildSceneSdf(clip_new, clip_delta.volume().bounds_min_,
+                                   clip_delta.volume().bounds_max_, 32);
+            const gfx::SceneSdfClipmap::RebuildStats stats = clip_delta.lastRebuildStats();
+            const std::size_t total = 32U * 32U * 32U;
+            std::printf("[INFO] clipmap 跨格增量：复用 %zu，重算 %zu，跳过 %zu（总 %zu）\n",
+                        stats.reused_voxels_, stats.rebuilt_voxels_, stats.skipped_voxels_,
+                        total);
+            check(samePixels(clip_delta.volume(), clip_reference),
+                  "clipmap 跨格增量与全量重建逐位一致");
+            check(clip_delta.volume().nearest_ == clip_reference.nearest_,
+                  "clipmap 跨格增量最近实例索引一致");
+            check(stats.reused_voxels_ > total / 2U, "clipmap 跨格增量复用显著");
+        }
+
         // ===== 4. 连续流送 + 内存有界 =====
         const std::size_t expected_pixels =
             static_cast<std::size_t>(kResolution) * kResolution * kResolution * 4U;
@@ -553,7 +600,7 @@ int main() {
                                                             /*dynamic=*/true);
                 std::array<gfx::SdfMeshInstance, 1> dyn_instances = {
                     {dyn_mesh->cpuVertices(), dyn_mesh->cpuIndices(), glm::mat4(1.0f),
-                     glm::vec3(0.8f), dyn_mesh}};
+                     glm::vec3(0.8f), dyn_mesh, dyn_mesh->revision()}};
                 gfx::SceneSdfClipmap sig_clipmap(scheduler, {
                                                               .resolution_ = 32,
                                                               .extent_ = 16.0f,
@@ -566,6 +613,7 @@ int main() {
                 // 同指针修改顶点内容（修订号递增），相机小幅移动本可复用重叠区
                 dyn_vertices[0].position_.x -= 0.4f;
                 dyn_mesh->updateVertices(dyn_vertices);
+                dyn_instances[0].mesh_revision_ = dyn_mesh->revision();
                 (void)sig_clipmap.update({3.0f, 0.0f, 0.0f}, dyn_instances);
                 sig_clipmap.wait();
                 const gfx::SceneSdfClipmap::RebuildStats stats = sig_clipmap.lastRebuildStats();
