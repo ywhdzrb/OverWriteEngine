@@ -304,12 +304,9 @@ int main() {
         check(last_stats.draw_calls_ > 0 && last_stats.draw_calls_ <= 200,
               "森林流送 draw call <= 200（实例化/合并生效）");
         check(last_stats.opaque_ >= 3000, "流送实体大量参与渲染（opaque 千级+）");
-        // 10 万同时（load 2000）：静态缓存预算 300ms；动态（OW_FOREST_MOVING）
-        // 每帧 10 万 Transform 重读 + 视锥/LOD/组装，预算 400ms
-        double frame_budget = g_load_radius > 500.0f ? 300.0 : 250.0;
-        if (moving_entities) {
-            frame_budget = 400.0;
-        }
+        // 大场景走收集缓存（静态/动态均复用快照，粗剔除挡住视锥外实体）：
+        // 中位帧约 30-40ms，p95 为流送切换时的缓存重建帧（约 200ms），预算 250ms
+        const double frame_budget = 250.0;
         check(p95_ms < frame_budget, "森林流送帧时 p95 在预算内");
         check(rss_at_end < rss_after_warmup + 64u * 1024u * 1024u, "RSS 增长 < 64MB");
         check(gpu_at_end <= gpu_after_warmup + 1024u * 1024u, "GPU 显式分配无增长");

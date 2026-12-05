@@ -228,6 +228,11 @@ private:
     [[nodiscard]] PushConstants makePushConstants(const Material& material,
                                                   const glm::mat4& model) const;
     void bindMaterialTextures(rhi::CommandList& commands, const Material& material);
+    // 大场景收集缓存：低于阈值返回 false（走全量路径）；否则确保快照有效并返回 true
+    [[nodiscard]] bool ensureCollectCache(const scene::Scene& scene);
+    // 全量重建实体/组件快照（场景增删后调用）
+    void rebuildCollectCache(const scene::Scene& scene);
+
     // 计算全部蒙皮实例的关节矩阵并上传到本帧槽位（render/renderShadow 前调用）
     void prepareSkinnedJoints();
     // 单实体准备：返回槽位偏移，失败返回 false
@@ -327,18 +332,23 @@ private:
     // 每帧复用，避免热路径分配
     std::vector<DrawItem> opaque_items_;
     std::vector<DrawItem> transparent_items_;
-    // 大场景静态收集缓存：实体数 >= kLargeSceneThreshold 时，场景不变（实体数一致）
-    // 则复用上次的实体快照，每帧只做视锥/LOD/绘制项组装（10 万实体下 collect 从
-    // 线性全量降为视锥测试）。约束：大场景实体应保持静态（Transform 不变）。
+    // 大场景收集缓存：实体数 >= kLargeSceneThreshold 且场景未增删（revision 不变）时，
+    // 复用实体/组件快照，每帧只做视锥测试与绘制项组装。Transform 每帧对比快照：
+    // 未变（静态）复用缓存矩阵；变化时重算。粗剔除用实体原点球（半径含局部包围球
+    // 中心偏移，旋转无关），不可见实体不构造模型矩阵（10 万动态实体只剩可见的 ~4%）。
     static constexpr std::size_t kLargeSceneThreshold = 5000;
     struct CachedItem {
         life::Handle<scene::Entity> handle_{};
         const scene::Entity* entity_ = nullptr;  // 实体存活期间稳定（revision 保证）
         const MeshComponent* mesh_component_ = nullptr;
         const Material* material_ = nullptr;
+        glm::vec3 position_{0.0f};  // 构建时的 Transform 快照（未变检测）
+        glm::quat rotation_{1.0f, 0.0f, 0.0f, 0.0f};
+        glm::vec3 scale_{1.0f};
         glm::mat4 model_{1.0f};
         glm::vec3 world_center_{0.0f};
         float world_radius_ = 0.0f;
+        float coarse_radius_ = 0.0f;  // 实体原点粗剔除球半径（含局部中心偏移）
     };
     std::vector<CachedItem> collect_cache_;
     std::size_t collect_cache_entity_count_ = 0;
@@ -374,6 +384,8 @@ private:
     std::vector<bool> transparent_item_in_batch_;
     // 阴影 pass 的蒙皮槽位（组件指针 → 关节缓冲偏移），每帧重建
     std::unordered_map<const SkinnedMeshComponent*, std::uint32_t> shadow_skinned_offsets_;
+    // 蒙皮阴影收集结果（每帧重建，级联循环只遍历该列表，避免 4 级联反复遍历场景）
+    std::vector<std::pair<const SkinnedMeshComponent*, glm::mat4>> shadow_skinned_items_;
     RendererStats last_stats_{};
 };
 

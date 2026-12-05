@@ -410,6 +410,14 @@ if(BUILD_TESTING)
     target_compile_options(test_hot_reload PRIVATE ${OW_WARNINGS})
     add_test(NAME test_hot_reload COMMAND test_hot_reload)
 
+    add_executable(test_collect_cache tests/test_collect_cache.cpp)
+    target_link_libraries(test_collect_cache PRIVATE ow_engine)
+    target_compile_options(test_collect_cache PRIVATE ${OW_WARNINGS})
+    target_compile_definitions(test_collect_cache PRIVATE
+        OW_SHADER_DIR="${OW_SHADER_DIR}"
+    )
+    add_test(NAME test_collect_cache COMMAND test_collect_cache)
+
     add_executable(test_fbx_occlusion tests/test_fbx_occlusion.cpp)
     target_link_libraries(test_fbx_occlusion PRIVATE ow_engine)
     target_compile_options(test_fbx_occlusion PRIVATE ${OW_WARNINGS})

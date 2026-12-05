@@ -119,6 +119,53 @@ Renderer::Renderer(rhi::Device& device, std::string_view shader_dir,
 
 Renderer::~Renderer() = default;
 
+bool Renderer::ensureCollectCache(const scene::Scene& scene) {
+    const std::size_t scene_entity_count = scene.entityCount();
+    if (scene_entity_count < kLargeSceneThreshold) {
+        return false;
+    }
+    if (collect_cache_valid_ && collect_cache_revision_ == scene.revision() &&
+        collect_cache_entity_count_ == scene_entity_count) {
+        return true;
+    }
+    rebuildCollectCache(scene);
+    collect_cache_entity_count_ = scene_entity_count;
+    collect_cache_revision_ = scene.revision();
+    collect_cache_valid_ = true;
+    return true;
+}
+
+void Renderer::rebuildCollectCache(const scene::Scene& scene) {
+    collect_cache_.clear();
+    scene.forEachEntity([&](life::Handle<scene::Entity> handle, const scene::Entity& entity) {
+        if (entity.get<SkinnedMeshComponent>() != nullptr) {
+            return;  // 蒙皮实体走独立路径
+        }
+        const auto* mesh_component = entity.get<MeshComponent>();
+        if (mesh_component == nullptr || mesh_component->mesh_ == nullptr) {
+            return;
+        }
+        const Material* material = mesh_component->material_ != nullptr
+                                       ? mesh_component->material_.get()
+                                       : &default_material_;
+        const glm::mat4 model = entity.transform().matrix();
+        const glm::vec3 local_center = mesh_component->mesh_->boundsCenter();
+        const float local_radius = mesh_component->mesh_->boundsRadius();
+        const glm::vec3 world_center =
+            glm::vec3(model * glm::vec4(local_center, 1.0f));
+        const float world_scale =
+            std::max({glm::length(glm::vec3(model[0])), glm::length(glm::vec3(model[1])),
+                      glm::length(glm::vec3(model[2]))});
+        // 粗剔除球：以实体原点为心，半径含局部包围球中心偏移（旋转不改变距离原点的长度）
+        const float coarse_radius = (local_radius + glm::length(local_center)) * world_scale;
+        const scene::Transform& transform = entity.transform();
+        collect_cache_.push_back(CachedItem{
+            handle, &entity, mesh_component, material,
+            transform.position_, transform.rotation_, transform.scale_,
+            model, world_center, local_radius * world_scale, coarse_radius});
+    });
+}
+
 RendererStats Renderer::render(rhi::CommandList& commands, rhi::Extent2D extent,
                                const scene::Scene& scene, const Camera& camera) {
     RendererStats stats{};
@@ -138,29 +185,50 @@ RendererStats Renderer::render(rhi::CommandList& commands, rhi::Extent2D extent,
     const Frustum view_frustum =
         Frustum::fromMatrix(camera.projectionMatrix() * camera.viewMatrix());
 
-    // 大场景静态收集缓存：实体数 >= 阈值且场景修订号未变时，复用上次实体快照，
-    // 每帧只做视锥/LOD/绘制项组装（10 万实体 collect 从全量线性遍历降为视锥测试）
-    const std::size_t scene_entity_count = scene.entityCount();
-    const bool use_collect_cache =
-        scene_entity_count >= kLargeSceneThreshold && collect_cache_valid_ &&
-        collect_cache_revision_ == scene.revision() &&
-        collect_cache_entity_count_ == scene_entity_count;
-    if (use_collect_cache) {
+    // 大场景收集缓存：实体数 >= 阈值时复用实体/组件快照（场景增删后重建），
+    // 每帧只做 Transform 未变检测、视锥测试与绘制项组装
+    const bool large_scene = ensureCollectCache(scene);
+    if (large_scene) {
+        // 蒙皮实体不走缓存：每帧从场景收集（大场景通常无蒙皮）
+        scene.forEachEntity([&](life::Handle<scene::Entity>, const scene::Entity& entity) {
+            if (!entity.visible()) {
+                return;
+            }
+            const auto* skinned = entity.get<SkinnedMeshComponent>();
+            if (skinned == nullptr || skinned->mesh_ == nullptr || skinned->model_ == nullptr) {
+                return;
+            }
+            SkinnedDrawItem item{};
+            item.component_ = skinned;
+            item.model_ = entity.transform().matrix();
+            item.distance_ = glm::length(glm::vec3(item.model_[3]) - camera_position);
+            const Material* material = skinned->material_ != nullptr
+                                           ? skinned->material_.get()
+                                           : &default_material_;
+            item.transparent_ = material->transparent();
+            skinned_items_.push_back(item);
+        });
         for (const CachedItem& cached : collect_cache_) {
-            // 动态支持：每帧从实体重读 Transform（矩阵/包围球），组件指针与网格不变
-            if (cached.entity_ == nullptr) {
+            if (cached.entity_ == nullptr || !cached.entity_->visible()) {
                 continue;
             }
-            const glm::mat4 model = cached.entity_->transform().matrix();
             const Mesh& cached_mesh = *cached.mesh_component_->mesh_;
+            const scene::Transform& transform = cached.entity_->transform();
+            const bool unchanged = transform.position_ == cached.position_ &&
+                                   transform.rotation_ == cached.rotation_ &&
+                                   transform.scale_ == cached.scale_;
+            // 粗剔除：实体原点球（旋转无关），不可见实体不构造模型矩阵。
+            // 静态场景尤其受益：未变检测直接复用缓存矩阵。
+            if (!view_frustum.intersectsSphere(transform.position_, cached.coarse_radius_)) {
+                ++stats.culled_;
+                continue;
+            }
+            const glm::mat4 model = unchanged ? cached.model_ : transform.matrix();
             const glm::vec3 world_center =
-                glm::vec3(model * glm::vec4(cached_mesh.boundsCenter(), 1.0f));
-            const float world_scale =
-                std::max({glm::length(glm::vec3(model[0])), glm::length(glm::vec3(model[1])),
-                          glm::length(glm::vec3(model[2]))});
+                unchanged ? cached.world_center_
+                          : glm::vec3(model * glm::vec4(cached_mesh.boundsCenter(), 1.0f));
             const float distance = glm::length(glm::vec3(model[3]) - camera_position);
-            if (!view_frustum.intersectsSphere(world_center,
-                                               cached_mesh.boundsRadius() * world_scale)) {
+            if (!view_frustum.intersectsSphere(world_center, cached.world_radius_)) {
                 ++stats.culled_;
                 continue;
             }
@@ -211,7 +279,6 @@ RendererStats Renderer::render(rhi::CommandList& commands, rhi::Extent2D extent,
             }
         }
     } else {
-        collect_cache_.clear();
         scene.forEachEntity([&](life::Handle<scene::Entity> handle, const scene::Entity& entity) {
         if (!entity.visible()) {
             return;
@@ -274,12 +341,6 @@ RendererStats Renderer::render(rhi::CommandList& commands, rhi::Extent2D extent,
             std::max({glm::length(glm::vec3(item.model_[0])),
                       glm::length(glm::vec3(item.model_[1])),
                       glm::length(glm::vec3(item.model_[2]))});
-        // 大场景：缓存未视锥的实体快照（供后续帧复用）
-        if (scene_entity_count >= kLargeSceneThreshold) {
-            collect_cache_.push_back(CachedItem{
-                handle, &entity, mesh_component, material, item.model_, world_center,
-                mesh_component->mesh_->boundsRadius() * world_scale});
-        }
         if (!view_frustum.intersectsSphere(
                 world_center, mesh_component->mesh_->boundsRadius() * world_scale)) {
             ++stats.culled_;
@@ -303,9 +364,6 @@ RendererStats Renderer::render(rhi::CommandList& commands, rhi::Extent2D extent,
             }
         }
         });
-        collect_cache_entity_count_ = scene_entity_count;
-        collect_cache_revision_ = scene.revision();
-        collect_cache_valid_ = scene_entity_count >= kLargeSceneThreshold;
     }
 
     // 蒙皮实例：统一分配关节槽位并上传矩阵（renderShadow 独立准备，写入相同槽位）
@@ -1621,31 +1679,61 @@ void Renderer::renderShadow(rhi::CommandList& commands, const scene::Scene& scen
     shadow_item_models_.clear();
     const Frustum view_frustum =
         Frustum::fromMatrix(camera.projectionMatrix() * camera.viewMatrix());
-    scene.forEachEntity([&](life::Handle<scene::Entity>, const scene::Entity& entity) {
-        if (!entity.visible()) {
-            return;
+    if (ensureCollectCache(scene)) {
+        // 大场景：直接消费收集缓存（Transform 未变时复用矩阵，粗剔除挡住视锥外实体）
+        for (const CachedItem& cached : collect_cache_) {
+            if (cached.entity_ == nullptr || !cached.entity_->visible()) {
+                continue;
+            }
+            if (cached.material_->alpha_ < 1.0f) {
+                continue;
+            }
+            if (!view_frustum.intersectsSphere(cached.position_, cached.coarse_radius_)) {
+                continue;
+            }
+            const scene::Transform& transform = cached.entity_->transform();
+            const bool unchanged = transform.position_ == cached.position_ &&
+                                   transform.rotation_ == cached.rotation_ &&
+                                   transform.scale_ == cached.scale_;
+            const glm::mat4 model = unchanged ? cached.model_ : transform.matrix();
+            const glm::vec3 center =
+                unchanged
+                    ? cached.world_center_
+                    : glm::vec3(model * glm::vec4(cached.mesh_component_->mesh_->boundsCenter(),
+                                                  1.0f));
+            if (!view_frustum.intersectsSphere(center, cached.world_radius_)) {
+                continue;
+            }
+            shadow_item_meshes_.push_back(cached.mesh_component_->mesh_.get());
+            shadow_item_models_.push_back(model);
         }
-        const auto* mesh_component = entity.get<MeshComponent>();
-        if (mesh_component == nullptr || mesh_component->mesh_ == nullptr) {
-            return;
-        }
-        const auto& material = mesh_component->material_;
-        if (material != nullptr && material->alpha_ < 1.0f) {
-            return;
-        }
-        const glm::mat4 model = entity.transform().matrix();
-        const glm::vec3 center =
-            glm::vec3(model * glm::vec4(mesh_component->mesh_->boundsCenter(), 1.0f));
-        const float scale =
-            std::max({glm::length(glm::vec3(model[0])), glm::length(glm::vec3(model[1])),
-                      glm::length(glm::vec3(model[2]))});
-        if (!view_frustum.intersectsSphere(center,
-                                           mesh_component->mesh_->boundsRadius() * scale)) {
-            return;
-        }
-        shadow_item_meshes_.push_back(mesh_component->mesh_.get());
-        shadow_item_models_.push_back(model);
-    });
+    } else {
+        scene.forEachEntity([&](life::Handle<scene::Entity>, const scene::Entity& entity) {
+            if (!entity.visible()) {
+                return;
+            }
+            const auto* mesh_component = entity.get<MeshComponent>();
+            if (mesh_component == nullptr || mesh_component->mesh_ == nullptr) {
+                return;
+            }
+            const auto& material = mesh_component->material_;
+            if (material != nullptr && material->alpha_ < 1.0f) {
+                return;
+            }
+            const glm::mat4 model = entity.transform().matrix();
+            const glm::vec3 center =
+                glm::vec3(model * glm::vec4(mesh_component->mesh_->boundsCenter(), 1.0f));
+            const float scale =
+                std::max({glm::length(glm::vec3(model[0])), glm::length(glm::vec3(model[1])),
+                          glm::length(glm::vec3(model[2]))});
+            if (!view_frustum.intersectsSphere(center,
+                                               mesh_component->mesh_->boundsRadius() * scale)) {
+                return;
+            }
+            shadow_item_meshes_.push_back(mesh_component->mesh_.get());
+            shadow_item_models_.push_back(model);
+        });
+    }
     shadow_instance_keys_.clear();
     for (Mesh* mesh : shadow_item_meshes_) {
         shadow_instance_keys_.push_back({reinterpret_cast<std::uintptr_t>(mesh), 0});
@@ -1679,6 +1767,7 @@ void Renderer::renderShadow(rhi::CommandList& commands, const scene::Scene& scen
 
     // 蒙皮实体槽位预处理：关节矩阵与级联无关，只上传一次
     shadow_skinned_offsets_.clear();
+    shadow_skinned_items_.clear();
     std::uint32_t skinned_slot = 0;
     scene.forEachEntity([&](life::Handle<scene::Entity>, const scene::Entity& entity) {
         const auto* skinned = entity.get<SkinnedMeshComponent>();
@@ -1688,6 +1777,13 @@ void Renderer::renderShadow(rhi::CommandList& commands, const scene::Scene& scen
         if (skinned_slot >= kSkinnedSlots) {
             return;
         }
+        if (!entity.visible()) {
+            return;
+        }
+        const auto& material = skinned->material_;
+        if (material != nullptr && material->alpha_ < 1.0f) {
+            return;  // 透明蒙皮不投影
+        }
         SkinnedDrawItem item{};
         item.component_ = skinned;
         item.model_ = entity.transform().matrix();
@@ -1696,6 +1792,7 @@ void Renderer::renderShadow(rhi::CommandList& commands, const scene::Scene& scen
             return;
         }
         shadow_skinned_offsets_.emplace(skinned, offset);
+        shadow_skinned_items_.emplace_back(skinned, item.model_);
         ++skinned_slot;
     });
 
@@ -1731,72 +1828,50 @@ void Renderer::renderShadow(rhi::CommandList& commands, const scene::Scene& scen
 
         commands.bindPipeline(*shadow_pipeline_);
         bool bound_skinned_pipeline = false;
-        scene.forEachEntity([&](life::Handle<scene::Entity>, const scene::Entity& entity) {
-            if (!entity.visible()) {
-                return;
+        // 蒙皮：遍历收集列表（每帧已按可见/不透明/槽位过滤）
+        for (const auto& [skinned, model] : shadow_skinned_items_) {
+            if (skinned_shadow_pipeline_ == nullptr) {
+                break;
             }
-            // 蒙皮实例：关节矩阵走 set0 binding1，透明蒙皮不投影
-            if (const auto* skinned = entity.get<SkinnedMeshComponent>()) {
-                if (skinned_shadow_pipeline_ == nullptr || skinned->mesh_ == nullptr ||
-                    skinned->model_ == nullptr) {
-                    return;
-                }
-                const auto& material = skinned->material_;
-                if (material != nullptr && material->alpha_ < 1.0f) {
-                    return;
-                }
-                const auto offset_it = shadow_skinned_offsets_.find(skinned);
-                if (offset_it == shadow_skinned_offsets_.end()) {
-                    return;
-                }
-                const glm::mat4 model = entity.transform().matrix();
-                const glm::vec3 center =
-                    glm::vec3(model * glm::vec4(skinned->mesh_->boundsCenter(), 1.0f));
-                const float scale =
-                    std::max({glm::length(glm::vec3(model[0])),
-                              glm::length(glm::vec3(model[1])),
-                              glm::length(glm::vec3(model[2]))});
-                if (!light_frustum.intersectsSphere(
-                        center, skinned->mesh_->boundsRadius() * scale)) {
-                    return;
-                }
-                if (!bound_skinned_pipeline) {
-                    commands.bindPipeline(*skinned_shadow_pipeline_);
-                    bound_skinned_pipeline = true;
-                }
-                commands.bindUniformBuffer(*frame_uniforms_[device_.frameSlot()]);
-                commands.bindVertexBuffer(skinned->mesh_->vertexBuffer());
-                commands.bindIndexBuffer(skinned->mesh_->indexBuffer());
-                commands.bindJointBuffer(*skinned_joint_buffers_[device_.frameSlot()],
-                                         offset_it->second);
-                const ShadowPushConstants push{light_view_projection_, model};
-                commands.pushConstants(&push, static_cast<std::uint32_t>(sizeof(push)));
-                commands.drawIndexed(skinned->mesh_->indexCount());
-                return;
+            const auto offset_it = shadow_skinned_offsets_.find(skinned);
+            if (offset_it == shadow_skinned_offsets_.end()) {
+                continue;
             }
-            const auto* mesh_component = entity.get<MeshComponent>();
-            if (mesh_component == nullptr || mesh_component->mesh_ == nullptr) {
-                return;
-            }
-            // 透明材质（水面/玻璃）不写阴影
-            const auto& material = mesh_component->material_;
-            if (material != nullptr && material->alpha_ < 1.0f) {
-                return;
-            }
-            // 已进入实例化批次的网格由批次绘制
-            if (shadow_instanced_meshes_.contains(mesh_component->mesh_.get())) {
-                return;
-            }
-            const glm::mat4 model = entity.transform().matrix();
             const glm::vec3 center =
-                glm::vec3(model * glm::vec4(mesh_component->mesh_->boundsCenter(), 1.0f));
+                glm::vec3(model * glm::vec4(skinned->mesh_->boundsCenter(), 1.0f));
             const float scale =
-                std::max({glm::length(glm::vec3(model[0])),
-                          glm::length(glm::vec3(model[1])),
+                std::max({glm::length(glm::vec3(model[0])), glm::length(glm::vec3(model[1])),
                           glm::length(glm::vec3(model[2]))});
-            if (!light_frustum.intersectsSphere(
-                    center, mesh_component->mesh_->boundsRadius() * scale)) {
-                return;
+            if (!light_frustum.intersectsSphere(center, skinned->mesh_->boundsRadius() * scale)) {
+                continue;
+            }
+            if (!bound_skinned_pipeline) {
+                commands.bindPipeline(*skinned_shadow_pipeline_);
+                bound_skinned_pipeline = true;
+            }
+            commands.bindUniformBuffer(*frame_uniforms_[device_.frameSlot()]);
+            commands.bindVertexBuffer(skinned->mesh_->vertexBuffer());
+            commands.bindIndexBuffer(skinned->mesh_->indexBuffer());
+            commands.bindJointBuffer(*skinned_joint_buffers_[device_.frameSlot()],
+                                     offset_it->second);
+            const ShadowPushConstants push{light_view_projection_, model};
+            commands.pushConstants(&push, static_cast<std::uint32_t>(sizeof(push)));
+            commands.drawIndexed(skinned->mesh_->indexCount());
+        }
+        // 普通网格：只遍历阴影收集结果（未进入实例化批次的），不再每级联遍历场景
+        for (std::size_t item_index = 0; item_index < shadow_item_meshes_.size(); ++item_index) {
+            if (shadow_item_in_batch_[item_index]) {
+                continue;
+            }
+            Mesh& mesh = *shadow_item_meshes_[item_index];
+            const glm::mat4& model = shadow_item_models_[item_index];
+            const glm::vec3 center =
+                glm::vec3(model * glm::vec4(mesh.boundsCenter(), 1.0f));
+            const float scale =
+                std::max({glm::length(glm::vec3(model[0])), glm::length(glm::vec3(model[1])),
+                          glm::length(glm::vec3(model[2]))});
+            if (!light_frustum.intersectsSphere(center, mesh.boundsRadius() * scale)) {
+                continue;
             }
             if (bound_skinned_pipeline) {
                 commands.bindPipeline(*shadow_pipeline_);
@@ -1804,11 +1879,10 @@ void Renderer::renderShadow(rhi::CommandList& commands, const scene::Scene& scen
             }
             const ShadowPushConstants push{light_view_projection_, model};
             commands.pushConstants(&push, static_cast<std::uint32_t>(sizeof(push)));
-            Mesh& mesh = *mesh_component->mesh_;
             commands.bindVertexBuffer(mesh.vertexBuffer());
             commands.bindIndexBuffer(mesh.indexBuffer());
             commands.drawIndexed(mesh.indexCount());
-        });
+        }
     }
     commands.endPass();
 }
