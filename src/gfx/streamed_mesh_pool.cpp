@@ -2,7 +2,9 @@
 
 #include "ow/gfx/streamed_mesh_pool.hpp"
 
+#include <cstddef>
 #include <format>
+#include <vector>
 #include <stdexcept>
 
 namespace ow::gfx {
@@ -23,7 +25,20 @@ StreamedMeshPool::StreamedMeshPool(rhi::Device& device, Config config)
     : device_(device),
       vertex_classes_(makeClasses(rhi::BufferUsage::Vertex, config.vertex_class_bytes_)),
       index_classes_(makeClasses(rhi::BufferUsage::Index, config.index_class_bytes_)) {
-    // 预热上传路径（命令池/围栏/驱动首次提交），避免首个分块承担初始化尖峰
+    // 预热：完整触碰每个容量类（把 device-local 首次访问/页表成本移到启动），
+    // 再预热异步暂存环，避免分块上传帧承担一次性尖峰。
+    const auto touch_class = [this](Class& entry_class) {
+        for (Entry& entry : entry_class.entries_) {
+            std::vector<std::byte> zeros(entry_class.bytes_, std::byte{0});
+            device_.uploadBufferRange(*entry.buffer_, zeros, 0);
+        }
+    };
+    for (Class& entry_class : vertex_classes_) {
+        touch_class(entry_class);
+    }
+    for (Class& entry_class : index_classes_) {
+        touch_class(entry_class);
+    }
     if (!vertex_classes_.empty() && !vertex_classes_[0].entries_.empty()) {
         const std::uint32_t zero = 0U;
         (void)device_.uploadBufferRangeAsync(*vertex_classes_[0].entries_[0].buffer_,

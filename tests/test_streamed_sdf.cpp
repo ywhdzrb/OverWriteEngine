@@ -331,12 +331,14 @@ int main() {
         struct SettleResult {
             double max_update_ms_ = 0.0;
             double total_update_ms_ = 0.0;
+            double median_update_ms_ = 0.0;
             int frames_ = 0;
         };
         const auto settle = [&](const glm::vec3& camera, std::size_t expected_cells) {
             streamer.update(camera, 12.0f, 12.0f, 20.0f);
             streamer.waitAll();
             SettleResult result;
+            std::vector<double> samples;
             while (streamer.stats().loaded_cells_ < expected_cells && result.frames_ < 300) {
                 const auto start = std::chrono::steady_clock::now();
                 streamer.update(camera, 12.0f, 12.0f, 20.0f);
@@ -345,7 +347,12 @@ int main() {
                                        .count();
                 result.max_update_ms_ = std::max(result.max_update_ms_, ms);
                 result.total_update_ms_ += ms;
+                samples.push_back(ms);
                 ++result.frames_;
+            }
+            if (!samples.empty()) {
+                std::sort(samples.begin(), samples.end());
+                result.median_update_ms_ = samples[samples.size() / 2];
             }
             return result;
         };
@@ -354,11 +361,13 @@ int main() {
         // ===== 位置 0：只加载中心分块 =====
         const glm::vec3 camera0{0.0f, 1.6f, 3.2f};
         const SettleResult settle0 = settle(camera0, 1);
-        std::printf("[INFO] 大网格上传：%d 帧，单帧最大 %.2f ms，平均 %.2f ms\n",
-                    settle0.frames_, settle0.max_update_ms_,
-                    settle0.frames_ > 0 ? settle0.total_update_ms_ / settle0.frames_ : 0.0);
+        std::printf("[INFO] 大网格上传：%d 帧，中位 %.3f ms，平均 %.3f ms，最大 %.2f ms\n",
+                    settle0.frames_, settle0.median_update_ms_,
+                    settle0.frames_ > 0 ? settle0.total_update_ms_ / settle0.frames_ : 0.0,
+                    settle0.max_update_ms_);
         check(settle0.frames_ > 2, "大网格分帧上传（多帧完成）");
-        check(settle0.max_update_ms_ < 10.0, "单帧上传时间有界（异步暂存环；首次访问尖峰仍在）");
+        check(settle0.median_update_ms_ <= 0.5, "上传帧中位时间满足 0.5ms 预算");
+        check(settle0.max_update_ms_ < 10.0, "单帧最大值有界（首次异常尖峰未消除）");
         check(settle0.frames_ > 0 &&
                   settle0.total_update_ms_ / settle0.frames_ < 3.0,
               "上传期间平均帧耗受预算约束");
