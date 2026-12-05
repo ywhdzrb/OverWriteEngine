@@ -32,13 +32,19 @@ std::vector<std::byte> readBinary(const std::string& path) {
 
 GiPass::GiPass(rhi::Device& device, std::string_view shader_dir, rhi::Extent2D extent)
     : device_(device), extent_(extent) {
-    rhi::BufferDesc uniform_desc{};
-    uniform_desc.usage_ = rhi::BufferUsage::Uniform;
-    uniform_desc.dynamic_ = true;
+    // 每帧槽一份 uniform 缓冲与描述符集，避免覆盖在途帧仍在读取的数据
+    const std::uint32_t frame_slots = std::max(device_.frameSlotCount(), 1U);
+    uniform_buffers_.resize(frame_slots);
+    uniform_sets_.resize(frame_slots);
     const Uniforms initial{};
-    uniform_desc.data_ = std::as_bytes(std::span(&initial, 1));
-    uniform_buffer_ = device_.createBuffer(uniform_desc);
-    uniform_set_ = device_.createPassUniformSet(*uniform_buffer_);
+    for (std::uint32_t slot = 0; slot < frame_slots; ++slot) {
+        rhi::BufferDesc uniform_desc{};
+        uniform_desc.usage_ = rhi::BufferUsage::Uniform;
+        uniform_desc.dynamic_ = true;
+        uniform_desc.data_ = std::as_bytes(std::span(&initial, 1));
+        uniform_buffers_[slot] = device_.createBuffer(uniform_desc);
+        uniform_sets_[slot] = device_.createPassUniformSet(*uniform_buffers_[slot]);
+    }
 
     createTargets();
     createPipelines(shader_dir);
@@ -58,6 +64,10 @@ void GiPass::resize(const rhi::Extent2D& extent) {
 void GiPass::resetHistory() noexcept {
     frame_index_ = 0;
     has_previous_ = false;
+}
+
+std::uint32_t GiPass::frameSlotCount() const noexcept {
+    return static_cast<std::uint32_t>(uniform_buffers_.size());
 }
 
 void GiPass::createTargets() {
@@ -122,7 +132,8 @@ void GiPass::render(rhi::CommandList& commands, rhi::Texture& depth, rhi::Textur
                                  static_cast<float>(extent_.height_),
                                  1.0f / static_cast<float>(extent_.width_),
                                  1.0f / static_cast<float>(extent_.height_));
-    uniform_buffer_->update(std::as_bytes(std::span(&uniforms, 1)));
+    const std::uint32_t frame_slot = std::min(device_.frameSlot(), frameSlotCount() - 1U);
+    uniform_buffers_[frame_slot]->update(std::as_bytes(std::span(&uniforms, 1)));
 
     rhi::RenderTarget* current_target = current_.get();
 
@@ -134,7 +145,7 @@ void GiPass::render(rhi::CommandList& commands, rhi::Texture& depth, rhi::Textur
         pass.clear_color_ = {.red_ = 0.0f, .green_ = 0.0f, .blue_ = 0.0f, .alpha_ = 1.0f};
         commands.beginPass(pass);
         commands.bindPipeline(*screen_pipeline_);
-        commands.bindPassUniformSet(*uniform_set_);
+        commands.bindPassUniformSet(*uniform_sets_[frame_slot]);
         commands.bindTexture(depth, rhi::TextureSlot::Albedo);
         commands.bindTexture(sdf_texture, rhi::TextureSlot::Sdf);
         commands.draw(3);
@@ -163,7 +174,7 @@ void GiPass::render(rhi::CommandList& commands, rhi::Texture& depth, rhi::Textur
         pass.clear_color_ = {.red_ = 0.0f, .green_ = 0.0f, .blue_ = 0.0f, .alpha_ = 1.0f};
         commands.beginPass(pass);
         commands.bindPipeline(*reproject_pipeline_);
-        commands.bindPassUniformSet(*uniform_set_);
+        commands.bindPassUniformSet(*uniform_sets_[frame_slot]);
         commands.bindTexture(depth, rhi::TextureSlot::Albedo);
         commands.bindTexture(*current_target, rhi::TextureSlot::Normal);
         commands.bindTexture(*history_source, rhi::TextureSlot::MetallicRoughness);

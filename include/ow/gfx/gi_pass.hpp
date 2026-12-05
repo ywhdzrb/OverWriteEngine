@@ -14,6 +14,7 @@
 #include <cstdint>
 #include <memory>
 #include <string_view>
+#include <vector>
 
 #include <glm/glm.hpp>
 
@@ -72,11 +73,13 @@ private:
 
     void createTargets();
     void createPipelines(std::string_view shader_dir);
+    [[nodiscard]] std::uint32_t frameSlotCount() const noexcept;
 
     rhi::Device& device_;
     rhi::Extent2D extent_{};
-    std::unique_ptr<rhi::Buffer> uniform_buffer_;
-    std::unique_ptr<rhi::PassUniformSet> uniform_set_;
+    // 按帧槽分开：CPU 写当前帧 uniform 时，GPU 可能仍在读取前几帧的缓冲
+    std::vector<std::unique_ptr<rhi::Buffer>> uniform_buffers_;
+    std::vector<std::unique_ptr<rhi::PassUniformSet>> uniform_sets_;
     std::unique_ptr<rhi::Pipeline> screen_pipeline_;
     std::unique_ptr<rhi::Pipeline> reproject_pipeline_;
     std::unique_ptr<rhi::RenderTarget> current_;
