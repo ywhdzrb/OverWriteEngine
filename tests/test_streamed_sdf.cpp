@@ -14,6 +14,7 @@
 #include <cstdio>
 #include <cstring>
 #include <filesystem>
+#include <fstream>
 #include <limits>
 #include <memory>
 #include <string>
@@ -207,6 +208,23 @@ int main() {
             scene::saveSceneFile(primitive_scene, primitive_cell);
         }
 
+        // 引擎侧文件资产：OBJ 三角形（工作线程 CPU 解析）
+        const std::string file_mesh_path = std::string(kCellDir) + "/cell_file.obj";
+        {
+            std::ofstream obj(file_mesh_path);
+            obj << "v -0.5 0.0 0.0\nv 0.5 0.0 0.0\nv 0.0 1.0 0.0\nf 1 2 3\n";
+        }
+        const std::string file_cell = std::string(kCellDir) + "/cell_file.json";
+        {
+            scene::Scene file_scene;
+            const auto file_entity = file_scene.createEntity();
+            file_scene.getEntity(file_entity)->transform().position_ = {90.0f, 0.6f, 0.0f};
+            file_scene.getEntity(file_entity)
+                ->add<gfx::MeshComponent>(nullptr, nullptr, file_mesh_path,
+                                          "color:0.9,0.1,0.1");
+            scene::saveSceneFile(file_scene, file_cell);
+        }
+
         gfx::Platform platform;
         gfx::Window window("OW 流送 SDF", 256, 256);
         const std::unique_ptr<rhi::Device> device = rhi::createVulkanDevice({
@@ -343,6 +361,9 @@ int main() {
         // 无 prepare 回调：引擎侧按资产名生成图元网格
         streamer.addCell({60.0f, 0.0f, 0.0f}, 8.0f, primitive_cell,
                          {"primitive:cube:0.6"});
+        // 无 prepare：引擎侧加载 OBJ 文件资产 + 生成材质
+        streamer.addCell({90.0f, 0.0f, 0.0f}, 8.0f, file_cell,
+                         {file_mesh_path, "color:0.9,0.1,0.1"});
         gfx::SceneSdfClipmap clipmap(scheduler, {
                                                    .resolution_ = kResolution,
                                                    .extent_ = kExtent,
@@ -648,6 +669,35 @@ int main() {
             check(regenerated != nullptr, "重新进入自动重建图元");
             check(regenerated != nullptr && regenerated->indexCount() == 36,
                   "重建图元网格索引完整");
+            (void)settle({200.0f, 1.6f, 3.2f}, 0);
+        }
+
+        // ===== 8. 引擎侧文件资产（OBJ）无 prepare 回调 =====
+        {
+            const glm::vec3 file_camera{90.0f, 1.6f, 3.2f};
+            (void)settle(file_camera, 1);
+            const std::weak_ptr<gfx::Mesh> file_mesh =
+                assets.find<gfx::Mesh>(file_mesh_path);
+            check(!file_mesh.expired(), "引擎侧 OBJ 文件资产加载");
+            check(assets.find<gfx::Material>("color:0.9,0.1,0.1") != nullptr,
+                  "引擎侧材质按 color: 约定生成");
+            auto file_instances = gfx::collectSceneSdfInstances(scene);
+            check(std::abs(boxX(file_instances) - 90.0f) < 0.01f,
+                  "文件网格进入 SDF");
+            file_instances.clear();
+
+            (void)settle({200.0f, 1.6f, 3.2f}, 0);
+            check(assets.find<gfx::Mesh>(file_mesh_path) == nullptr,
+                  "文件资产随分块卸载移除");
+            check(file_mesh.expired(), "文件网格卸载后释放");
+            check(assets.find<gfx::Material>("color:0.9,0.1,0.1") == nullptr,
+                  "引擎侧材质随分块卸载移除");
+
+            (void)settle(file_camera, 1);
+            const auto reloaded = assets.find<gfx::Mesh>(file_mesh_path);
+            check(reloaded != nullptr, "重新进入重新加载文件网格");
+            check(reloaded != nullptr && reloaded->indexCount() == 3,
+                  "重载文件网格索引正确");
             (void)settle({200.0f, 1.6f, 3.2f}, 0);
         }
 

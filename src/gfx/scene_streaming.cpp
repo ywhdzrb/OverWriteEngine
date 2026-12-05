@@ -2,7 +2,9 @@
 
 #include "ow/gfx/scene_streaming.hpp"
 
+#include "ow/gfx/material.hpp"
 #include "ow/gfx/mesh.hpp"
+#include "ow/gfx/mesh_loader.hpp"
 #include "ow/gfx/streamed_mesh_pool.hpp"
 
 #include <chrono>
@@ -15,7 +17,9 @@
 
 #include "ow/asset/asset_manager.hpp"
 #include "ow/gfx/material.hpp"
+#include "ow/gfx/material.hpp"
 #include "ow/gfx/mesh.hpp"
+#include "ow/gfx/mesh_loader.hpp"
 #include "ow/gfx/mesh_component.hpp"
 #include "ow/log.hpp"
 #include "ow/scene/serialize.hpp"
@@ -290,8 +294,16 @@ void SceneStreamer::submitPrepare(std::size_t index) {
                 // 引擎侧图元：扫描 mesh 组件的 asset 名并生成 CPU 数据
                 struct PrimitiveJob {
                     std::string name_;
+                    std::string material_name_;
                     std::shared_ptr<std::vector<Vertex>> vertices_;
                     std::shared_ptr<std::vector<std::uint32_t>> indices_;
+                };
+                const auto has_model_extension = [](const std::string& name) {
+                    const auto ends = [&name](std::string_view suffix) {
+                        return name.size() >= suffix.size() &&
+                               name.compare(name.size() - suffix.size(), suffix.size(), suffix) == 0;
+                    };
+                    return ends(".obj") || ends(".gltf") || ends(".glb") || ends(".fbx");
                 };
                 auto jobs = std::make_shared<std::vector<PrimitiveJob>>();
                 for (const MountSpec& spec : *specs) {
@@ -302,10 +314,22 @@ void SceneStreamer::submitPrepare(std::size_t index) {
                         try {
                             const scene::Json json = scene::Json::parse(json_text);
                             const std::string asset = json.value("asset", std::string{});
+                            const std::string material_name =
+                                json.value("material", std::string{});
                             auto vertices = std::make_shared<std::vector<Vertex>>();
                             auto indices = std::make_shared<std::vector<std::uint32_t>>();
                             if (generatePrimitiveCube(asset, *vertices, *indices)) {
-                                jobs->push_back({asset, std::move(vertices), std::move(indices)});
+                                jobs->push_back(
+                                    {asset, material_name, std::move(vertices), std::move(indices)});
+                            } else if (has_model_extension(asset)) {
+                                // 引擎侧文件资产：工作线程纯 CPU 解析 OBJ/glTF/GLB/FBX
+                                const MeshData data = loadMeshData(asset);
+                                if (!data.vertices_.empty() && !data.indices_.empty()) {
+                                    *vertices = data.vertices_;
+                                    *indices = data.indices_;
+                                    jobs->push_back({asset, material_name,
+                                                     std::move(vertices), std::move(indices)});
+                                }
                             }
                         } catch (...) {
                             // 非 JSON 或非图元资产：忽略，挂载时按普通资产解析
@@ -343,6 +367,20 @@ void SceneStreamer::submitPrepare(std::size_t index) {
                                 static_cast<std::uint32_t>(job.vertices_->size()),
                                 static_cast<std::uint32_t>(job.indices_->size()));
                             assets.add<Mesh>(job.name_, state->mesh_);
+                            // 引擎侧材质：material 名按 "color:R,G,B" 生成，缺省灰色
+                            if (!job.material_name_.empty() &&
+                                assets.find<Material>(job.material_name_) == nullptr) {
+                                auto material = std::make_shared<Material>();
+                                material->base_color_ = glm::vec3(0.8f);
+                                if (job.material_name_.rfind("color:", 0) == 0) {
+                                    float channels[3] = {0.8f, 0.8f, 0.8f};
+                                    std::sscanf(job.material_name_.c_str() + 6, "%f,%f,%f",
+                                                &channels[0], &channels[1], &channels[2]);
+                                    material->base_color_ = glm::vec3(channels[0], channels[1],
+                                                                      channels[2]);
+                                }
+                                assets.add<Material>(job.material_name_, material);
+                            }
                             ++state->next_;
                             state->mesh_.reset();
                         }
