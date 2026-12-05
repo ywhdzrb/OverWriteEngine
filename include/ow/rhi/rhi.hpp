@@ -309,6 +309,12 @@ public:
     // 不含驱动内部缓存与交换链图像）
     [[nodiscard]] virtual std::uint64_t allocatedMemoryBytes() const noexcept { return 0; }
 
+    // 生成纹理完整 mip 链（2D/cube）。调用方保证纹理已无在途渲染。
+    virtual void generateMipmaps(Texture& texture) {
+        (void)texture;
+        throw std::runtime_error("后端不支持 mip 生成");
+    }
+
     // 渲染目标的采样数（MSAA；1 = 关闭）
     [[nodiscard]] virtual std::uint32_t sampleCount() const noexcept {
         return 1;

@@ -192,7 +192,8 @@ void main() {
     vec3 environment;
     if (pc.params2.w > 0.5) {
         irradiance = texture(probe_radiance, normal).rgb;
-        environment = texture(probe_radiance, reflection).rgb;
+        float probe_max_lod = max(textureQueryLevels(probe_radiance) - 1.0, 0.0);
+        environment = textureLod(probe_radiance, reflection, roughness * probe_max_lod).rgb;
     } else {
         irradiance = texture(irradiance_texture, directionToEquirectUV(normal)).rgb;
         float max_lod = max(textureQueryLevels(environment_texture) - 1.0, 0.0);

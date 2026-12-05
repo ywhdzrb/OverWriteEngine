@@ -354,7 +354,7 @@ public:
         }
 
         mip_levels_ = 1;
-        if (!cube_ && desc.generateMipmaps_) {
+        if (desc.generateMipmaps_) {
             const std::uint32_t max_dimension = std::max(desc.size_.width_, desc.size_.height_);
             mip_levels_ = static_cast<std::uint32_t>(std::floor(std::log2(max_dimension))) + 1;
             // 浮点格式不一定支持 blit（mipmap 生成），不支持时退回单级
@@ -407,6 +407,76 @@ public:
     [[nodiscard]] bool isCube() const noexcept {
         return cube_;
     }
+
+    // 生成完整 mip 链（2D 单层 / cube 六层逐层 blit）；用于捕获后的环境 cube。
+    // 调用方保证 image 当前为 SHADER_READ 布局（渲染/上传完成之后）。
+    void generateMipmaps() {
+        if (mip_levels_ <= 1) {
+            return;
+        }
+        const std::uint32_t layer_count = cube_ ? 6U : 1U;
+        submitOnce(context_, [&](VkCommandBuffer commands) {
+            for (std::uint32_t layer = 0; layer < layer_count; ++layer) {
+                // 基级：SHADER_READ → TRANSFER_SRC（作为 blit 源）
+                transitionLayer(commands, layer, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+                                VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+                                VK_ACCESS_SHADER_READ_BIT, VK_ACCESS_TRANSFER_READ_BIT,
+                                VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
+                                VK_PIPELINE_STAGE_TRANSFER_BIT);
+                std::int32_t source_width = static_cast<std::int32_t>(size_.width_);
+                std::int32_t source_height = static_cast<std::int32_t>(size_.height_);
+                for (std::uint32_t level = 1; level < mip_levels_; ++level) {
+                    // 目标级：未定义 → TRANSFER_DST
+                    VkImageMemoryBarrier to_dst{};
+                    to_dst.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER;
+                    to_dst.oldLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+                    to_dst.newLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
+                    to_dst.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+                    to_dst.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+                    to_dst.image = image_;
+                    to_dst.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, level, 1, layer, 1};
+                    to_dst.srcAccessMask = 0;
+                    to_dst.dstAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+                    vkCmdPipelineBarrier(commands, VK_PIPELINE_STAGE_TRANSFER_BIT,
+                                         VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 0, nullptr, 0,
+                                         nullptr, 1, &to_dst);
+                    const std::int32_t target_width = std::max(source_width / 2, 1);
+                    const std::int32_t target_height = std::max(source_height / 2, 1);
+                    VkImageBlit blit{};
+                    blit.srcSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, level - 1, layer, 1};
+                    blit.srcOffsets[1] = {source_width, source_height, 1};
+                    blit.dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, level, layer, 1};
+                    blit.dstOffsets[1] = {target_width, target_height, 1};
+                    vkCmdBlitImage(commands, image_, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+                                   image_, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &blit,
+                                   VK_FILTER_LINEAR);
+                    // 该级转 SHADER_READ，可作为下一级的源
+                    VkImageMemoryBarrier to_read{};
+                    to_read.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER;
+                    to_read.oldLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
+                    to_read.newLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+                    to_read.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+                    to_read.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+                    to_read.image = image_;
+                    to_read.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, level, 1, layer, 1};
+                    to_read.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+                    to_read.dstAccessMask = VK_ACCESS_SHADER_READ_BIT;
+                    vkCmdPipelineBarrier(commands, VK_PIPELINE_STAGE_TRANSFER_BIT,
+                                         VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, 0, 0, nullptr,
+                                         0, nullptr, 1, &to_read);
+                    source_width = target_width;
+                    source_height = target_height;
+                }
+                // 基级回到 SHADER_READ
+                transitionLayer(commands, layer, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+                                VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+                                VK_ACCESS_TRANSFER_READ_BIT, VK_ACCESS_SHADER_READ_BIT,
+                                VK_PIPELINE_STAGE_TRANSFER_BIT,
+                                VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT);
+            }
+        });
+    }
+
 
 private:
     void createImage(Extent2D size, std::uint32_t mip_levels) {
@@ -1590,6 +1660,14 @@ public:
 
     [[nodiscard]] std::uint64_t allocatedMemoryBytes() const noexcept override {
         return context_.allocatedMemoryBytes();
+    }
+
+    void generateMipmaps(Texture& texture) override {
+        auto* vulkan_texture = dynamic_cast<VulkanTexture*>(&texture);
+        if (vulkan_texture == nullptr) {
+            throw std::runtime_error("mip 生成需要 Vulkan 纹理");
+        }
+        vulkan_texture->generateMipmaps();
     }
 
     [[nodiscard]] std::uint32_t sampleCount() const noexcept override {

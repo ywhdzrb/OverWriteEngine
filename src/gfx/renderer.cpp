@@ -817,7 +817,7 @@ std::shared_ptr<Texture> Renderer::captureEnvironmentProbe(
     rhi::TextureDesc cube_desc{};
     cube_desc.size_ = {face_size, face_size};
     cube_desc.format_ = capture_format;
-    cube_desc.generateMipmaps_ = false;
+    cube_desc.generateMipmaps_ = true;  // 粗糙度预过滤用完整 mip 链
     cube_desc.cube_ = true;
     auto cube = device_.createTexture(cube_desc);
 
@@ -845,6 +845,9 @@ std::shared_ptr<Texture> Renderer::captureEnvironmentProbe(
         device_.endFrame();
         device_.waitIdle();
     }
+    // 六面渲染完成后生成 mip 链（粗糙度反射按 mip 采样）
+    device_.generateMipmaps(*cube);
+    device_.waitIdle();
     return std::make_shared<Texture>(std::move(cube));
 }
 
