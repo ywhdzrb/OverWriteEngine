@@ -532,6 +532,7 @@ int main() {
                     pass.depth_target_ = ao_depth.get();
                     pass.clear_color_ = {.red_ = 0.05f, .green_ = 0.06f, .blue_ = 0.08f,
                                          .alpha_ = 1.0f};
+                    renderer.prepareClusterCulling(cmd, ao_scene, ao_camera);
                     cmd.beginPass(pass);
                     (void)renderer.render(cmd, {256, 256}, ao_scene, ao_camera);
                     cmd.endPass();

@@ -330,6 +330,7 @@ int main(int argc, char** argv) {
             }
         }
 
+        renderer.prepareClusterCulling(device->commandList(), scene, camera);
         device->beginSwapchainPass();
         if (overlay) {
             overlay->beginFrame();

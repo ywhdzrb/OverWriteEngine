@@ -108,6 +108,7 @@ int main() {
         pass.color_targets_ = color_targets;
         pass.depth_target_ = depth_target.get();
         pass.clear_color_ = {.red_ = 0.05f, .green_ = 0.06f, .blue_ = 0.08f, .alpha_ = 1.0f};
+        renderer.prepareClusterCulling(device->commandList(), scene, camera);
         device->commandList().beginPass(pass);
         const ow::gfx::RendererStats stats =
             renderer.render(device->commandList(), {256, 256}, scene, camera);
@@ -171,6 +172,7 @@ int main() {
                 pass.depth_target_ = depth_target.get();
                 pass.clear_color_ = {.red_ = 0.05f, .green_ = 0.06f, .blue_ = 0.08f,
                                      .alpha_ = 1.0f};
+                renderer.prepareClusterCulling(device->commandList(), instanced_scene, camera);
                 device->commandList().beginPass(pass);
                 const ow::gfx::RendererStats render_stats =
                     renderer.render(device->commandList(), {256, 256}, instanced_scene, camera);
@@ -229,6 +231,7 @@ int main() {
                 pass.depth_target_ = depth_target.get();
                 pass.clear_color_ = {.red_ = 0.05f, .green_ = 0.06f, .blue_ = 0.08f,
                                      .alpha_ = 1.0f};
+                renderer.prepareClusterCulling(device->commandList(), stress_scene, stress_camera);
                 device->commandList().beginPass(pass);
                 stress_stats =
                     renderer.render(device->commandList(), {256, 256}, stress_scene,
@@ -288,6 +291,7 @@ int main() {
                 pass.depth_target_ = depth_target.get();
                 pass.clear_color_ = {.red_ = 0.05f, .green_ = 0.06f, .blue_ = 0.08f,
                                      .alpha_ = 1.0f};
+                renderer.prepareClusterCulling(device->commandList(), nonuniform_scene, camera);
                 device->commandList().beginPass(pass);
                 const ow::gfx::RendererStats render_stats =
                     renderer.render(device->commandList(), {256, 256}, nonuniform_scene, camera);
@@ -350,6 +354,7 @@ int main() {
                 pass.depth_target_ = depth_target.get();
                 pass.clear_color_ = {.red_ = 0.05f, .green_ = 0.06f, .blue_ = 0.08f,
                                      .alpha_ = 1.0f};
+                renderer.prepareClusterCulling(device->commandList(), target_scene, lod_camera);
                 device->commandList().beginPass(pass);
                 const ow::gfx::RendererStats lod_stats =
                     renderer.render(device->commandList(), {256, 256}, target_scene, lod_camera);
@@ -448,6 +453,7 @@ int main() {
             pass.color_targets_ = targets;
             pass.depth_target_ = depth_target.get();
             pass.clear_color_ = {.red_ = 0.05f, .green_ = 0.06f, .blue_ = 0.08f, .alpha_ = 1.0f};
+            renderer.prepareClusterCulling(device->commandList(), probe_scene, probe_camera);
             device->commandList().beginPass(pass);
             (void)renderer.render(device->commandList(), {256, 256}, probe_scene, probe_camera);
             device->commandList().endPass();
@@ -502,6 +508,7 @@ int main() {
             pass.color_targets_ = targets;
             pass.depth_target_ = depth_target.get();
             pass.clear_color_ = {.red_ = 0.05f, .green_ = 0.06f, .blue_ = 0.08f, .alpha_ = 1.0f};
+            renderer.prepareClusterCulling(device->commandList(), toon_scene, toon_camera);
             device->commandList().beginPass(pass);
             (void)renderer.render(device->commandList(), {256, 256}, toon_scene, toon_camera);
             device->commandList().endPass();
@@ -561,6 +568,7 @@ int main() {
             pass.color_targets_ = targets;
             pass.depth_target_ = depth_target.get();
             pass.clear_color_ = {.red_ = 0.05f, .green_ = 0.06f, .blue_ = 0.08f, .alpha_ = 1.0f};
+            renderer.prepareClusterCulling(device->commandList(), instanced_toon_scene, instanced_toon_camera);
             device->commandList().beginPass(pass);
             const ow::gfx::RendererStats instanced_toon_stats = renderer.render(
                 device->commandList(), {256, 256}, instanced_toon_scene, instanced_toon_camera);
@@ -635,6 +643,7 @@ int main() {
             pass.color_targets_ = targets;
             pass.depth_target_ = depth_target.get();
             pass.clear_color_ = {.red_ = 0.05f, .green_ = 0.06f, .blue_ = 0.08f, .alpha_ = 1.0f};
+            renderer.prepareClusterCulling(device->commandList(), skinned_toon_scene, skinned_toon_camera);
             device->commandList().beginPass(pass);
             (void)renderer.render(device->commandList(), {256, 256}, skinned_toon_scene,
                                   skinned_toon_camera);
@@ -691,6 +700,7 @@ int main() {
             pass.color_targets_ = targets;
             pass.depth_target_ = depth_target.get();
             pass.clear_color_ = {.red_ = 0.05f, .green_ = 0.06f, .blue_ = 0.08f, .alpha_ = 1.0f};
+            renderer.prepareClusterCulling(device->commandList(), transparent_toon_scene, transparent_toon_camera);
             device->commandList().beginPass(pass);
             (void)renderer.render(device->commandList(), {256, 256}, transparent_toon_scene,
                                   transparent_toon_camera);
@@ -782,6 +792,7 @@ int main() {
             pass.color_targets_ = targets;
             pass.depth_target_ = depth_target.get();
             pass.clear_color_ = {.red_ = 0.05f, .green_ = 0.06f, .blue_ = 0.08f, .alpha_ = 1.0f};
+            renderer.prepareClusterCulling(device->commandList(), capture_reflection_scene, capture_camera);
             device->commandList().beginPass(pass);
             (void)renderer.render(device->commandList(), {256, 256}, capture_reflection_scene,
                                   capture_camera);
@@ -940,6 +951,7 @@ int main() {
                 pass.depth_target_ = depth_target.get();
                 pass.clear_color_ = {.red_ = 0.05f, .green_ = 0.06f, .blue_ = 0.08f,
                                      .alpha_ = 1.0f};
+                renderer.prepareClusterCulling(device->commandList(), portal_scene, portal_camera);
                 device->commandList().beginPass(pass);
                 (void)renderer.render(device->commandList(), {256, 256}, portal_scene,
                                       portal_camera);
@@ -1027,6 +1039,7 @@ int main() {
                 pass.clear_depth_ = true;
                 pass.clear_color_ = {.red_ = 0.0f, .green_ = 0.0f, .blue_ = 0.0f,
                                      .alpha_ = 1.0f};
+                renderer.prepareClusterCulling(device->commandList(), target, emissive_camera);
                 device->commandList().beginPass(pass);
                 (void)renderer.render(device->commandList(), {256, 256}, target, emissive_camera);
                 device->commandList().endPass();
@@ -1096,6 +1109,7 @@ int main() {
             pass.depth_target_ = depth_target.get();
             pass.clear_depth_ = true;
             pass.clear_color_ = {.red_ = 0.0f, .green_ = 0.0f, .blue_ = 0.0f, .alpha_ = 1.0f};
+            renderer.prepareClusterCulling(device->commandList(), occlusion_scene, occlusion_camera);
             device->commandList().beginPass(pass);
             (void)renderer.render(device->commandList(), {256, 256}, occlusion_scene,
                                   occlusion_camera);
@@ -1171,6 +1185,7 @@ int main() {
             pass.color_targets_ = targets;
             pass.depth_target_ = depth_target.get();
             pass.clear_color_ = {.red_ = 0.05f, .green_ = 0.06f, .blue_ = 0.08f, .alpha_ = 1.0f};
+            renderer.prepareClusterCulling(device->commandList(), terrain_scene, terrain_camera);
             device->commandList().beginPass(pass);
             (void)renderer.render(device->commandList(), {256, 256}, terrain_scene,
                                   terrain_camera);
@@ -1265,6 +1280,7 @@ int main() {
             pass.depth_target_ = depth_target.get();
             pass.clear_depth_ = true;
             pass.clear_color_ = {.red_ = 0.05f, .green_ = 0.06f, .blue_ = 0.08f, .alpha_ = 1.0f};
+            renderer.prepareClusterCulling(device->commandList(), reflect_scene, reflect_camera);
             device->commandList().beginPass(pass);
             (void)renderer.render(device->commandList(), {256, 256}, reflect_scene,
                                   reflect_camera);
@@ -1315,6 +1331,7 @@ int main() {
             transparent_pass.depth_target_ = depth_target.get();
             transparent_pass.clear_color_ = {.red_ = 0.05f, .green_ = 0.06f, .blue_ = 0.08f,
                                              .alpha_ = 1.0f};
+            renderer.prepareClusterCulling(device->commandList(), transparent_scene, camera);
             device->commandList().beginPass(transparent_pass);
             const ow::gfx::RendererStats transparent_stats = renderer.render(
                 device->commandList(), {256, 256}, transparent_scene, camera);
@@ -1368,6 +1385,7 @@ int main() {
             skin_pass.depth_target_ = depth_target.get();
             skin_pass.clear_color_ = {.red_ = 0.05f, .green_ = 0.06f, .blue_ = 0.08f,
                                       .alpha_ = 1.0f};
+            renderer.prepareClusterCulling(device->commandList(), skinned_scene, skin_camera);
             device->commandList().beginPass(skin_pass);
             const ow::gfx::RendererStats skin_stats =
                 renderer.render(device->commandList(), {256, 256}, skinned_scene, skin_camera);
@@ -1436,6 +1454,7 @@ int main() {
                 pass.depth_target_ = depth_target.get();
                 pass.clear_color_ = {.red_ = 0.05f, .green_ = 0.06f, .blue_ = 0.08f,
                                      .alpha_ = 1.0f};
+                renderer.prepareClusterCulling(device->commandList(), target, slot_camera);
                 device->commandList().beginPass(pass);
                 const ow::gfx::RendererStats slot_stats =
                     renderer.render(device->commandList(), {256, 256}, target, slot_camera);
@@ -1497,6 +1516,7 @@ int main() {
                 pass.depth_target_ = depth_target.get();
                 pass.clear_color_ = {.red_ = 0.05f, .green_ = 0.06f, .blue_ = 0.08f,
                                      .alpha_ = 1.0f};
+                renderer.prepareClusterCulling(device->commandList(), transparent_skinned_scene, transparent_camera);
                 device->commandList().beginPass(pass);
                 const ow::gfx::RendererStats render_stats = renderer.render(
                     device->commandList(), {256, 256}, transparent_skinned_scene,
@@ -1596,6 +1616,7 @@ int main() {
                 textured_pass.depth_target_ = depth_target.get();
                 textured_pass.clear_color_ = {.red_ = 0.05f, .green_ = 0.06f,
                                               .blue_ = 0.08f, .alpha_ = 1.0f};
+                renderer.prepareClusterCulling(device->commandList(), textured_scene, textured_camera);
                 device->commandList().beginPass(textured_pass);
                 (void)renderer.render(device->commandList(), {256, 256}, textured_scene,
                                       textured_camera);
@@ -1674,6 +1695,7 @@ int main() {
                         pbr_pass.depth_target_ = depth_target.get();
                         pbr_pass.clear_color_ = {.red_ = 0.05f, .green_ = 0.06f,
                                                  .blue_ = 0.08f, .alpha_ = 1.0f};
+                        renderer.prepareClusterCulling(device->commandList(), pbr_scene, pbr_camera);
                         device->commandList().beginPass(pbr_pass);
                         (void)renderer.render(device->commandList(), {256, 256}, pbr_scene,
                                               pbr_camera);
@@ -1756,6 +1778,7 @@ int main() {
                 shadow_pass.depth_target_ = depth_target.get();
                 shadow_pass.clear_color_ = {.red_ = 0.05f, .green_ = 0.06f, .blue_ = 0.08f,
                                             .alpha_ = 1.0f};
+                renderer.prepareClusterCulling(device->commandList(), shadow_scene, shadow_camera);
                 device->commandList().beginPass(shadow_pass);
                 (void)renderer.render(device->commandList(), {256, 256}, shadow_scene,
                                       shadow_camera);
@@ -1856,6 +1879,7 @@ int main() {
                 stream_pass.depth_target_ = depth_target.get();
                 stream_pass.clear_color_ = {.red_ = 0.05f, .green_ = 0.06f, .blue_ = 0.08f,
                                             .alpha_ = 1.0f};
+                renderer.prepareClusterCulling(device->commandList(), stream_scene, camera);
                 device->commandList().beginPass(stream_pass);
                 (void)renderer.render(device->commandList(), {256, 256}, stream_scene, camera);
                 device->commandList().endPass();

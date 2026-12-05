@@ -140,6 +140,7 @@ int main() {
                 pass.color_targets_ = targets;
                 pass.depth_target_ = depth_target.get();
                 pass.clear_color_ = {.red_ = 0.0f, .green_ = 0.0f, .blue_ = 0.0f, .alpha_ = 1.0f};
+                renderer.prepareClusterCulling(cmd, scene, camera);
                 cmd.beginPass(pass);
                 (void)renderer.render(cmd, {256, 256}, scene, camera);
                 cmd.endPass();

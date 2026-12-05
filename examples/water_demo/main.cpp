@@ -225,6 +225,7 @@ int main(int argc, char** argv) {
             std::this_thread::sleep_for(std::chrono::milliseconds(8));
             continue;
         }
+        renderer.prepareClusterCulling(device->commandList(), scene, camera);
         device->beginSwapchainPass();
         const ow::gfx::RendererStats render_stats =
             renderer.render(device->commandList(), device->extent(), scene, camera);

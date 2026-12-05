@@ -481,6 +481,14 @@ if(BUILD_TESTING)
     target_compile_definitions(test_mrt PRIVATE
         OW_SHADER_DIR="${OW_SHADER_DIR}"
     )
+    add_executable(test_cluster_scene tests/test_cluster_scene.cpp)
+    target_link_libraries(test_cluster_scene PRIVATE ow_engine)
+    target_compile_options(test_cluster_scene PRIVATE ${OW_WARNINGS})
+    target_compile_definitions(test_cluster_scene PRIVATE
+        OW_SHADER_DIR="${OW_SHADER_DIR}"
+    )
+    ow_test(test_cluster_scene test_cluster_scene)
+
     add_executable(test_submesh_cluster tests/test_submesh_cluster.cpp)
     target_link_libraries(test_submesh_cluster PRIVATE ow_engine)
     target_compile_options(test_submesh_cluster PRIVATE ${OW_WARNINGS})

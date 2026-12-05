@@ -236,6 +236,7 @@ int main() {
                 pass_desc.depth_target_ = depth_target.get();
                 pass_desc.clear_color_ = {.red_ = 0.05f, .green_ = 0.06f, .blue_ = 0.08f,
                                           .alpha_ = 1.0f};
+                renderer.prepareClusterCulling(commands, scene, camera);
                 commands.beginPass(pass_desc);
                 (void)renderer.render(commands, {kSize, kSize}, scene, camera);
                 commands.endPass();
@@ -373,6 +374,7 @@ int main() {
                 pass_desc.depth_target_ = depth_target.get();
                 pass_desc.clear_color_ = {.red_ = 0.0f, .green_ = 0.0f, .blue_ = 0.0f,
                                           .alpha_ = 1.0f};
+                renderer.prepareClusterCulling(commands, scene, camera);
                 commands.beginPass(pass_desc);
                 (void)renderer.render(commands, {kSize, kSize}, scene, camera);
                 commands.endPass();
@@ -414,6 +416,7 @@ int main() {
                 pass_desc.depth_target_ = depth_target.get();
                 pass_desc.clear_color_ = {.red_ = 0.0f, .green_ = 0.0f, .blue_ = 0.0f,
                                           .alpha_ = 1.0f};
+                renderer.prepareClusterCulling(commands, scene, camera);
                 commands.beginPass(pass_desc);
                 (void)renderer.render(commands, {kSize, kSize}, scene, camera);
                 commands.endPass();
@@ -473,6 +476,7 @@ int main() {
                 rhi::RenderPassDesc pass{};
                 pass.color_targets_ = targets;
                 pass.depth_target_ = depth_target.get();
+                renderer.prepareClusterCulling(cmd, scene, camera);
                 cmd.beginPass(pass);
                 (void)renderer.render(cmd, {kSize, kSize}, scene, camera);
                 cmd.endPass();
@@ -503,6 +507,7 @@ int main() {
                     rhi::RenderPassDesc pass{};
                     pass.color_targets_ = targets;
                     pass.depth_target_ = depth_target.get();
+                    renderer.prepareClusterCulling(cmd, scene, camera);
                     cmd.beginPass(pass);
                     (void)renderer.render(cmd, {kSize, kSize}, scene, camera);
                     cmd.endPass();
@@ -543,6 +548,7 @@ int main() {
                 pass_desc.depth_target_ = depth_target.get();
                 pass_desc.clear_color_ = {.red_ = 0.05f, .green_ = 0.06f, .blue_ = 0.08f,
                                           .alpha_ = 1.0f};
+                renderer.prepareClusterCulling(commands, scene, camera);
                 commands.beginPass(pass_desc);
                 (void)renderer.render(commands, {kSize, kSize}, scene, camera);
                 commands.endPass();
@@ -708,6 +714,7 @@ int main() {
                 pass_desc.depth_target_ = depth_target.get();
                 pass_desc.clear_color_ = {.red_ = 0.0f, .green_ = 0.0f, .blue_ = 0.0f,
                                           .alpha_ = 1.0f};
+                renderer.prepareClusterCulling(cmd, furnace_scene, furnace_camera);
                 cmd.beginPass(pass_desc);
                 (void)renderer.render(cmd, {kSize, kSize}, furnace_scene, furnace_camera);
                 cmd.endPass();

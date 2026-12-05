@@ -175,6 +175,7 @@ int main() {
             pass.color_targets_ = targets;
             pass.depth_target_ = depth_target.get();
             pass.clear_color_ = {.red_ = 0.06f, .green_ = 0.07f, .blue_ = 0.09f, .alpha_ = 1.0f};
+            renderer.prepareClusterCulling(device->commandList(), scene, camera);
             device->commandList().beginPass(pass);
             (void)renderer.render(device->commandList(), {512, 512}, scene, camera);
             device->commandList().endPass();
@@ -200,6 +201,7 @@ int main() {
             pass.color_targets_ = targets;
             pass.depth_target_ = depth_target.get();
             pass.clear_color_ = {.red_ = 0.06f, .green_ = 0.07f, .blue_ = 0.09f, .alpha_ = 1.0f};
+            renderer.prepareClusterCulling(device->commandList(), scene, camera);
             device->commandList().beginPass(pass);
             last_stats = renderer.render(device->commandList(), {512, 512}, scene, camera);
             device->commandList().endPass();

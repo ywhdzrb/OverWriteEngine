@@ -2088,6 +2088,7 @@ void Renderer::prepareClusterCulling(rhi::CommandList& commands, const scene::Sc
     if (!gpu_cluster_culling_ || cluster_cull_pipeline_ == nullptr) {
         return;
     }
+    last_gpu_cluster_visible_ = 0;
     const glm::mat4 view_projection = camera.projectionMatrix() * camera.viewMatrix();
     const Frustum view_frustum = Frustum::fromMatrix(view_projection);
     rhi::Buffer& planes = *cluster_planes_buffers_[device_.frameSlot()];
@@ -2111,6 +2112,11 @@ void Renderer::prepareClusterCulling(rhi::CommandList& commands, const scene::Sc
                 return;
             }
             ClusterGpuResources& resources = ensureClusterResources(key, mesh, clusters);
+            // 先读上一帧 dispatch 的可见计数，再清零给本帧 compute 使用
+            std::uint32_t previous_visible = 0;
+            resources.count_->readRange(
+                std::as_writable_bytes(std::span(&previous_visible, 1)), 0);
+            last_gpu_cluster_visible_ += previous_visible;
             const std::uint32_t zero = 0;
             resources.count_->updateRange(std::as_bytes(std::span(&zero, 1)), 0);
             commands.bindComputeStorageBuffer(*resources.clusters_, 0, slot);
@@ -2254,16 +2260,8 @@ void Renderer::drawClusterItemsGpu(rhi::CommandList& commands, const Frustum& vi
         ++stats.draw_calls_;
         ++stats.opaque_;
     }
-    // GPU 可见计数回读（主机可见 count 缓冲，读取上一帧 dispatch 结果）
-    for (const DrawItem* item : items) {
-        const auto it = cluster_resources_.find(clusterKey(*item));
-        if (it == cluster_resources_.end() || it->second.count_ == nullptr) {
-            continue;
-        }
-        std::uint32_t count = 0;
-        it->second.count_->readRange(std::as_writable_bytes(std::span(&count, 1)), 0);
-        stats.cluster_visible_ += count;
-    }
+    // 可见计数来自 prepare 阶段对上一帧 count 缓冲的回读（滞后一帧）
+    stats.cluster_visible_ += last_gpu_cluster_visible_;
 }
 
 void Renderer::createShadowPipelines(rhi::Device& device, std::string_view shader_dir) {

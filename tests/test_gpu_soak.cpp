@@ -157,6 +157,7 @@ int main() {
             pass.color_targets_ = targets;
             pass.depth_target_ = depth_target.get();
             pass.clear_color_ = {.red_ = 0.05f, .green_ = 0.06f, .blue_ = 0.08f, .alpha_ = 1.0f};
+            renderer.prepareClusterCulling(device->commandList(), scene, camera);
             device->commandList().beginPass(pass);
             const ow::gfx::RendererStats stats =
                 renderer.render(device->commandList(), {512, 512}, scene, camera);

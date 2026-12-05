@@ -643,6 +643,7 @@ int main() {
                 pass.depth_target_ = depth_target.get();
                 pass.clear_color_ = {.red_ = 0.05f, .green_ = 0.06f, .blue_ = 0.08f,
                                      .alpha_ = 1.0f};
+                renderer.prepareClusterCulling(cmd, scene, camera);
                 cmd.beginPass(pass);
                 (void)renderer.render(cmd, {256, 256}, scene, camera);
                 cmd.endPass();
@@ -895,6 +896,7 @@ int main() {
                 rhi::RenderPassDesc pass{};
                 pass.color_targets_ = targets;
                 pass.depth_target_ = depth_target.get();
+                renderer.prepareClusterCulling(cmd, scene, multi_render_camera);
                 cmd.beginPass(pass);
                 const gfx::RendererStats stats =
                     renderer.render(cmd, {256, 256}, scene, multi_render_camera);

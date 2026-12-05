@@ -503,6 +503,7 @@ int main(int argc, char** argv) {
         scene_pass.clear_color_enabled_ = true;
         scene_pass.clear_color_ = {.red_ = 0.06f, .green_ = 0.08f, .blue_ = 0.11f,
                                    .alpha_ = 1.0f};
+        renderer->prepareClusterCulling(commands, scene, camera);
         commands.beginPass(scene_pass);
         renderer->drawSky(commands);
         const ow::gfx::RendererStats stats =

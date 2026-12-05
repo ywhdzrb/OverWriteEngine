@@ -82,7 +82,7 @@ int main() {
         gfx::Window window("OW cluster 网格测试", 128, 128);
         const std::unique_ptr<rhi::Device> device = rhi::createVulkanDevice({
             .native_window_ = window.nativeHandle(),
-            .enable_validation_ = false,
+            .enable_validation_ = true,
             .sample_count_ = 1,
         });
         if (device == nullptr) {
@@ -148,6 +148,9 @@ int main() {
         camera.setPosition({4.0f, 12.0f, 12.0f});
         camera.setTarget({4.0f, 0.0f, 4.0f});
 
+        // 先用 CPU 逐簇路径建立像素/统计基准
+        renderer.setGpuClusterCulling(false);
+
         // 1. 普通网格路径（clusters_ 为空）
         render_frame();
         device->readTexture(*color_target, pixels);
@@ -200,10 +203,13 @@ int main() {
                 }
             }
             renderer.setGpuClusterCulling(true);
-            render_frame();
+            (void)render_frame();  // 首帧 GPU dispatch 结果要到下一帧才能回读
+            const gfx::RendererStats gpu_stats = render_frame();
             device->readTexture(*color_target, pixels);
             check(renderer.debugClusterVisibleCount(handle) == expected_visible,
                   "GPU 剔除计数与 CPU 视锥预期一致");
+            check(gpu_stats.cluster_visible_ == expected_visible,
+                  "GPU 统计回读上一帧可见 cluster 数");
             check(pixels.size() == normal_pixels.size() &&
                       std::memcmp(pixels.data(), normal_pixels.data(), pixels.size()) == 0,
                   "GPU 剔除路径与 CPU 路径像素完全一致");
@@ -269,6 +275,7 @@ int main() {
             check(static_cast<int>(pixels[center]) == 0, "GPU 剔除：背对时中心像素为背景");
         }
 
+        check(device->validationErrorCount() == 0, "无 Vulkan 验证错误");
         if (g_failures == 0) {
             std::printf("[OK] cluster_mesh 全部用例通过\n");
             return 0;

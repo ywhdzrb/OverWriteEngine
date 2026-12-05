@@ -151,6 +151,7 @@ int main(int argc, char** argv) {
             std::this_thread::sleep_for(std::chrono::milliseconds(8));  // 最小化或重建中
             continue;
         }
+        renderer.prepareClusterCulling(device->commandList(), scene, camera);
         device->beginSwapchainPass();
         (void)renderer.render(device->commandList(), device->extent(), scene, camera);
         device->endSwapchainPass();

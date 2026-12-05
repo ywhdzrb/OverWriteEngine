@@ -301,6 +301,7 @@ int main(int argc, char** argv) {
         scene_pass.color_targets_ = targets;
         scene_pass.depth_target_ = depth_target.get();
         scene_pass.clear_color_ = {.red_ = 0.04f, .green_ = 0.05f, .blue_ = 0.07f, .alpha_ = 1.0f};
+        renderer.prepareClusterCulling(commands, scene, camera);
         commands.beginPass(scene_pass);
         (void)renderer.render(commands, extent, scene, camera);
         commands.endPass();

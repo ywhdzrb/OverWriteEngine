@@ -373,6 +373,7 @@ int main(int argc, char** argv) {
         }
         // 方向光阴影（含蒙皮投影）：必须在交换链 pass 之前
         renderer.renderShadow(device->commandList(), scene, camera);
+        renderer.prepareClusterCulling(device->commandList(), scene, camera);
         device->beginSwapchainPass();
         if (overlay) {
             overlay->beginFrame();

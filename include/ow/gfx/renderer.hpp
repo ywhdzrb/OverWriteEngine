@@ -351,8 +351,11 @@ private:
 
     static constexpr std::uint32_t kMaxGpuClusterEntities = 64;
     static constexpr std::uint32_t kClusterHzbSize = 32;
-    bool gpu_cluster_culling_ = false;
+    // 默认走 GPU 逐簇剔除；未在 pass 前调用 prepareClusterCulling 时自动回退 CPU
+    bool gpu_cluster_culling_ = true;
     bool clusters_prepared_ = false;
+    // 上一帧 GPU 剔除的可见 cluster 总数（count 缓冲主机回读，滞后一帧）
+    std::uint32_t last_gpu_cluster_visible_ = 0;
     std::unique_ptr<rhi::Pipeline> cluster_cull_pipeline_;
     std::unique_ptr<rhi::Pipeline> cluster_hzb_pipeline_;
     std::unique_ptr<rhi::Buffer> cluster_hzb_buffer_;

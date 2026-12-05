@@ -221,6 +221,7 @@ int main(int argc, char** argv) {
             continue;
         }
         renderer.renderShadow(device->commandList(), scene, camera);
+        renderer.prepareClusterCulling(device->commandList(), scene, camera);
         device->beginSwapchainPass();
         if (overlay) {
             overlay->beginFrame();

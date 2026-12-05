@@ -120,11 +120,11 @@ int main() {
                 rhi::CommandList& cmd = device->commandList();
                 rhi::RenderTarget* targets[] = {color_target.get()};
                 // GPU cluster 剔除 dispatch 必须在渲染 pass 之前
-                renderer.prepareClusterCulling(cmd, scene, camera);
                 rhi::RenderPassDesc pass{};
                 pass.color_targets_ = targets;
                 pass.depth_target_ = depth_target.get();
                 pass.clear_color_ = {.red_ = 0.0f, .green_ = 0.0f, .blue_ = 0.0f, .alpha_ = 1.0f};
+                renderer.prepareClusterCulling(cmd, scene, camera);
                 cmd.beginPass(pass);
                 stats = renderer.render(cmd, {256, 256}, scene, camera);
                 cmd.endPass();

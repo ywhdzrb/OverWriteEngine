@@ -269,6 +269,7 @@ int main(int argc, char** argv) {
         scene_pass.depth_target_ = scene_depth.get();
         scene_pass.clear_color_enabled_ = true;
         scene_pass.clear_color_ = {.red_ = 0.05f, .green_ = 0.06f, .blue_ = 0.08f, .alpha_ = 1.0f};
+        renderer.prepareClusterCulling(commands, scene, camera);
         commands.beginPass(scene_pass);
         (void)renderer.render(commands, extent, scene, camera);
         commands.endPass();

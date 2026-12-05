@@ -134,6 +134,7 @@ int main() {
         pass.depth_target_ = depth_target.get();
         pass.clear_depth_ = true;
         pass.clear_color_ = {.red_ = 0.0f, .green_ = 0.0f, .blue_ = 0.0f, .alpha_ = 1.0f};
+        renderer.prepareClusterCulling(device->commandList(), scene, camera);
         device->commandList().beginPass(pass);
         (void)renderer.render(device->commandList(), {256, 256}, scene, camera);
         device->commandList().endPass();
