@@ -105,6 +105,7 @@ add_library(ow_engine STATIC
     src/gfx/mesh.cpp
     src/gfx/skinned_mesh.cpp
     src/gfx/async_assets.cpp
+    src/gfx/hot_assets.cpp
     src/gfx/mesh_loader.cpp
     src/gfx/skinned_model.cpp
     src/gfx/mesh_component.cpp
@@ -317,6 +318,16 @@ target_link_libraries(ow_model_viewer PRIVATE ow_engine imgui)
 target_compile_options(ow_model_viewer PRIVATE ${OW_WARNINGS})
 add_dependencies(ow_model_viewer ow_shaders)
 target_compile_definitions(ow_model_viewer PRIVATE
+    OW_SHADER_DIR="${OW_SHADER_DIR}"
+    OW_ASSET_DIR="${CMAKE_CURRENT_SOURCE_DIR}/examples/assets"
+)
+
+# 场景编辑器（最小版本）：实体列表 + 变换编辑 + 保存/加载
+add_executable(ow_editor_demo examples/editor_demo/main.cpp)
+target_link_libraries(ow_editor_demo PRIVATE ow_engine imgui)
+target_compile_options(ow_editor_demo PRIVATE ${OW_WARNINGS})
+add_dependencies(ow_editor_demo ow_shaders)
+target_compile_definitions(ow_editor_demo PRIVATE
     OW_SHADER_DIR="${OW_SHADER_DIR}"
     OW_ASSET_DIR="${CMAKE_CURRENT_SOURCE_DIR}/examples/assets"
 )

@@ -3,19 +3,24 @@
 // 操作：ESC 退出；I 键切换实例化（对比 draw call）。
 // 验证点：开启实例化后 draw call 从数千降到个位数（HUD/日志可见）。
 
+#include <ow/asset/asset_manager.hpp>
+#include <ow/asset/hot_reloader.hpp>
 #include <ow/debug/overlay.hpp>
 #include <ow/gfx/camera.hpp>
 #include <ow/gfx/material.hpp>
 #include <ow/gfx/mesh.hpp>
+#include <ow/gfx/hot_assets.hpp>
 #include <ow/gfx/mesh_component.hpp>
 #include <ow/gfx/platform.hpp>
 #include <ow/gfx/renderer.hpp>
+#include <ow/gfx/texture.hpp>
 #include <ow/gfx/window.hpp>
 #include <ow/input.hpp>
 #include <ow/log.hpp>
 #include <ow/rhi/rhi.hpp>
 #include <ow/rhi/vulkan.hpp>
 #include <ow/scene/scene.hpp>
+#include <ow/task.hpp>
 #include <ow_engine.hpp>
 
 #include <imgui.h>
@@ -67,6 +72,10 @@ Options parseOptions(int argc, char** argv) {
         }
     }
     return options;
+}
+
+std::string assetPath(const std::string& relative) {
+    return std::string(OW_ASSET_DIR) + "/" + relative;
 }
 
 } // namespace
@@ -137,6 +146,41 @@ int main(int argc, char** argv) {
     renderer.setSunColor({1.0f, 0.95f, 0.86f}, 2.2f);
     renderer.setAmbient({0.1f, 0.11f, 0.14f});
 
+    // 资产热重载：纹理与网格文件变化后后台重建、主线程替换
+    ow::TaskScheduler hot_tasks(2);
+    ow::asset::AssetManager assets;
+    ow::asset::HotReloader hot_reloader(hot_tasks);
+
+    const auto ground_texture = ow::gfx::Texture::load(*device, assetPath("tiles.png"));
+    ground_material->albedo_ = ground_texture;
+    ground_material->uv_scale_ = glm::vec2(12.0f);
+    ow::gfx::watchTexture(
+        hot_reloader, *device, assets, "ground_tex", assetPath("tiles.png"), true,
+        [&ground_material](std::shared_ptr<ow::gfx::Texture> texture) {
+            ground_material->albedo_ = std::move(texture);
+        });
+
+    // 中央装饰环：网格文件热重载验证
+    const auto torus_mesh = ow::gfx::Mesh::loadObj(*device, assetPath("torus.obj"));
+    const auto torus_material = std::make_shared<ow::gfx::Material>();
+    torus_material->shading_ = ow::gfx::ShadingModel::Pbr;
+    torus_material->base_color_ = glm::vec3(0.85f, 0.5f, 0.18f);
+    torus_material->metallic_ = 0.75f;
+    torus_material->roughness_ = 0.28f;
+    const auto torus_handle = scene.createEntity();
+    scene.getEntity(torus_handle)->transform().position_ = glm::vec3(0.0f, 3.0f, 0.0f);
+    scene.getEntity(torus_handle)->transform().scale_ = glm::vec3(1.6f);
+    scene.getEntity(torus_handle)->add<ow::gfx::MeshComponent>(torus_mesh, torus_material,
+                                                               "torus", "torus_material");
+    ow::gfx::watchMesh(hot_reloader, *device, assets, "torus", assetPath("torus.obj"),
+                       [torus_handle, &scene](std::shared_ptr<ow::gfx::Mesh> mesh) {
+                           if (auto* entity = scene.getEntity(torus_handle)) {
+                               if (auto* component = entity->get<ow::gfx::MeshComponent>()) {
+                                   component->mesh_ = std::move(mesh);
+                               }
+                           }
+                       });
+
     ow::input::Input input;
 
     std::unique_ptr<ow::debug::DebugOverlay> overlay;
@@ -151,7 +195,7 @@ int main(int argc, char** argv) {
                 renderer.lastStats().culled_);
             draw->AddText({20.0f, 18.0f}, IM_COL32(255, 255, 255, 235), line.c_str());
             draw->AddText({20.0f, 44.0f}, IM_COL32(190, 200, 215, 210),
-                          "I 切换实例化 | Esc 退出");
+                          "I 切换实例化 | 热重载：修改 tiles.png / torus.obj | Esc 退出");
         });
     } catch (const std::exception& error) {
         OW_LOG_WARN("调试 UI 不可用：{}", error.what());
@@ -198,6 +242,8 @@ int main(int argc, char** argv) {
             renderer.setInstancingEnabled(!renderer.instancingEnabled());
             OW_LOG_INFO("实例化已{}", renderer.instancingEnabled() ? "开启" : "关闭");
         }
+        // 资产热重载轮询（完成回调主线程创建 GPU 资源）
+        hot_reloader.poll();
 
         const auto now = std::chrono::steady_clock::now();
         float delta_seconds = std::chrono::duration<float>(now - last_time).count();
