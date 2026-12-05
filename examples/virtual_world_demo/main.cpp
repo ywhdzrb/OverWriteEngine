@@ -185,6 +185,38 @@ void generateCellFiles() {
             body_component.sdf_instance_id_ =
                 5000U + static_cast<std::uint64_t>(z * kCellGrid + x) * 10U + 1U;
 
+            // 中央分块额外承载其余 Jolt 形状/关节（流送状态与稳定 ID）
+            if (x == 2 && z == 2) {
+                const auto add_showcase =
+                    [&](const glm::vec3& offset, const glm::vec3& scale,
+                        const char* asset, const char* material, std::uint64_t id) {
+                        const auto showcase = cell.createEntity();
+                        cell.getEntity(showcase)->transform().position_ = center + offset;
+                        cell.getEntity(showcase)->transform().scale_ = scale;
+                        auto& component = cell.getEntity(showcase)->add<ow::gfx::MeshComponent>(
+                            nullptr, nullptr, asset, material);
+                        component.sdf_instance_id_ = id;
+                    };
+                add_showcase({4.0f, 3.0f, 0.0f}, {1.0f, 1.0f, 1.0f}, "sphere",
+                             "cell_sphere", 6001U);
+                add_showcase({-4.0f, 3.0f, 0.0f}, {0.7f, 1.9f, 0.7f}, "sphere",
+                             "cell_capsule", 6002U);
+                add_showcase({0.0f, 3.0f, -4.0f}, {0.8f, 0.8f, 0.8f}, "cube",
+                             "cell_hull", 6003U);
+                add_showcase({0.0f, 3.0f, 4.0f}, {1.6f, 0.6f, 0.6f}, "cube",
+                             "cell_compound", 6004U);
+                add_showcase({-8.0f, 4.0f, 4.0f}, {0.6f, 0.6f, 0.6f}, "cube",
+                             "cell_distance_a", 6010U);
+                add_showcase({-8.0f, 6.0f, 4.0f}, {0.6f, 0.6f, 0.6f}, "cube",
+                             "cell_distance_b", 6011U);
+                add_showcase({8.0f, 4.0f, 4.0f}, {0.5f, 0.5f, 0.5f}, "cube",
+                             "cell_slider", 6020U);
+                add_showcase({8.0f, 4.0f, -4.0f}, {0.5f, 0.5f, 0.5f}, "cube",
+                             "cell_sixdof", 6030U);
+                add_showcase({-8.0f, 4.0f, -4.0f}, {0.4f, 0.8f, 0.4f}, "cube",
+                             "cell_swing", 6040U);
+            }
+
             ow::scene::saveSceneFile(cell, cellPath(x, z));
         }
     }
@@ -234,6 +266,15 @@ int main(int argc, char** argv) {
         cube_material_b->specular_ = 0.2f;
         assets.add("cube_mat_b", cube_material_b);
         assets.add("cell_body", cube_material_a);
+        assets.add("cell_sphere", cube_material_b);
+        assets.add("cell_capsule", cube_material_a);
+        assets.add("cell_hull", cube_material_b);
+        assets.add("cell_compound", cube_material_a);
+        assets.add("cell_distance_a", cube_material_b);
+        assets.add("cell_distance_b", cube_material_a);
+        assets.add("cell_slider", cube_material_b);
+        assets.add("cell_sixdof", cube_material_a);
+        assets.add("cell_swing", cube_material_b);
 
         TaskScheduler scheduler(3);
         scene::Scene scene;
@@ -263,8 +304,6 @@ int main(int argc, char** argv) {
                                       .create_ground_plane_ = true});
         const auto dynamic_box_clusters =
             gfx::buildMeshClusters(cube_mesh->cpuVertices(), cube_mesh->cpuIndices(), 8);
-        const auto sphere_clusters =
-            gfx::buildMeshClusters(sphere_mesh->cpuVertices(), sphere_mesh->cpuIndices(), 8);
         auto glow_material = std::make_shared<gfx::Material>();
         glow_material->base_color_ = glm::vec3(0.8f, 0.4f, 0.2f);
         glow_material->emission_ = glm::vec3(2.0f, 0.2f, 0.1f);
@@ -323,201 +362,151 @@ int main(int argc, char** argv) {
         auto character = physics_world.createCharacter(
             {.position_ = {8.0f, 0.1f, 0.0f}, .radius_ = 0.35f, .height_ = 1.7f});
 
-        // 其余 Jolt 形状：Sphere / Capsule / ConvexHull / Compound；
-        // 其余关节：Distance / Slider / SixDof / SwingTwist；
-        // HeightField / TriangleMesh 作为静态地形体（无渲染网格）。
-        struct ExtraBody {
-            life::Handle<scene::Entity> handle_;
-            physics::BodyId body_;
-        };
-        std::vector<ExtraBody> extra_bodies;
-        const auto add_extra_body = [&](const glm::vec3& position,
-                                        const glm::vec3& scale,
-                                        const std::shared_ptr<gfx::Mesh>& mesh,
-                                        const std::vector<MeshCluster>& clusters,
-                                        const physics::BodyDesc& template_desc,
-                                        std::uint64_t user_data) {
-            const auto handle = scene.createEntity();
-            auto& entity = *scene.getEntity(handle);
-            entity.transform().position_ = position;
-            entity.transform().scale_ = scale;
-            auto& component = entity.add<gfx::MeshComponent>(
-                mesh, cube_material_b, "cube", "cube_mat_b");
-            component.clusters_ = clusters;
-            physics::BodyDesc desc = template_desc;
-            desc.position_ = position;
-            ExtraBody extra{handle, physics_world.createBody(desc, user_data)};
-            extra_bodies.push_back(extra);
-            return extra;
-        };
-
-        physics::BodyDesc sphere_desc{};
-        sphere_desc.shape_.type_ = physics::ShapeType::Sphere;
-        sphere_desc.shape_.radius_ = 0.5f;
-        (void)add_extra_body({10.0f, 4.0f, 0.0f}, {1.0f, 1.0f, 1.0f}, sphere_mesh,
-                             sphere_clusters, sphere_desc, 200U);
-
-        physics::BodyDesc capsule_desc{};
-        capsule_desc.shape_.type_ = physics::ShapeType::Capsule;
-        capsule_desc.shape_.radius_ = 0.35f;
-        capsule_desc.shape_.half_height_ = 0.6f;
-        (void)add_extra_body({12.0f, 4.0f, 0.0f}, {0.7f, 1.9f, 0.7f}, sphere_mesh,
-                             sphere_clusters, capsule_desc, 201U);
-
-        physics::BodyDesc hull_desc{};
-        hull_desc.shape_.type_ = physics::ShapeType::ConvexHull;
-        hull_desc.shape_.points_ = {{-0.3f, 0.0f, -0.3f}, {0.3f, 0.0f, -0.3f},
-                                    {0.0f, 0.6f, 0.3f}, {0.0f, 0.0f, 0.3f}};
-        (void)add_extra_body({14.0f, 4.0f, 0.0f}, {0.8f, 0.8f, 0.8f}, cube_mesh,
-                             dynamic_box_clusters, hull_desc, 202U);
-
-        physics::BodyDesc compound_desc{};
-        compound_desc.shape_.type_ = physics::ShapeType::Compound;
-        physics::ShapeDesc child{};
-        child.type_ = physics::ShapeType::Box;
-        child.half_extent_ = {0.3f, 0.3f, 0.3f};
-        physics::ShapeDesc child_b = child;
-        child_b.local_position_ = {0.6f, 0.0f, 0.0f};
-        compound_desc.shape_.children_ = {child, child_b};
-        (void)add_extra_body({16.0f, 4.0f, 0.0f}, {1.6f, 0.6f, 0.6f}, cube_mesh,
-                             dynamic_box_clusters, compound_desc, 203U);
-
-        // Distance：两动态盒子保持约 2m
-        physics::BodyDesc distance_a_desc{};
-        distance_a_desc.shape_.half_extent_ = {0.3f, 0.3f, 0.3f};
-        const ExtraBody distance_a =
-            add_extra_body({-10.0f, 4.0f, 0.0f}, {0.6f, 0.6f, 0.6f}, cube_mesh,
-                           dynamic_box_clusters, distance_a_desc, 210U);
-        physics::BodyDesc distance_b_desc{};
-        distance_b_desc.shape_.half_extent_ = {0.3f, 0.3f, 0.3f};
-        const ExtraBody distance_b =
-            add_extra_body({-10.0f, 6.0f, 0.0f}, {0.6f, 0.6f, 0.6f}, cube_mesh,
-                           dynamic_box_clusters, distance_b_desc, 211U);
-        physics::JointDesc distance_joint_desc{};
-        distance_joint_desc.type_ = physics::JointDesc::Type::Distance;
-        distance_joint_desc.body_a_ = distance_a.body_;
-        distance_joint_desc.body_b_ = distance_b.body_;
-        distance_joint_desc.anchor_a_ = {-10.0f, 4.0f, 0.0f};
-        distance_joint_desc.anchor_b_ = {-10.0f, 6.0f, 0.0f};
-        distance_joint_desc.min_distance_ = 1.8f;
-        distance_joint_desc.max_distance_ = 2.2f;
-        const std::uint32_t distance_joint =
-            physics_world.createJoint(distance_joint_desc);
-
-        // Slider：受重力沿 Y 滑到下限
-        physics::BodyDesc slider_desc{};
-        slider_desc.shape_.half_extent_ = {0.25f, 0.25f, 0.25f};
-        const ExtraBody slider =
-            add_extra_body({-14.0f, 4.0f, 0.0f}, {0.5f, 0.5f, 0.5f}, cube_mesh,
-                           dynamic_box_clusters, slider_desc, 212U);
-        physics::JointDesc slider_joint_desc{};
-        slider_joint_desc.type_ = physics::JointDesc::Type::Slider;
-        slider_joint_desc.body_a_ = slider.body_;
-        slider_joint_desc.anchor_a_ = {-14.0f, 4.0f, 0.0f};
-        slider_joint_desc.anchor_b_ = {-14.0f, 4.0f, 0.0f};
-        slider_joint_desc.axis_ = {0.0f, 1.0f, 0.0f};
-        slider_joint_desc.limits_min_ = -3.0f;
-        slider_joint_desc.limits_max_ = 0.0f;
-        const std::uint32_t slider_joint = physics_world.createJoint(slider_joint_desc);
-
-        // SixDof：全锁定，重力下保持锚点
-        physics::BodyDesc sixdof_desc{};
-        sixdof_desc.shape_.half_extent_ = {0.25f, 0.25f, 0.25f};
-        const ExtraBody sixdof =
-            add_extra_body({14.0f, 4.0f, 6.0f}, {0.5f, 0.5f, 0.5f}, cube_mesh,
-                           dynamic_box_clusters, sixdof_desc, 213U);
-        physics::JointDesc sixdof_joint_desc{};
-        sixdof_joint_desc.type_ = physics::JointDesc::Type::SixDof;
-        sixdof_joint_desc.body_a_ = sixdof.body_;
-        sixdof_joint_desc.anchor_a_ = {14.0f, 4.0f, 6.0f};
-        sixdof_joint_desc.anchor_b_ = {14.0f, 4.0f, 6.0f};
-        const std::uint32_t sixdof_joint = physics_world.createJoint(sixdof_joint_desc);
-
-        // SwingTwist：无重力悬挂，摆动/扭转限制内稳定
-        physics::BodyDesc swing_desc{};
-        swing_desc.shape_.half_extent_ = {0.2f, 0.4f, 0.2f};
-        swing_desc.gravity_ = false;
-        const ExtraBody swing =
-            add_extra_body({16.0f, 4.0f, 6.0f}, {0.4f, 0.8f, 0.4f}, cube_mesh,
-                           dynamic_box_clusters, swing_desc, 214U);
-        physics::JointDesc swing_joint_desc{};
-        swing_joint_desc.type_ = physics::JointDesc::Type::SwingTwist;
-        swing_joint_desc.body_a_ = swing.body_;
-        swing_joint_desc.anchor_a_ = {16.0f, 4.0f, 6.0f};
-        swing_joint_desc.anchor_b_ = {16.0f, 4.0f, 6.0f};
-        swing_joint_desc.axis_ = {0.0f, 1.0f, 0.0f};
-        swing_joint_desc.swing_limit_degrees_ = 20.0f;
-        swing_joint_desc.twist_min_degrees_ = -15.0f;
-        swing_joint_desc.twist_max_degrees_ = 15.0f;
-        const std::uint32_t swing_joint = physics_world.createJoint(swing_joint_desc);
-
-        // 静态 HeightField / TriangleMesh（覆盖其余形状；无渲染网格）
-        physics::BodyDesc heightfield_desc{};
-        heightfield_desc.shape_.type_ = physics::ShapeType::HeightField;
-        heightfield_desc.shape_.height_samples_ = 8;
-        heightfield_desc.shape_.heights_.assign(8U * 8U, 0.0f);
-        heightfield_desc.shape_.height_scale_ = {1.0f, 1.0f, 1.0f};
-        heightfield_desc.shape_.half_extent_ = {1.0f, 1.0f, 1.0f};
-        heightfield_desc.position_ = {-20.0f, 0.0f, 0.0f};
-        heightfield_desc.dynamic_ = false;
-        const physics::BodyId heightfield_body =
-            physics_world.createBody(heightfield_desc, 220U);
-
-        physics::BodyDesc triangle_desc{};
-        triangle_desc.shape_.type_ = physics::ShapeType::TriangleMesh;
-        triangle_desc.shape_.mesh_vertices_ = {
-            {-2.0f, 0.0f, -2.0f}, {2.0f, 0.0f, -2.0f}, {2.0f, 0.0f, 2.0f},
-            {-2.0f, 0.0f, 2.0f}};
-        triangle_desc.shape_.mesh_indices_ = {0, 1, 2, 0, 2, 3};
-        triangle_desc.position_ = {-24.0f, 0.0f, 0.0f};
-        triangle_desc.dynamic_ = false;
-        const physics::BodyId triangle_body =
-            physics_world.createBody(triangle_desc, 221U);
-
         // 流送分块内的物理体：挂载时创建、卸载时销毁；稳定 SDF ID 随
         // MeshComponent::sdf_instance_id_ 跨重载保持。
-        struct StreamedBody {
+        struct StreamedPhysics {
             life::Handle<scene::Entity> handle_;
             physics::BodyId body_;
+            physics::BodyId anchor_;
             std::uint64_t sdf_id_ = 0;
+            std::string kind_;
+            std::uint32_t joint_ = 0;
             bool present_ = false;
         };
-        std::vector<StreamedBody> streamed_bodies;
+        std::vector<StreamedPhysics> streamed_physics;
         std::uint64_t next_streamed_user_data = 1000U;
         std::size_t streamed_spawns = 0;
         std::size_t streamed_unloads = 0;
-        const auto scan_streamed_bodies = [&]() {
-            for (auto& body : streamed_bodies) {
-                body.present_ = false;
+        const auto is_showcase = [](const std::string& kind) {
+            return kind == "cell_sphere" || kind == "cell_capsule" || kind == "cell_hull" ||
+                   kind == "cell_compound" || kind == "cell_distance_a" ||
+                   kind == "cell_distance_b" || kind == "cell_slider" ||
+                   kind == "cell_sixdof" || kind == "cell_swing";
+        };
+        const auto scan_streamed_physics = [&]() {
+            for (auto& entry : streamed_physics) {
+                entry.present_ = false;
             }
             scene.forEachEntity([&](life::Handle<scene::Entity> handle,
                                     scene::Entity& entity) {
                 auto* component = entity.get<gfx::MeshComponent>();
-                if (component == nullptr || component->material_name_ != "cell_body" ||
-                    component->sdf_instance_id_ == 0) {
+                if (component == nullptr || component->sdf_instance_id_ == 0) {
                     return;
                 }
-                for (auto& body : streamed_bodies) {
-                    if (body.handle_ == handle) {
-                        body.present_ = true;
+                const std::string& kind = component->material_name_;
+                if (kind != "cell_body" && !is_showcase(kind)) {
+                    return;
+                }
+                for (auto& entry : streamed_physics) {
+                    if (entry.handle_ == handle) {
+                        entry.present_ = true;
                         return;
                     }
                 }
                 physics::BodyDesc desc{};
-                desc.shape_.type_ = physics::ShapeType::Box;
-                desc.shape_.half_extent_ = entity.transform().scale_ * 0.5f;
                 desc.position_ = entity.transform().position_;
                 desc.friction_ = 0.7f;
                 desc.restitution_ = 0.1f;
-                streamed_bodies.push_back(
-                    {handle, physics_world.createBody(desc, next_streamed_user_data++),
-                     component->sdf_instance_id_, true});
+                const glm::vec3 scale = entity.transform().scale_;
+                physics::BodyId anchor{};
+                std::uint32_t joint = 0;
+                if (kind == "cell_sphere") {
+                    desc.shape_.type_ = physics::ShapeType::Sphere;
+                    desc.shape_.radius_ = 0.5f * scale.x;
+                } else if (kind == "cell_capsule") {
+                    desc.shape_.type_ = physics::ShapeType::Capsule;
+                    desc.shape_.radius_ = 0.35f;
+                    desc.shape_.half_height_ = 0.6f;
+                } else if (kind == "cell_hull") {
+                    desc.shape_.type_ = physics::ShapeType::ConvexHull;
+                    desc.shape_.points_ = {{-0.3f, 0.0f, -0.3f}, {0.3f, 0.0f, -0.3f},
+                                           {0.0f, 0.6f, 0.3f}, {0.0f, 0.0f, 0.3f}};
+                } else if (kind == "cell_compound") {
+                    desc.shape_.type_ = physics::ShapeType::Compound;
+                    physics::ShapeDesc child{};
+                    child.type_ = physics::ShapeType::Box;
+                    child.half_extent_ = {0.3f, 0.3f, 0.3f};
+                    physics::ShapeDesc child_b = child;
+                    child_b.local_position_ = {0.6f, 0.0f, 0.0f};
+                    desc.shape_.children_ = {child, child_b};
+                } else {
+                    desc.shape_.half_extent_ = scale * 0.5f;
+                }
+                if (kind == "cell_swing") {
+                    desc.gravity_ = false;
+                }
+                if (kind == "cell_slider" || kind == "cell_sixdof" ||
+                    kind == "cell_swing") {
+                    physics::BodyDesc anchor_desc{};
+                    anchor_desc.shape_.half_extent_ = {0.1f, 0.1f, 0.1f};
+                    anchor_desc.position_ = desc.position_;
+                    anchor_desc.dynamic_ = false;
+                    anchor = physics_world.createBody(anchor_desc,
+                                                      next_streamed_user_data++);
+                }
+                const physics::BodyId body =
+                    physics_world.createBody(desc, next_streamed_user_data++);
+                if (kind == "cell_slider") {
+                    physics::JointDesc joint_desc{};
+                    joint_desc.type_ = physics::JointDesc::Type::Slider;
+                    joint_desc.body_a_ = body;
+                    joint_desc.anchor_a_ = desc.position_;
+                    joint_desc.anchor_b_ = desc.position_;
+                    joint_desc.axis_ = {0.0f, 1.0f, 0.0f};
+                    joint_desc.limits_min_ = -3.0f;
+                    joint_desc.limits_max_ = 0.0f;
+                    joint = physics_world.createJoint(joint_desc);
+                } else if (kind == "cell_sixdof") {
+                    physics::JointDesc joint_desc{};
+                    joint_desc.type_ = physics::JointDesc::Type::SixDof;
+                    joint_desc.body_a_ = body;
+                    joint_desc.anchor_a_ = desc.position_;
+                    joint_desc.anchor_b_ = desc.position_;
+                    joint = physics_world.createJoint(joint_desc);
+                } else if (kind == "cell_swing") {
+                    physics::JointDesc joint_desc{};
+                    joint_desc.type_ = physics::JointDesc::Type::SwingTwist;
+                    joint_desc.body_a_ = body;
+                    joint_desc.anchor_a_ = desc.position_;
+                    joint_desc.anchor_b_ = desc.position_;
+                    joint_desc.axis_ = {0.0f, 1.0f, 0.0f};
+                    joint_desc.swing_limit_degrees_ = 20.0f;
+                    joint_desc.twist_min_degrees_ = -15.0f;
+                    joint_desc.twist_max_degrees_ = 15.0f;
+                    joint = physics_world.createJoint(joint_desc);
+                }
+                streamed_physics.push_back({handle, body, anchor,
+                                            component->sdf_instance_id_, kind, joint, true});
                 ++streamed_spawns;
             });
-            for (auto it = streamed_bodies.begin(); it != streamed_bodies.end();) {
+            for (auto& a : streamed_physics) {
+                if (a.kind_ != "cell_distance_a" || a.joint_ != 0) {
+                    continue;
+                }
+                for (auto& b : streamed_physics) {
+                    if (b.kind_ != "cell_distance_b" || b.joint_ != 0 || !b.present_) {
+                        continue;
+                    }
+                    physics::JointDesc joint_desc{};
+                    joint_desc.type_ = physics::JointDesc::Type::Distance;
+                    joint_desc.body_a_ = a.body_;
+                    joint_desc.body_b_ = b.body_;
+                    joint_desc.anchor_a_ = physics_world.bodyPosition(a.body_);
+                    joint_desc.anchor_b_ = physics_world.bodyPosition(b.body_);
+                    joint_desc.min_distance_ = 1.8f;
+                    joint_desc.max_distance_ = 2.2f;
+                    const std::uint32_t id = physics_world.createJoint(joint_desc);
+                    a.joint_ = b.joint_ = id;
+                    break;
+                }
+            }
+            for (auto it = streamed_physics.begin(); it != streamed_physics.end();) {
                 if (!it->present_) {
                     physics_world.destroyBody(it->body_);
-                    it = streamed_bodies.erase(it);
+                    if (it->anchor_.valid()) {
+                        physics_world.destroyBody(it->anchor_);
+                    }
+                    it = streamed_physics.erase(it);
                     ++streamed_unloads;
                 } else {
                     ++it;
@@ -535,14 +524,11 @@ int main(int argc, char** argv) {
         central_dynamic_ids.push_back(sdf_instance_id(glow_box_handle));
         central_dynamic_ids.push_back(sdf_instance_id(plank_handle));
         central_dynamic_ids.push_back(sdf_instance_id(character_handle));
-        for (const ExtraBody& extra : extra_bodies) {
-            central_dynamic_ids.push_back(sdf_instance_id(extra.handle_));
-        }
         std::vector<std::uint64_t> previous_streamed_ids;
         const auto collect_dynamic_ids = [&]() {
             std::vector<std::uint64_t> ids = central_dynamic_ids;
-            for (const StreamedBody& body : streamed_bodies) {
-                ids.push_back(body.sdf_id_);
+            for (const StreamedPhysics& entry : streamed_physics) {
+                ids.push_back(entry.sdf_id_);
             }
             ids.insert(ids.end(), previous_streamed_ids.begin(),
                        previous_streamed_ids.end());
@@ -668,7 +654,7 @@ int main(int argc, char** argv) {
             // 冷启动不等待：首次分块解析和首次 SDF 构建都在这里异步推进。
             const auto main_start = std::chrono::steady_clock::now();
             streamer.update(camera.position(), kLoadRadius, kUnloadRadius);
-            scan_streamed_bodies();
+            scan_streamed_physics();
             physics_world.step(1.0f / 60.0f);
             {
                 auto* glow = scene.getEntity(glow_box_handle);
@@ -687,12 +673,7 @@ int main(int argc, char** argv) {
                 visual->transform().position_ =
                     character->position() + glm::vec3(0.0f, 0.85f, 0.0f);
             }
-            for (const ExtraBody& extra : extra_bodies) {
-                auto* visual = scene.getEntity(extra.handle_);
-                visual->transform().position_ = physics_world.bodyPosition(extra.body_);
-                visual->transform().rotation_ = physics_world.bodyRotation(extra.body_);
-            }
-            for (const StreamedBody& streamed : streamed_bodies) {
+            for (const StreamedPhysics& streamed : streamed_physics) {
                 auto* visual = scene.getEntity(streamed.handle_);
                 visual->transform().position_ = physics_world.bodyPosition(streamed.body_);
                 visual->transform().rotation_ = physics_world.bodyRotation(streamed.body_);
@@ -722,7 +703,7 @@ int main(int argc, char** argv) {
                 }
             }
             previous_streamed_ids.clear();
-            for (const StreamedBody& streamed : streamed_bodies) {
+            for (const StreamedPhysics& streamed : streamed_physics) {
                 previous_streamed_ids.push_back(streamed.sdf_id_);
             }
             main_thread_ms.push_back(std::chrono::duration<double, std::milli>(
@@ -797,7 +778,7 @@ int main(int argc, char** argv) {
         device->waitIdle();
 
             std::size_t settled_streamed = 0;
-            for (const StreamedBody& streamed : streamed_bodies) {
+            for (const StreamedPhysics& streamed : streamed_physics) {
                 const float y = physics_world.bodyPosition(streamed.body_).y;
                 if (y > 0.3f && y < 1.0f) {
                     ++settled_streamed;
@@ -823,31 +804,6 @@ int main(int argc, char** argv) {
                     break;
                 }
             }
-            const glm::vec3 sphere_position = physics_world.bodyPosition(extra_bodies[0].body_);
-            const glm::vec3 capsule_position = physics_world.bodyPosition(extra_bodies[1].body_);
-            const glm::vec3 hull_position = physics_world.bodyPosition(extra_bodies[2].body_);
-            const glm::vec3 compound_position = physics_world.bodyPosition(extra_bodies[3].body_);
-            const float distance_length =
-                glm::length(physics_world.bodyPosition(extra_bodies[5].body_) -
-                            physics_world.bodyPosition(extra_bodies[4].body_));
-            const glm::vec3 slider_position = physics_world.bodyPosition(extra_bodies[6].body_);
-            const glm::vec3 sixdof_position = physics_world.bodyPosition(extra_bodies[7].body_);
-            const glm::vec3 swing_position = physics_world.bodyPosition(extra_bodies[8].body_);
-            std::printf("[INFO] 流送物理：常驻 %zu，生成 %zu，卸载 %zu，落地 %zu，"
-                        "最大速度 %.3f m/s，动态体 %zu\n",
-                        streamed_bodies.size(), streamed_spawns, streamed_unloads,
-                        settled_streamed, max_streamed_speed, physics_world.bodyCount());
-            std::printf("[INFO] 中央物理：木板 (%.2f,%.2f,%.2f)，角色 (%.2f,%.2f,%.2f) "
-                        "贴地=%d\n",
-                        plank_position.x, plank_position.y, plank_position.z,
-                        character_position.x, character_position.y, character_position.z,
-                        static_cast<int>(character_grounded));
-            std::printf("[INFO] 扩展：sphere y=%.2f capsule y=%.2f hull y=%.2f compound y=%.2f "
-                        "distance=%.2f slider y=%.2f sixdof y=%.2f swing y=%.2f\n",
-                        sphere_position.y, capsule_position.y, hull_position.y,
-                        compound_position.y, distance_length, slider_position.y,
-                        sixdof_position.y, swing_position.y);
-
         int failures = 0;
         const auto check = [&](bool condition, const char* name) {
             if (condition) {
@@ -862,19 +818,24 @@ int main(int argc, char** argv) {
             const glm::vec3 last_camera_position = camera.position();
             // 流送转换：选一个当前驻留的流送物理体，卸载再重载，验证稳定 ID、
             // 物理体重建和重载后的动态 SDF delta。
-            if (!streamed_bodies.empty()) {
-                const StreamedBody target = streamed_bodies.front();
+            if (!streamed_physics.empty()) {
+                const auto showcase_target = std::find_if(
+                    streamed_physics.begin(), streamed_physics.end(),
+                    [](const StreamedPhysics& entry) { return entry.sdf_id_ >= 6000U; });
+                const StreamedPhysics target =
+                    showcase_target != streamed_physics.end() ? *showcase_target
+                                                              : streamed_physics.front();
                 const glm::vec3 target_position =
                     physics_world.bodyPosition(target.body_);
                 camera.setPosition({200.0f, 1.6f, 200.0f});
                 camera.setTarget({201.0f, 1.6f, 200.0f});
                 for (int i = 0; i < 3; ++i) {
                     streamer.update(camera.position(), kLoadRadius, kUnloadRadius);
-                    scan_streamed_bodies();
+                    scan_streamed_physics();
                 }
                 const bool unloaded =
-                    std::none_of(streamed_bodies.begin(), streamed_bodies.end(),
-                                 [&](const StreamedBody& body) {
+                    std::none_of(streamed_physics.begin(), streamed_physics.end(),
+                                 [&](const StreamedPhysics& body) {
                                      return body.sdf_id_ == target.sdf_id_;
                                  });
                 camera.setPosition(target_position + glm::vec3(0.0f, 1.6f, 0.0f));
@@ -884,10 +845,10 @@ int main(int argc, char** argv) {
                     streamer.update(camera.position(), kLoadRadius, kUnloadRadius);
                     streamer.waitAll();
                     streamer.update(camera.position(), kLoadRadius, kUnloadRadius);
-                    scan_streamed_bodies();
+                    scan_streamed_physics();
                     reloaded = std::any_of(
-                        streamed_bodies.begin(), streamed_bodies.end(),
-                        [&](const StreamedBody& body) {
+                        streamed_physics.begin(), streamed_physics.end(),
+                        [&](const StreamedPhysics& body) {
                             return body.sdf_id_ == target.sdf_id_;
                         });
                 }
@@ -909,7 +870,7 @@ int main(int argc, char** argv) {
                     streamer.update(camera.position(), kLoadRadius, kUnloadRadius);
                     streamer.waitAll();
                     streamer.update(camera.position(), kLoadRadius, kUnloadRadius);
-                    scan_streamed_bodies();
+                    scan_streamed_physics();
                 }
             } else {
                 check(false, "流送转换前存在驻留物理体");
@@ -925,7 +886,7 @@ int main(int argc, char** argv) {
                 streamer.update(camera.position(), kLoadRadius, kUnloadRadius);
                 streamer.waitAll();
                 streamer.update(camera.position(), kLoadRadius, kUnloadRadius);
-                scan_streamed_bodies();
+                scan_streamed_physics();
             }
             physics_world.setBodyTransform(glow_box_body, {2.0f, 0.5f, 6.0f},
                                            glm::quat(1.0f, 0.0f, 0.0f, 0.0f));
@@ -1046,6 +1007,38 @@ int main(int argc, char** argv) {
                   "移动刚体改变 GI 像素分布");
 
             // 固定相机、关闭 GI（时间累积会让两帧不同），只比较 cluster 绘制路径
+            // 确保中央 showcase 分块驻留，并让形状/关节在物理下落地
+            const auto find_showcase = [&](const char* kind) -> const StreamedPhysics* {
+                for (const StreamedPhysics& entry : streamed_physics) {
+                    if (entry.kind_ == kind && entry.body_.valid()) {
+                        return &entry;
+                    }
+                }
+                return nullptr;
+            };
+            camera.setPosition({0.0f, 1.6f, 0.0f});
+            camera.setTarget({0.0f, 1.6f, -1.0f});
+            for (int i = 0; i < 40 && find_showcase("cell_sphere") == nullptr; ++i) {
+                streamer.update(camera.position(), kLoadRadius, kUnloadRadius);
+                streamer.waitAll();
+                streamer.update(camera.position(), kLoadRadius, kUnloadRadius);
+                scan_streamed_physics();
+            }
+            for (int i = 0; i < 90; ++i) {
+                physics_world.step(1.0f / 60.0f);
+                for (const StreamedPhysics& entry : streamed_physics) {
+                    auto* visual = scene.getEntity(entry.handle_);
+                    if (visual == nullptr) {
+                        continue;
+                    }
+                    visual->transform().position_ =
+                        physics_world.bodyPosition(entry.body_);
+                    visual->transform().rotation_ =
+                        physics_world.bodyRotation(entry.body_);
+                }
+            }
+            clusterize_scene();
+
             gi_enabled = false;
             renderer.setGiTexture(nullptr);
             camera.setPosition({0.0f, 10.0f, 22.0f});
@@ -1133,42 +1126,86 @@ int main(int argc, char** argv) {
             check(sdf_applies > 0, "SDF clipmap 体积应用到渲染器");
             check(gi_frames > 0, "GI pass 运行");
             check(clusterized_entities > 0, "流送网格构建了 cluster");
+            const auto find_streamed = [&](const char* kind) -> const StreamedPhysics* {
+                for (const StreamedPhysics& entry : streamed_physics) {
+                    if (entry.kind_ == kind && entry.body_.valid()) {
+                        return &entry;
+                    }
+                }
+                return nullptr;
+            };
+            const StreamedPhysics* s_sphere = find_streamed("cell_sphere");
+            const StreamedPhysics* s_capsule = find_streamed("cell_capsule");
+            const StreamedPhysics* s_hull = find_streamed("cell_hull");
+            const StreamedPhysics* s_compound = find_streamed("cell_compound");
+            const StreamedPhysics* s_distance_a = find_streamed("cell_distance_a");
+            const StreamedPhysics* s_distance_b = find_streamed("cell_distance_b");
+            const StreamedPhysics* s_slider = find_streamed("cell_slider");
+            const StreamedPhysics* s_sixdof = find_streamed("cell_sixdof");
+            const StreamedPhysics* s_swing = find_streamed("cell_swing");
+            const bool showcase_loaded = s_sphere != nullptr && s_capsule != nullptr &&
+                                         s_hull != nullptr && s_compound != nullptr &&
+                                         s_distance_a != nullptr && s_distance_b != nullptr &&
+                                         s_slider != nullptr && s_sixdof != nullptr &&
+                                         s_swing != nullptr;
+            check(showcase_loaded, "流送分块内 Jolt 全形状/关节已创建");
+            check(s_sphere != nullptr && s_sphere->sdf_id_ == 6001U &&
+                      s_capsule != nullptr && s_capsule->sdf_id_ == 6002U &&
+                      s_hull != nullptr && s_hull->sdf_id_ == 6003U &&
+                      s_compound != nullptr && s_compound->sdf_id_ == 6004U &&
+                      s_slider != nullptr && s_slider->sdf_id_ == 6020U,
+                  "流送全形状重载后稳定 SDF ID 保持");
             check(gpu_stats.cluster_total_ >=
-                      static_cast<std::uint32_t>(extra_bodies.size() +
-                                                 streamed_bodies.size() + 3U) * 2U,
+                      static_cast<std::uint32_t>(streamed_physics.size() + 3U) * 2U,
                   "动态刚体 cluster 参与 GPU 剔除");
-            check(physics_world.bodyCount() >=
-                      extra_bodies.size() + 5U + streamed_bodies.size(),
+            check(physics_world.bodyCount() >= streamed_physics.size() + 3U,
                   "Jolt 动态刚体与 Hinge 锚点已创建");
-            check(extra_bodies.size() == 9U, "Sphere/Capsule/Hull/Compound/Distance/Slider/SixDof/SwingTwist 已创建");
-            check(distance_joint != 0U && slider_joint != 0U && sixdof_joint != 0U &&
-                      swing_joint != 0U,
-                  "Distance/Slider/SixDof/SwingTwist 关节创建成功");
-            check(heightfield_body.valid() && triangle_body.valid(),
-                  "HeightField/TriangleMesh 静态体创建成功");
+            check(s_slider != nullptr && s_sixdof != nullptr && s_swing != nullptr &&
+                      s_distance_a != nullptr && s_distance_a->joint_ != 0U &&
+                      s_slider->joint_ != 0U && s_sixdof->joint_ != 0U &&
+                      s_swing->joint_ != 0U,
+                  "流送 Distance/Slider/SixDof/SwingTwist 关节创建成功");
+            std::size_t streamed_joint_count = 0;
+            for (const StreamedPhysics& entry : streamed_physics) {
+                if (entry.joint_ != 0) {
+                    ++streamed_joint_count;
+                }
+            }
+            check(streamed_joint_count >= 5U, "流送关节覆盖 Distance/Slider/SixDof/SwingTwist");
             check(hinge_joint != 0U, "Hinge 关节创建成功");
             check(glm::length(plank_position - glm::vec3(1.5f, 5.5f, 0.0f)) > 0.5f,
                   "Hinge 木板在重力下摆动");
             check(character_position.x > 8.5f, "角色控制器水平移动");
             check(character_grounded, "角色贴地");
             check(streamed_spawns > 0U, "流送分块内动态刚体已创建");
-            check(!streamed_bodies.empty(), "流送分块物理体随相机驻留");
+            check(!streamed_physics.empty(), "流送分块物理体随相机驻留");
             check(settled_streamed > 0U, "流送动态刚体落地并稳定");
-            check(sphere_position.y > 0.2f && sphere_position.y < 1.5f,
-                  "Sphere 落体稳定");
-            check(capsule_position.y > 0.5f && capsule_position.y < 2.0f,
-                  "Capsule 落体稳定");
-            check(hull_position.y > -0.5f && hull_position.y < 2.0f,
-                  "ConvexHull 落体稳定");
-            check(compound_position.y > -0.5f && compound_position.y < 2.0f,
-                  "Compound 落体稳定");
-            check(distance_length > 1.5f && distance_length < 2.5f,
-                  "Distance 关节保持约 2m 间距");
-            check(slider_position.y < 3.5f, "Slider 受重力滑向下限");
-            check(std::abs(sixdof_position.y - 4.0f) < 0.3f,
-                  "SixDof 全锁定保持锚点");
-            check(std::abs(swing_position.y - 4.0f) < 0.3f,
-                  "SwingTwist 保持锚点");
+            if (showcase_loaded) {
+                const glm::vec3 sphere_p = physics_world.bodyPosition(s_sphere->body_);
+                const glm::vec3 capsule_p = physics_world.bodyPosition(s_capsule->body_);
+                const glm::vec3 hull_p = physics_world.bodyPosition(s_hull->body_);
+                const glm::vec3 compound_p = physics_world.bodyPosition(s_compound->body_);
+                const float distance_length =
+                    glm::length(physics_world.bodyPosition(s_distance_b->body_) -
+                                physics_world.bodyPosition(s_distance_a->body_));
+                const glm::vec3 slider_p = physics_world.bodyPosition(s_slider->body_);
+                const glm::vec3 sixdof_p = physics_world.bodyPosition(s_sixdof->body_);
+                const glm::vec3 swing_p = physics_world.bodyPosition(s_swing->body_);
+                std::printf("[INFO] 流送展示：sphere y=%.2f capsule y=%.2f hull y=%.2f "
+                            "compound y=%.2f distance=%.2f slider y=%.2f sixdof y=%.2f "
+                            "swing y=%.2f\n",
+                            sphere_p.y, capsule_p.y, hull_p.y, compound_p.y,
+                            distance_length, slider_p.y, sixdof_p.y, swing_p.y);
+                check(sphere_p.y > 0.2f && sphere_p.y < 1.5f, "流送 Sphere 落体稳定");
+                check(capsule_p.y > 0.5f && capsule_p.y < 2.0f, "流送 Capsule 落体稳定");
+                check(hull_p.y > -0.5f && hull_p.y < 2.0f, "流送 ConvexHull 落体稳定");
+                check(compound_p.y > -0.5f && compound_p.y < 2.0f, "流送 Compound 落体稳定");
+                check(distance_length > 1.5f && distance_length < 2.5f,
+                      "流送 Distance 关节保持约 2m");
+                check(slider_p.y < 3.5f, "流送 Slider 滑向下限");
+                check(std::abs(sixdof_p.y - 4.0f) < 0.3f, "流送 SixDof 保持锚点");
+                check(std::abs(swing_p.y - 4.0f) < 0.3f, "流送 SwingTwist 保持锚点");
+            }
             check(dynamic_sdf_updates > 0 || dynamic_stats.dynamic_update_,
                   "刚体/角色移动触发 SDF 重建");
             check(material_emission_in_sdf, "材质自发光进入 SDF 实例");
