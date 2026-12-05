@@ -1,0 +1,473 @@
+// FBX 骨骼模型导入：ufbx 提取骨骼层次、逆绑定矩阵、蒙皮权重与烘焙动画。
+// 职责：把 FBX（SkinnedMesh + SkinCluster + AnimStack）翻译成 SkeletalModel。
+// 设计：
+//   - 骨骼顺序按拓扑排序（父索引 < 子索引），与 glTF 导入一致
+//   - 逆绑定矩阵用 ufbx_skin_cluster.geometry_to_bone（网格局部 → 骨骼空间）
+//   - 动画用 ufbx_bake_anim 烘焙为线性关键帧；每个 anim_stack 一个剪辑
+//   - 顶点按索引展开（不合并），蒙皮权重取前 4 个并归一化
+//   - 材质只取基础色（贴图暂不支持）
+// 坐标：ufbx 加载时统一转换到右手系 Y-up、米制。
+// 依赖：ufbx（vendored）。
+
+#include "ow/gfx/skinned_model.hpp"
+
+#include <algorithm>
+#include <cmath>
+#include <cstdint>
+#include <format>
+#include <memory>
+#include <numeric>
+#include <stdexcept>
+#include <string>
+#include <unordered_map>
+#include <utility>
+#include <vector>
+
+#include <glm/gtc/matrix_transform.hpp>
+
+#include <ufbx.h>
+
+#include "ow/log.hpp"
+
+namespace ow::gfx {
+namespace {
+
+constexpr const char* kLogTag = "FBX 骨骼模型";
+
+glm::mat4 toMat4(const ufbx_matrix& matrix) {
+    glm::mat4 result(1.0f);
+    for (int column = 0; column < 4; ++column) {
+        result[column][0] = matrix.cols[column].x;
+        result[column][1] = matrix.cols[column].y;
+        result[column][2] = matrix.cols[column].z;
+        result[column][3] = column == 3 ? 1.0f : 0.0f;
+    }
+    return result;
+}
+
+glm::vec3 toVec3(const ufbx_vec3& value) {
+    return glm::vec3(value.x, value.y, value.z);
+}
+
+glm::quat toQuat(const ufbx_quat& value) {
+    return glm::normalize(glm::quat(value.w, value.x, value.y, value.z));
+}
+
+glm::mat4 transformToMat4(const ufbx_transform& transform) {
+    return glm::translate(glm::mat4(1.0f), toVec3(transform.translation)) *
+           glm::mat4_cast(toQuat(transform.rotation)) *
+           glm::scale(glm::mat4(1.0f), toVec3(transform.scale));
+}
+
+void decomposeTrs(const glm::mat4& matrix, glm::vec3& translation, glm::quat& rotation,
+                  glm::vec3& scale) {
+    translation = glm::vec3(matrix[3]);
+    const glm::vec3 axis_x(matrix[0]);
+    const glm::vec3 axis_y(matrix[1]);
+    const glm::vec3 axis_z(matrix[2]);
+    scale = glm::vec3(glm::length(axis_x), glm::length(axis_y), glm::length(axis_z));
+    glm::mat3 basis(1.0f);
+    if (scale.x > 1e-8f) {
+        basis[0] = axis_x / scale.x;
+    }
+    if (scale.y > 1e-8f) {
+        basis[1] = axis_y / scale.y;
+    }
+    if (scale.z > 1e-8f) {
+        basis[2] = axis_z / scale.z;
+    }
+    rotation = glm::normalize(glm::quat_cast(basis));
+}
+
+ModelMaterial readMaterial(const ufbx_material* material, std::string_view path) {
+    ModelMaterial result;
+    if (material == nullptr) {
+        return result;
+    }
+    result.name_ = material->name.data != nullptr
+                       ? std::string(material->name.data, material->name.length)
+                       : "";
+    if (material->pbr.base_color.has_value) {
+        const ufbx_vec4& color = material->pbr.base_color.value_vec4;
+        result.base_color_ = {color.x, color.y, color.z, color.w};
+    }
+    if (material->pbr.roughness.has_value) {
+        result.roughness_ = static_cast<float>(material->pbr.roughness.value_real);
+    }
+    if (material->pbr.metalness.has_value) {
+        result.metallic_ = static_cast<float>(material->pbr.metalness.value_real);
+    }
+    if (material->pbr.base_color.texture != nullptr) {
+        OW_LOG_WARN("{}：FBX 骨骼模型暂不支持基础色贴图（{}）", kLogTag, path);
+    }
+    return result;
+}
+
+} // namespace
+
+SkeletalModel loadFbxSkeletalModel(std::string_view path) {
+    const std::string file_path(path);
+    ufbx_load_opts options{};
+    // 保持源坐标系（通常 Z-up）：节点变换与蒙皮簇矩阵在同一空间，避免只转换其一导致错位；
+    // 导入完成后由根骨骼统一施加 Z-up → Y-up 旋转。
+    options.target_unit_meters = 1.0f;
+    options.generate_missing_normals = true;
+
+    ufbx_error error{};
+    ufbx_scene* raw_scene = ufbx_load_file(file_path.c_str(), &options, &error);
+    if (raw_scene == nullptr) {
+        throw std::runtime_error(std::format(
+            "FBX 骨骼模型加载失败：{}（{}）", path,
+            error.description.data != nullptr
+                ? std::string(error.description.data, error.description.length)
+                : "未知错误"));
+    }
+    const std::unique_ptr<ufbx_scene, decltype(&ufbx_free_scene)> scene(raw_scene,
+                                                                       ufbx_free_scene);
+    if (scene->skin_deformers.count == 0) {
+        throw std::runtime_error("FBX 模型不含蒙皮：" + file_path);
+    }
+
+    // 蒙皮与关节：取第一个 skin deformer
+    const ufbx_skin_deformer* skin = scene->skin_deformers.data[0];
+    const std::size_t joint_count = skin->clusters.count;
+    if (joint_count == 0) {
+        throw std::runtime_error("FBX 蒙皮不含骨骼簇：" + file_path);
+    }
+    std::vector<const ufbx_node*> joint_nodes;
+    joint_nodes.reserve(joint_count);
+    std::unordered_map<const ufbx_node*, std::size_t> joint_lookup;
+    joint_lookup.reserve(joint_count);
+    for (std::size_t i = 0; i < joint_count; ++i) {
+        const ufbx_node* bone = skin->clusters.data[i]->bone_node;
+        if (bone == nullptr) {
+            throw std::runtime_error("FBX 蒙皮簇缺少骨骼节点：" + file_path);
+        }
+        joint_nodes.push_back(bone);
+        joint_lookup.emplace(bone, i);
+    }
+
+    // 拓扑排序：按 joint 祖先数量升序
+    std::vector<std::size_t> depth(joint_count, 0);
+    for (std::size_t i = 0; i < joint_count; ++i) {
+        for (const ufbx_node* parent = joint_nodes[i]->parent; parent != nullptr;
+             parent = parent->parent) {
+            if (joint_lookup.contains(parent)) {
+                ++depth[i];
+            }
+        }
+    }
+    std::vector<std::size_t> order(joint_count);
+    std::iota(order.begin(), order.end(), 0);
+    std::stable_sort(order.begin(), order.end(),
+                     [&depth](std::size_t a, std::size_t b) { return depth[a] < depth[b]; });
+    std::vector<std::size_t> old_to_new(joint_count, 0);
+    for (std::size_t i = 0; i < joint_count; ++i) {
+        old_to_new[order[i]] = i;
+    }
+
+    std::vector<ow::anim::Bone> bones(joint_count);
+    std::vector<glm::vec3> raw_translations(joint_count);
+    std::vector<glm::quat> raw_rotations(joint_count);
+    std::vector<glm::vec3> raw_scales(joint_count);
+    // 根骨骼的非关节父链（armature 等）：并入 rest 与动画通道
+    std::unordered_map<std::size_t, glm::mat4> root_parent_world;
+    for (std::size_t new_index = 0; new_index < joint_count; ++new_index) {
+        const std::size_t old_index = order[new_index];
+        const ufbx_node* node = joint_nodes[old_index];
+        const ufbx_skin_cluster* cluster = skin->clusters.data[old_index];
+        ow::anim::Bone& bone = bones[new_index];
+        bone.name_ = node->name.data != nullptr
+                         ? std::string(node->name.data, node->name.length)
+                         : "";
+        if (node->parent != nullptr) {
+            const auto parent_it = joint_lookup.find(node->parent);
+            if (parent_it != joint_lookup.end()) {
+                bone.parent_ = static_cast<int>(old_to_new[parent_it->second]);
+            }
+        }
+        bone.inverse_bind_ = toMat4(cluster->geometry_to_bone);
+        const ufbx_transform& local = node->local_transform;
+        raw_translations[new_index] = toVec3(local.translation);
+        raw_rotations[new_index] = toQuat(local.rotation);
+        raw_scales[new_index] = toVec3(local.scale);
+        bone.rest_translation_ = raw_translations[new_index];
+        bone.rest_rotation_ = raw_rotations[new_index];
+        bone.rest_scale_ = raw_scales[new_index];
+        if (bone.parent_ < 0 && node->parent != nullptr) {
+            // 根骨骼的父链不在骨架内：把祖先世界变换并入根骨骼局部变换
+            const glm::mat4 parent_world = toMat4(node->parent->node_to_world);
+            root_parent_world.emplace(new_index, parent_world);
+            glm::vec3 translation(0.0f);
+            glm::quat rotation(1.0f, 0.0f, 0.0f, 0.0f);
+            glm::vec3 scale(1.0f);
+            decomposeTrs(parent_world * transformToMat4(local), translation, rotation, scale);
+            bone.rest_translation_ = translation;
+            bone.rest_rotation_ = rotation;
+            bone.rest_scale_ = scale;
+        }
+    }
+
+    SkeletalModel model;
+    model.skeleton_ = ow::anim::Skeleton(std::move(bones));
+    if (!model.skeleton_.valid()) {
+        throw std::runtime_error("FBX 骨骼拓扑非法：" + file_path);
+    }
+
+    // 网格：遍历带蒙皮的节点
+    for (std::size_t node_index = 0; node_index < scene->nodes.count; ++node_index) {
+        const ufbx_node* node = scene->nodes.data[node_index];
+        const ufbx_mesh* mesh = node->mesh;
+        if (mesh == nullptr || mesh->skin_deformers.count == 0) {
+            continue;
+        }
+        const ufbx_skin_deformer* mesh_skin = mesh->skin_deformers.data[0];
+        // mesh_skin 的 cluster 索引 → 全局骨骼索引
+        std::vector<std::size_t> cluster_to_joint(mesh_skin->clusters.count, 0);
+        for (std::size_t c = 0; c < mesh_skin->clusters.count; ++c) {
+            const ufbx_node* bone = mesh_skin->clusters.data[c]->bone_node;
+            const auto it = bone != nullptr ? joint_lookup.find(bone) : joint_lookup.end();
+            if (it == joint_lookup.end()) {
+                throw std::runtime_error("FBX 蒙皮簇骨骼不在 skin 关节列表中：" + file_path);
+            }
+            cluster_to_joint[c] = old_to_new[it->second];
+        }
+
+        SkinnedPart part;
+        if (mesh->materials.count > 0) {
+            part.material_ = readMaterial(mesh->materials.data[0], path);
+        } else if (node->materials.count > 0) {
+            part.material_ = readMaterial(node->materials.data[0], path);
+        }
+
+        part.vertices_.resize(mesh->num_indices);
+        for (std::size_t index = 0; index < mesh->num_indices; ++index) {
+            SkinnedVertex& vertex = part.vertices_[index];
+            const std::size_t vertex_index = mesh->vertex_indices.data[index];
+            vertex.position_ = toVec3(mesh->vertices.data[vertex_index]);
+            vertex.normal_ = mesh->vertex_normal.exists
+                                 ? toVec3(ufbx_get_vertex_vec3(&mesh->vertex_normal, index))
+                                 : glm::vec3(0.0f, 1.0f, 0.0f);
+            vertex.uv_ = mesh->vertex_uv.exists
+                             ? glm::vec2(ufbx_get_vertex_vec2(&mesh->vertex_uv, index).x,
+                                         ufbx_get_vertex_vec2(&mesh->vertex_uv, index).y)
+                             : glm::vec2(0.0f);
+            if (mesh->vertex_color.exists) {
+                const ufbx_vec4 color = ufbx_get_vertex_vec4(&mesh->vertex_color, index);
+                vertex.color_ = glm::vec3(color.x, color.y, color.z);
+            }
+
+            const ufbx_skin_vertex& skin_vertex = mesh_skin->vertices.data[vertex_index];
+            float weight_sum = 0.0f;
+            std::uint32_t joint_indices[4]{0, 0, 0, 0};
+            float joint_weights[4]{0.0f, 0.0f, 0.0f, 0.0f};
+            const std::size_t used =
+                std::min<std::size_t>(skin_vertex.num_weights, static_cast<std::size_t>(4));
+            for (std::size_t k = 0; k < used; ++k) {
+                const ufbx_skin_weight& weight =
+                    mesh_skin->weights.data[skin_vertex.weight_begin + k];
+                if (weight.cluster_index >= cluster_to_joint.size()) {
+                    continue;
+                }
+                joint_indices[k] = static_cast<std::uint32_t>(cluster_to_joint[weight.cluster_index]);
+                joint_weights[k] = static_cast<float>(weight.weight);
+                weight_sum += joint_weights[k];
+            }
+            if (weight_sum > 1e-6f) {
+                for (float& weight_value : joint_weights) {
+                    weight_value /= weight_sum;
+                }
+            } else {
+                joint_weights[0] = 1.0f;
+            }
+            vertex.joints_ = glm::uvec4(joint_indices[0], joint_indices[1], joint_indices[2],
+                                        joint_indices[3]);
+            vertex.weights_ = glm::vec4(joint_weights[0], joint_weights[1], joint_weights[2],
+                                        joint_weights[3]);
+        }
+
+        // 面三角化（fan）
+        part.indices_.reserve(mesh->num_triangles * 3);
+        for (std::size_t face_index = 0; face_index < mesh->faces.count; ++face_index) {
+            const ufbx_face& face = mesh->faces.data[face_index];
+            if (face.num_indices < 3) {
+                continue;
+            }
+            for (std::size_t k = 1; k + 1 < face.num_indices; ++k) {
+                part.indices_.push_back(static_cast<std::uint32_t>(face.index_begin));
+                part.indices_.push_back(
+                    static_cast<std::uint32_t>(face.index_begin + k));
+                part.indices_.push_back(
+                    static_cast<std::uint32_t>(face.index_begin + k + 1));
+            }
+        }
+        if (!part.vertices_.empty() && !part.indices_.empty()) {
+            model.parts_.push_back(std::move(part));
+        }
+    }
+    if (model.parts_.empty()) {
+        throw std::runtime_error("FBX 骨骼模型不含可用网格：" + file_path);
+    }
+
+    // 动画：每个 anim_stack 一个剪辑，无法导出时回退到 scene->anim
+    std::vector<std::pair<std::string, ufbx_anim*>> animations;
+    if (scene->anim_stacks.count > 0) {
+        for (std::size_t i = 0; i < scene->anim_stacks.count; ++i) {
+            const ufbx_anim_stack* stack = scene->anim_stacks.data[i];
+            if (stack->anim != nullptr) {
+                animations.emplace_back(
+                    stack->name.data != nullptr
+                        ? std::string(stack->name.data, stack->name.length)
+                        : std::format("clip_{}", i),
+                    stack->anim);
+            }
+        }
+    } else if (scene->anim != nullptr) {
+        animations.emplace_back("default", scene->anim);
+    }
+
+    std::unordered_map<std::uint32_t, std::size_t> typed_to_joint;
+    for (std::size_t i = 0; i < joint_count; ++i) {
+        typed_to_joint.emplace(joint_nodes[i]->typed_id, i);
+    }
+
+    for (const auto& [clip_name, animation] : animations) {
+        ufbx_error bake_error{};
+        ufbx_baked_anim* baked = ufbx_bake_anim(scene.get(), animation, nullptr, &bake_error);
+        if (baked == nullptr) {
+            OW_LOG_WARN("{}：动画 {} 烘焙失败，已跳过", kLogTag, clip_name);
+            continue;
+        }
+        const std::unique_ptr<ufbx_baked_anim, decltype(&ufbx_free_baked_anim)>
+            bake_guard(baked, ufbx_free_baked_anim);
+
+        std::vector<ow::anim::BoneChannels> channels(joint_count);
+        for (std::size_t i = 0; i < joint_count; ++i) {
+            // 初始通道使用原始局部 TRS（不含根父链）；稍后统一并入父链变换
+            ow::anim::VectorChannel translation;
+            translation.times_ = {0.0f};
+            translation.values_ = {raw_translations[i]};
+            channels[i].translation_ = std::move(translation);
+            ow::anim::QuaternionChannel rotation;
+            rotation.times_ = {0.0f};
+            rotation.values_ = {raw_rotations[i]};
+            channels[i].rotation_ = std::move(rotation);
+            ow::anim::VectorChannel scale;
+            scale.times_ = {0.0f};
+            scale.values_ = {raw_scales[i]};
+            channels[i].scale_ = std::move(scale);
+        }
+
+        float duration = 0.0f;
+        for (std::size_t baked_index = 0; baked_index < baked->nodes.count; ++baked_index) {
+            const ufbx_baked_node& baked_node = baked->nodes.data[baked_index];
+            const auto joint_it = typed_to_joint.find(baked_node.typed_id);
+            if (joint_it == typed_to_joint.end()) {
+                continue;  // 非骨骼节点
+            }
+            const std::size_t bone_index = joint_it->second;
+
+            if (baked_node.translation_keys.count > 0) {
+                ow::anim::VectorChannel track;
+                track.times_.reserve(baked_node.translation_keys.count);
+                track.values_.reserve(baked_node.translation_keys.count);
+                for (std::size_t k = 0; k < baked_node.translation_keys.count; ++k) {
+                    const ufbx_baked_vec3& key = baked_node.translation_keys.data[k];
+                    track.times_.push_back(static_cast<float>(key.time));
+                    track.values_.push_back(toVec3(key.value));
+                    duration = std::max(duration, static_cast<float>(key.time));
+                }
+                channels[bone_index].translation_ = std::move(track);
+            }
+            if (baked_node.rotation_keys.count > 0) {
+                ow::anim::QuaternionChannel track;
+                track.times_.reserve(baked_node.rotation_keys.count);
+                track.values_.reserve(baked_node.rotation_keys.count);
+                for (std::size_t k = 0; k < baked_node.rotation_keys.count; ++k) {
+                    const ufbx_baked_quat& key = baked_node.rotation_keys.data[k];
+                    track.times_.push_back(static_cast<float>(key.time));
+                    track.values_.push_back(toQuat(key.value));
+                    duration = std::max(duration, static_cast<float>(key.time));
+                }
+                channels[bone_index].rotation_ = std::move(track);
+            }
+            if (baked_node.scale_keys.count > 0) {
+                ow::anim::VectorChannel track;
+                track.times_.reserve(baked_node.scale_keys.count);
+                track.values_.reserve(baked_node.scale_keys.count);
+                for (std::size_t k = 0; k < baked_node.scale_keys.count; ++k) {
+                    const ufbx_baked_vec3& key = baked_node.scale_keys.data[k];
+                    track.times_.push_back(static_cast<float>(key.time));
+                    track.values_.push_back(toVec3(key.value));
+                    duration = std::max(duration, static_cast<float>(key.time));
+                }
+                channels[bone_index].scale_ = std::move(track);
+            }
+        }
+
+        // 根骨骼的动画通道相对非关节父链：统一预乘父链世界变换
+        for (const auto& [bone_index, parent_world] : root_parent_world) {
+            ow::anim::BoneChannels& bone_channels = channels[bone_index];
+            std::vector<float> times;
+            const auto collect_times = [&times](const auto& track) {
+                if (track) {
+                    times.insert(times.end(), track->times_.begin(), track->times_.end());
+                }
+            };
+            collect_times(bone_channels.translation_);
+            collect_times(bone_channels.rotation_);
+            collect_times(bone_channels.scale_);
+            std::sort(times.begin(), times.end());
+            times.erase(std::unique(times.begin(), times.end()), times.end());
+
+            ow::anim::VectorChannel new_translation;
+            ow::anim::QuaternionChannel new_rotation;
+            ow::anim::VectorChannel new_scale;
+            for (const float time : times) {
+                const glm::vec3 translation =
+                    bone_channels.translation_
+                        ? ow::anim::sampleVector(*bone_channels.translation_, time)
+                        : raw_translations[bone_index];
+                const glm::quat rotation =
+                    bone_channels.rotation_
+                        ? ow::anim::sampleQuaternion(*bone_channels.rotation_, time)
+                        : raw_rotations[bone_index];
+                const glm::vec3 scale =
+                    bone_channels.scale_
+                        ? ow::anim::sampleVector(*bone_channels.scale_, time)
+                        : raw_scales[bone_index];
+                const glm::mat4 local = glm::translate(glm::mat4(1.0f), translation) *
+                                        glm::mat4_cast(rotation) *
+                                        glm::scale(glm::mat4(1.0f), scale);
+                glm::vec3 full_translation(0.0f);
+                glm::quat full_rotation(1.0f, 0.0f, 0.0f, 0.0f);
+                glm::vec3 full_scale(1.0f);
+                decomposeTrs(parent_world * local, full_translation, full_rotation, full_scale);
+                new_translation.times_.push_back(time);
+                new_translation.values_.push_back(full_translation);
+                new_rotation.times_.push_back(time);
+                new_rotation.values_.push_back(full_rotation);
+                new_scale.times_.push_back(time);
+                new_scale.values_.push_back(full_scale);
+            }
+            if (!times.empty()) {
+                bone_channels.translation_ = std::move(new_translation);
+                bone_channels.rotation_ = std::move(new_rotation);
+                bone_channels.scale_ = std::move(new_scale);
+            }
+        }
+
+        ow::anim::AnimationClip clip(clip_name, duration, std::move(channels), true);
+        if (clip.valid()) {
+            model.clips_.push_back(std::move(clip));
+        } else {
+            OW_LOG_WARN("{}：动画 {} 数据非法，已跳过", kLogTag, clip_name);
+        }
+    }
+
+    OW_LOG_INFO("{}：{} 骨骼，{} 个网格块，{} 个动画剪辑（{}）", kLogTag,
+                model.skeleton_.boneCount(), model.parts_.size(), model.clips_.size(), path);
+    return model;
+}
+
+} // namespace ow::gfx

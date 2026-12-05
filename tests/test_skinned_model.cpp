@@ -167,6 +167,42 @@ int main() {
               "动画器保留骨骼 rest 平移");
     }
 
+    // 7. FBX 骨骼模型（Blender 从 AnimatedChain.gltf 导出）
+    {
+        const ow::gfx::SkeletalModel fbx =
+            ow::gfx::loadFbxSkeletalModel(std::string(OW_ASSET_DIR) + "/models/FbxArm.fbx");
+        check(fbx.skeleton_.boneCount() >= 3, "FBX 骨骼数量");
+        check(fbx.skeleton_.valid(), "FBX 骨骼拓扑");
+        check(!fbx.parts_.empty(), "FBX 网格块存在");
+        check(!fbx.clips_.empty(), "FBX 动画剪辑存在");
+        if (!fbx.clips_.empty()) {
+            const ow::anim::AnimationClip& clip = fbx.clips_.front();
+            check(clip.valid(), "FBX 剪辑数据合法");
+            check(clip.duration() > 0.5f, "FBX 剪辑时长有效");
+            ow::anim::Pose pose;
+            clip.sample(clip.duration() * 0.5f, pose);
+            check(pose.boneCount() == fbx.skeleton_.boneCount(), "FBX 姿态骨骼数一致");
+            std::vector<glm::mat4> matrices;
+            check(ow::anim::computeSkinningMatrices(fbx.skeleton_, pose, matrices),
+                  "FBX 蒙皮矩阵计算");
+        }
+        if (!fbx.parts_.empty()) {
+            const ow::gfx::SkinnedPart& part = fbx.parts_.front();
+            check(part.vertices_.size() >= 3, "FBX 顶点数量");
+            check(part.indices_.size() >= 3, "FBX 索引数量");
+            // 顶点关节索引应落在骨骼范围内
+            bool joints_valid = true;
+            for (const ow::gfx::SkinnedVertex& vertex : part.vertices_) {
+                for (int k = 0; k < 4; ++k) {
+                    if (vertex.joints_[k] >= fbx.skeleton_.boneCount()) {
+                        joints_valid = false;
+                    }
+                }
+            }
+            check(joints_valid, "FBX 顶点关节索引合法");
+        }
+    }
+
     if (g_failures == 0) {
         std::printf("[OK] skinned_model 全部用例通过\n");
         return 0;

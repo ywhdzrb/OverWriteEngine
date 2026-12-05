@@ -46,7 +46,11 @@ struct SkeletalModel {
     std::vector<ow::anim::AnimationClip> clips_;
 };
 
-// 加载带动画/蒙皮的 glTF/GLB；无 skin 时抛 std::runtime_error
+// 加载带动画/蒙皮的模型（按扩展名：.gltf/.glb/.fbx）；无 skin 时抛 std::runtime_error
 [[nodiscard]] SkeletalModel loadSkeletalModel(std::string_view path);
+
+// 各格式显式入口（测试/工具用）
+[[nodiscard]] SkeletalModel loadGltfSkeletalModel(std::string_view path);
+[[nodiscard]] SkeletalModel loadFbxSkeletalModel(std::string_view path);
 
 } // namespace ow::gfx

@@ -108,6 +108,7 @@ add_library(ow_engine STATIC
     src/gfx/hot_assets.cpp
     src/gfx/mesh_loader.cpp
     src/gfx/skinned_model.cpp
+    src/gfx/fbx_skeletal_model.cpp
     src/gfx/mesh_component.cpp
     src/gfx/texture.cpp
     src/gfx/environment.cpp

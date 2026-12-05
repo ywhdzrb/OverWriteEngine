@@ -8,8 +8,10 @@
 #include <glm/gtc/quaternion.hpp>
 
 #include <algorithm>
+#include <cctype>
 #include <cmath>
 #include <cstring>
+#include <filesystem>
 #include <format>
 #include <memory>
 #include <numeric>
@@ -137,7 +139,7 @@ std::vector<float> readKeyTimes(const cgltf_accessor* input) {
 
 } // namespace
 
-SkeletalModel loadSkeletalModel(std::string_view path) {
+SkeletalModel loadGltfSkeletalModel(std::string_view path) {
     const std::string file_path(path);
     cgltf_options options{};
     cgltf_data* raw = nullptr;
@@ -424,6 +426,16 @@ SkeletalModel loadSkeletalModel(std::string_view path) {
     OW_LOG_INFO("{}：{} 骨骼，{} 个网格块，{} 个动画剪辑（{}）", kLogTag,
                 model.skeleton_.boneCount(), model.parts_.size(), model.clips_.size(), path);
     return model;
+}
+
+SkeletalModel loadSkeletalModel(std::string_view path) {
+    std::string extension = std::filesystem::path(path).extension().string();
+    std::transform(extension.begin(), extension.end(), extension.begin(),
+                   [](unsigned char ch) { return static_cast<char>(std::tolower(ch)); });
+    if (extension == ".fbx") {
+        return loadFbxSkeletalModel(path);
+    }
+    return loadGltfSkeletalModel(path);
 }
 
 } // namespace ow::gfx

@@ -60,6 +60,7 @@ struct Options {
     bool validation = true;
     bool rest = false;   // 调试：不播放动画，直接渲染静止姿态
     bool close = false;  // 调试：相机拉近
+    std::string model_ = "models/AnimatedChain.gltf";  // 支持 glTF/GLB/FBX
 };
 
 Options parseOptions(int argc, char** argv) {
@@ -74,6 +75,8 @@ Options parseOptions(int argc, char** argv) {
             options.rest = true;
         } else if (arg == "--close") {
             options.close = true;
+        } else if (arg == "--model" && i + 1 < argc) {
+            options.model_ = argv[++i];
         } else if (arg == "--help") {
             std::printf("用法：ow_skinned_demo [--frames N] [--no-validation]\n");
             std::exit(0);
@@ -107,8 +110,7 @@ int main(int argc, char** argv) {
     ow::TaskScheduler tasks(2);
     ow::asset::AssetManager assets;
     ow::asset::AsyncLoader loader(tasks);
-    ow::gfx::loadSkeletalModelAsync(loader, assets, "chain",
-                                    assetPath("models/AnimatedChain.gltf"));
+    ow::gfx::loadSkeletalModelAsync(loader, assets, "chain", assetPath(options.model_));
 
     std::shared_ptr<ow::gfx::SkeletalModel> model;
     std::shared_ptr<ow::anim::StateMachine> state_machine;
