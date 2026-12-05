@@ -136,47 +136,112 @@ Renderer::~Renderer() = default;
 bool Renderer::ensureCollectCache(const scene::Scene& scene) {
     const std::size_t scene_entity_count = scene.entityCount();
     if (scene_entity_count < kLargeSceneThreshold) {
+        scene.clearChanges();  // 小场景不维护缓存，丢弃变更日志避免堆积
+        collect_cache_.clear();
+        collect_cache_index_.clear();
+        skinned_entities_.clear();
+        collect_cache_valid_ = false;
         return false;
     }
     if (collect_cache_valid_ && collect_cache_revision_ == scene.revision() &&
         collect_cache_entity_count_ == scene_entity_count) {
+        scene.clearChanges();
         return true;
     }
-    rebuildCollectCache(scene);
+    // 首次/清空后全量重建；其余场景按变更日志增量增删（流送挂载 5000 实体
+    // 只构建 5000 项，避免百万场景每帧全量重建的 1.2-1.7s 尖峰）
+    bool need_full_rebuild = !collect_cache_valid_;
+    if (!need_full_rebuild) {
+        for (const scene::SceneChange& change : scene.changes()) {
+            if (change.type_ == scene::SceneChangeType::Cleared) {
+                need_full_rebuild = true;
+                break;
+            }
+        }
+        // 变更日志缺失但修订号变化（异常路径）：保守全量重建
+        if (!need_full_rebuild && scene.changes().empty()) {
+            need_full_rebuild = true;
+        }
+    }
+    if (need_full_rebuild) {
+        rebuildCollectCache(scene);
+    } else {
+        for (const scene::SceneChange& change : scene.changes()) {
+            if (change.type_ == scene::SceneChangeType::Created) {
+                const scene::Entity* entity = scene.getEntity(change.handle_);
+                if (entity != nullptr) {
+                    appendCachedItem(*entity, change.handle_);
+                }
+            } else if (change.type_ == scene::SceneChangeType::Destroyed) {
+                removeCachedItem(change.handle_);
+            }
+        }
+    }
+    scene.clearChanges();
     collect_cache_entity_count_ = scene_entity_count;
     collect_cache_revision_ = scene.revision();
     collect_cache_valid_ = true;
     return true;
 }
 
+void Renderer::appendCachedItem(const scene::Entity& entity,
+                                life::Handle<scene::Entity> handle) {
+    if (entity.get<SkinnedMeshComponent>() != nullptr) {
+        skinned_entities_.push_back(handle);  // 蒙皮实体走独立路径，单独登记
+        return;
+    }
+    const auto* mesh_component = entity.get<MeshComponent>();
+    if (mesh_component == nullptr || mesh_component->mesh_ == nullptr) {
+        return;
+    }
+    const Material* material = mesh_component->material_ != nullptr
+                                   ? mesh_component->material_.get()
+                                   : &default_material_;
+    const glm::mat4 model = entity.transform().matrix();
+    const glm::vec3 local_center = mesh_component->mesh_->boundsCenter();
+    const float local_radius = mesh_component->mesh_->boundsRadius();
+    const glm::vec3 world_center = glm::vec3(model * glm::vec4(local_center, 1.0f));
+    const float world_scale =
+        std::max({glm::length(glm::vec3(model[0])), glm::length(glm::vec3(model[1])),
+                  glm::length(glm::vec3(model[2]))});
+    // 粗剔除球：以实体原点为心，半径含局部包围球中心偏移（旋转不改变距离原点的长度）
+    const float coarse_radius = (local_radius + glm::length(local_center)) * world_scale;
+    const scene::Transform& transform = entity.transform();
+    collect_cache_index_[handle] = collect_cache_.size();
+    collect_cache_.push_back(CachedItem{
+        handle, &entity, mesh_component, mesh_component->mesh_.get(), material,
+        transform.position_, transform.rotation_, transform.scale_,
+        model, world_center, local_radius * world_scale, coarse_radius});
+}
+
+void Renderer::removeCachedItem(life::Handle<scene::Entity> handle) {
+    for (auto it = skinned_entities_.begin(); it != skinned_entities_.end(); ++it) {
+        if (*it == handle) {
+            *it = skinned_entities_.back();
+            skinned_entities_.pop_back();
+            break;
+        }
+    }
+    const auto it = collect_cache_index_.find(handle);
+    if (it == collect_cache_index_.end()) {
+        return;  // 未缓存（蒙皮/无网格实体）
+    }
+    const std::size_t index = it->second;
+    collect_cache_index_.erase(it);
+    const std::size_t last = collect_cache_.size() - 1;
+    if (index != last) {
+        collect_cache_[index] = collect_cache_[last];
+        collect_cache_index_[collect_cache_[index].handle_] = index;
+    }
+    collect_cache_.pop_back();
+}
+
 void Renderer::rebuildCollectCache(const scene::Scene& scene) {
     collect_cache_.clear();
+    collect_cache_index_.clear();
+    skinned_entities_.clear();
     scene.forEachEntity([&](life::Handle<scene::Entity> handle, const scene::Entity& entity) {
-        if (entity.get<SkinnedMeshComponent>() != nullptr) {
-            return;  // 蒙皮实体走独立路径
-        }
-        const auto* mesh_component = entity.get<MeshComponent>();
-        if (mesh_component == nullptr || mesh_component->mesh_ == nullptr) {
-            return;
-        }
-        const Material* material = mesh_component->material_ != nullptr
-                                       ? mesh_component->material_.get()
-                                       : &default_material_;
-        const glm::mat4 model = entity.transform().matrix();
-        const glm::vec3 local_center = mesh_component->mesh_->boundsCenter();
-        const float local_radius = mesh_component->mesh_->boundsRadius();
-        const glm::vec3 world_center =
-            glm::vec3(model * glm::vec4(local_center, 1.0f));
-        const float world_scale =
-            std::max({glm::length(glm::vec3(model[0])), glm::length(glm::vec3(model[1])),
-                      glm::length(glm::vec3(model[2]))});
-        // 粗剔除球：以实体原点为心，半径含局部包围球中心偏移（旋转不改变距离原点的长度）
-        const float coarse_radius = (local_radius + glm::length(local_center)) * world_scale;
-        const scene::Transform& transform = entity.transform();
-        collect_cache_.push_back(CachedItem{
-            handle, &entity, mesh_component, mesh_component->mesh_.get(), material,
-            transform.position_, transform.rotation_, transform.scale_,
-            model, world_center, local_radius * world_scale, coarse_radius});
+        appendCachedItem(entity, handle);
     });
 }
 
@@ -240,25 +305,26 @@ RendererStats Renderer::render(rhi::CommandList& commands, rhi::Extent2D extent,
     // 每帧只做 Transform 未变检测、视锥测试与绘制项组装
     const bool large_scene = ensureCollectCache(scene);
     if (large_scene) {
-        // 蒙皮实体不走缓存：每帧从场景收集（大场景通常无蒙皮）
-        scene.forEachEntity([&](life::Handle<scene::Entity>, const scene::Entity& entity) {
-            if (!entity.visible()) {
-                return;
+        // 蒙皮实体：只遍历登记列表（大场景中通常很少，避免每帧百万级全场景扫描）
+        for (const life::Handle<scene::Entity> handle : skinned_entities_) {
+            const scene::Entity* entity = scene.getEntity(handle);
+            if (entity == nullptr || !entity->visible()) {
+                continue;
             }
-            const auto* skinned = entity.get<SkinnedMeshComponent>();
+            const auto* skinned = entity->get<SkinnedMeshComponent>();
             if (skinned == nullptr || skinned->mesh_ == nullptr || skinned->model_ == nullptr) {
-                return;
+                continue;
             }
             SkinnedDrawItem item{};
             item.component_ = skinned;
-            item.model_ = entity.transform().matrix();
+            item.model_ = entity->transform().matrix();
             item.distance_ = glm::length(glm::vec3(item.model_[3]) - camera_position);
             const Material* material = skinned->material_ != nullptr
                                            ? skinned->material_.get()
                                            : &default_material_;
             item.transparent_ = material->transparent();
             skinned_items_.push_back(item);
-        });
+        }
         for (CachedItem& cached : collect_cache_) {
             if (!refreshCachedItem(cached)) {
                 continue;
@@ -1922,7 +1988,25 @@ void Renderer::renderShadow(rhi::CommandList& commands, const scene::Scene& scen
     shadow_skinned_offsets_.clear();
     shadow_skinned_items_.clear();
     std::uint32_t skinned_slot = 0;
-    scene.forEachEntity([&](life::Handle<scene::Entity>, const scene::Entity& entity) {
+    // 大场景只遍历蒙皮登记列表；小场景走全场景遍历（列表不维护）
+    const auto visit_skinned = [&](auto&& visit) {
+        if (collect_cache_valid_) {
+            for (const life::Handle<scene::Entity> handle : skinned_entities_) {
+                const scene::Entity* entity = scene.getEntity(handle);
+                if (entity != nullptr) {
+                    visit(*entity);
+                }
+            }
+        } else {
+            scene.forEachEntity(
+                [&](life::Handle<scene::Entity>, const scene::Entity& entity) {
+                    if (entity.get<SkinnedMeshComponent>() != nullptr) {
+                        visit(entity);
+                    }
+                });
+        }
+    };
+    visit_skinned([&](const scene::Entity& entity) {
         const auto* skinned = entity.get<SkinnedMeshComponent>();
         if (skinned == nullptr || skinned->mesh_ == nullptr || skinned->model_ == nullptr) {
             return;

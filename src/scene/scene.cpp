@@ -124,11 +124,14 @@ std::vector<const char*> ComponentRegistry::registeredNames() {
 
 life::Handle<Entity> Scene::createEntity() {
     ++revision_;
-    return entities_.create();
+    const life::Handle<Entity> handle = entities_.create();
+    changes_.push_back(SceneChange{SceneChangeType::Created, handle});
+    return handle;
 }
 
 void Scene::destroyEntity(life::Handle<Entity> handle) {
     ++revision_;
+    changes_.push_back(SceneChange{SceneChangeType::Destroyed, handle});
     entities_.destroy(handle);
 }
 
@@ -138,6 +141,7 @@ void Scene::collect() {
 
 void Scene::clear() {
     ++revision_;
+    changes_.push_back(SceneChange{SceneChangeType::Cleared, {}});
     entities_.clear();
 }
 

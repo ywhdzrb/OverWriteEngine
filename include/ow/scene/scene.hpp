@@ -142,6 +142,13 @@ public:
 };
 
 // 场景：实体容器（life::Pool 管理生命周期）
+// 场景变更记录：Renderer 增量维护收集缓存（避免流送挂载时全量重建）
+enum class SceneChangeType : std::uint8_t { Created, Destroyed, Cleared };
+struct SceneChange {
+    SceneChangeType type_ = SceneChangeType::Created;
+    life::Handle<Entity> handle_{};
+};
+
 class Scene {
 public:
     Scene() = default;
@@ -164,6 +171,10 @@ public:
     // 场景修订号：实体增删/清空时递增（Renderer 大场景收集缓存的有效性依据）
     [[nodiscard]] std::uint64_t revision() const noexcept { return revision_; }
 
+    // 变更日志：自上次 clearChanges 以来的实体增删；Renderer 增量重建收集缓存
+    [[nodiscard]] const std::vector<SceneChange>& changes() const noexcept { return changes_; }
+    void clearChanges() const noexcept { changes_.clear(); }
+
     // 遍历存活实体；回调签名 void(life::Handle<Entity>, Entity&)（const 版本传 const Entity&）。
     // 回调内可安全创建/销毁实体。
     template <typename F>
@@ -179,6 +190,8 @@ public:
 private:
     life::Pool<Entity> entities_;
     std::uint64_t revision_ = 1;
+    // mutable：变更日志的消费（clearChanges）不改变场景内容，允许 const Scene 上增量更新缓存
+    mutable std::vector<SceneChange> changes_;
 };
 
 } // namespace ow::scene

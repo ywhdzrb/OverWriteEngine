@@ -234,10 +234,20 @@ private:
     [[nodiscard]] PushConstants makePushConstants(const Material& material,
                                                   const glm::mat4& model) const;
     void bindMaterialTextures(rhi::CommandList& commands, const Material& material);
-    // 大场景收集缓存：低于阈值返回 false（走全量路径）；否则确保快照有效并返回 true
+    // 大场景收集缓存：低于阈值返回 false（走全量路径）；否则确保快照有效并返回 true。
+    // 场景增删按变更日志增量维护（流送挂载不触发全量重建）
     [[nodiscard]] bool ensureCollectCache(const scene::Scene& scene);
-    // 全量重建实体/组件快照（场景增删后调用）
+    // 全量重建实体/组件快照（首次/清空后调用）
     void rebuildCollectCache(const scene::Scene& scene);
+    // 增量：追加/移除单个实体缓存项
+    void appendCachedItem(const scene::Entity& entity, life::Handle<scene::Entity> handle);
+    void removeCachedItem(life::Handle<scene::Entity> handle);
+
+    struct EntityHandleHash {
+        std::size_t operator()(const life::Handle<scene::Entity>& handle) const noexcept {
+            return (static_cast<std::size_t>(handle.index) << 32) ^ handle.generation;
+        }
+    };
 
     // 计算全部蒙皮实例的关节矩阵并上传到本帧槽位（render/renderShadow 前调用）
     void prepareSkinnedJoints();
@@ -367,6 +377,11 @@ private:
     [[nodiscard]] bool refreshCachedItem(CachedItem& item);
 
     std::vector<CachedItem> collect_cache_;
+    // 句柄 → 缓存项下标（增量增删；swap-and-pop 移除）
+    std::unordered_map<life::Handle<scene::Entity>, std::size_t, EntityHandleHash>
+        collect_cache_index_;
+    // 蒙皮实体句柄（大场景缓存维护；渲染时只遍历该列表，避免每帧全场景扫描）
+    std::vector<life::Handle<scene::Entity>> skinned_entities_;
     std::size_t collect_cache_entity_count_ = 0;
     std::uint64_t collect_cache_revision_ = 0;
     bool collect_cache_valid_ = false;
