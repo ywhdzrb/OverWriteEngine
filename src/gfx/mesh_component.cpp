@@ -23,6 +23,9 @@ void toJson(const MeshComponent& component, scene::Json& json) {
     if (!component.material_name_.empty()) {
         json["material"] = component.material_name_;
     }
+    if (component.sdf_instance_id_ != 0) {
+        json["sdf_instance_id"] = component.sdf_instance_id_;
+    }
     if (!component.submeshes_.empty()) {
         scene::Json array = scene::Json::array();
         for (const MeshComponent::SubMesh& submesh : component.submeshes_) {
@@ -54,6 +57,7 @@ void toJson(const MeshComponent& component, scene::Json& json) {
 void fromJson(MeshComponent& component, const scene::Json& json) {
     component.asset_name_ = json.value("asset", std::string{});
     component.material_name_ = json.value("material", std::string{});
+    component.sdf_instance_id_ = json.value("sdf_instance_id", 0ULL);
     component.submeshes_.clear();
     if (json.contains("submeshes")) {
         for (const scene::Json& item : json.at("submeshes")) {

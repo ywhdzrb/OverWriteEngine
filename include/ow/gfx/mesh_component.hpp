@@ -52,6 +52,9 @@ struct MeshComponent final : scene::Component {
     std::vector<std::string> lod_asset_names_;
     std::string asset_name_;              // 网格资产名（序列化用）
     std::string material_name_;           // 材质资产名（序列化用）
+    // 稳定 SDF 实例 ID：流送分块卸载/重载后保持同一 SDF/GI 身份。
+    // 0 = 由实体句柄推导（普通场景）；非 0 时 SDF delta 按该 ID 匹配。
+    std::uint64_t sdf_instance_id_ = 0;
 
     MeshComponent() = default;
     explicit MeshComponent(std::shared_ptr<Mesh> mesh,

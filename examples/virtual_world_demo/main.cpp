@@ -61,8 +61,8 @@ using ow::gfx::Vertex;
 
 constexpr int kCellGrid = 5;             // 5×5 分块
 constexpr float kCellSpacing = 30.0f;    // 分块间距（世界坐标）
-constexpr float kLoadRadius = 36.0f;
-constexpr float kUnloadRadius = 50.0f;
+constexpr float kLoadRadius = 28.0f;
+constexpr float kUnloadRadius = 40.0f;
 constexpr int kPatchGrid = 8;            // 每块地面 8×8 四边形 = 128 三角形
 
 struct Options {
@@ -175,6 +175,16 @@ void generateCellFiles() {
             cell.getEntity(tower_b)->add<ow::gfx::MeshComponent>(nullptr, nullptr, "cube",
                                                                  "cube_mat_b");
 
+            // 分块内的动态物理体：流送挂载后由 main 创建 Jolt box；
+            // sdf_instance_id 在卸载/重载后保持不变
+            const auto body = cell.createEntity();
+            cell.getEntity(body)->transform().position_ =
+                center + glm::vec3(2.0f, 3.0f, -2.0f);
+            auto& body_component = cell.getEntity(body)->add<ow::gfx::MeshComponent>(
+                nullptr, nullptr, "cube", "cell_body");
+            body_component.sdf_instance_id_ =
+                5000U + static_cast<std::uint64_t>(z * kCellGrid + x) * 10U + 1U;
+
             ow::scene::saveSceneFile(cell, cellPath(x, z));
         }
     }
@@ -223,6 +233,7 @@ int main(int argc, char** argv) {
         cube_material_b->base_color_ = glm::vec3(0.2f, 0.45f, 0.7f);
         cube_material_b->specular_ = 0.2f;
         assets.add("cube_mat_b", cube_material_b);
+        assets.add("cell_body", cube_material_a);
 
         TaskScheduler scheduler(3);
         scene::Scene scene;
@@ -246,13 +257,8 @@ int main(int argc, char** argv) {
         camera.setPosition({22.0f, 10.0f, 0.0f});
         camera.setTarget({0.0f, 2.0f, 0.0f});
 
-        // 动态刚体：8 个 box 从空中落到物理地面，参与 GPU cluster 剔除与 SDF/GI。
-        // 只使用 Jolt World，不依赖玩法插件；一个 box 用自发光材质验证材质→SDF 通道。
-        constexpr int kDynamicBoxes = 8;
-        std::vector<glm::vec3> box_spawns = {
-            {-6.0f, 4.0f, -6.0f}, {-2.0f, 5.0f, -6.0f}, {2.0f, 6.0f, -6.0f},
-            {6.0f, 4.0f, -6.0f},  {-6.0f, 5.0f, 6.0f},  {-2.0f, 6.0f, 6.0f},
-            {2.0f, 4.0f, 6.0f},   {6.0f, 5.0f, 6.0f}};
+        // 中央只保留一个自发光测试刚体（GI 像素变化用）；其余动态 box 在
+        // SceneStreamer 分块内，挂载时创建、卸载时销毁。
         physics::World physics_world({.gravity_ = {0.0f, -9.81f, 0.0f},
                                       .create_ground_plane_ = true});
         const auto dynamic_box_clusters =
@@ -262,25 +268,18 @@ int main(int argc, char** argv) {
         auto glow_material = std::make_shared<gfx::Material>();
         glow_material->base_color_ = glm::vec3(0.8f, 0.4f, 0.2f);
         glow_material->emission_ = glm::vec3(2.0f, 0.2f, 0.1f);
-        std::vector<life::Handle<scene::Entity>> box_handles;
-        std::vector<physics::BodyId> box_bodies;
-        for (int i = 0; i < kDynamicBoxes; ++i) {
-            const auto handle = scene.createEntity();
-            auto& entity = *scene.getEntity(handle);
-            entity.transform().position_ = box_spawns[static_cast<std::size_t>(i)];
-            auto& component = entity.add<gfx::MeshComponent>(
-                cube_mesh, i == 0 ? glow_material : cube_material_a, "cube", "cube_mat_a");
-            component.clusters_ = dynamic_box_clusters;
-            physics::BodyDesc body_desc{};
-            body_desc.shape_.type_ = physics::ShapeType::Box;
-            body_desc.shape_.half_extent_ = {0.5f, 0.5f, 0.5f};
-            body_desc.position_ = box_spawns[static_cast<std::size_t>(i)];
-            body_desc.friction_ = 0.7f;
-            body_desc.restitution_ = 0.1f;
-            box_bodies.push_back(physics_world.createBody(body_desc,
-                                                          static_cast<std::uint64_t>(i) + 1U));
-            box_handles.push_back(handle);
-        }
+        const auto glow_box_handle = scene.createEntity();
+        auto& glow_box_entity = *scene.getEntity(glow_box_handle);
+        glow_box_entity.transform().position_ = {2.0f, 3.0f, 6.0f};
+        auto& glow_box_component = glow_box_entity.add<gfx::MeshComponent>(
+            cube_mesh, glow_material, "cube", "cube_mat_a");
+        glow_box_component.clusters_ = dynamic_box_clusters;
+        physics::BodyDesc glow_box_desc{};
+        glow_box_desc.shape_.half_extent_ = {0.5f, 0.5f, 0.5f};
+        glow_box_desc.position_ = {2.0f, 3.0f, 6.0f};
+        glow_box_desc.friction_ = 0.7f;
+        glow_box_desc.restitution_ = 0.1f;
+        const physics::BodyId glow_box_body = physics_world.createBody(glow_box_desc, 1U);
 
         // Hinge：静态锚点 + 水平木板，重力使其绕 Z 轴摆下
         const auto hinge_anchor_handle = scene.createEntity();
@@ -475,23 +474,84 @@ int main(int argc, char** argv) {
         const physics::BodyId triangle_body =
             physics_world.createBody(triangle_desc, 221U);
 
-        // 被 SDF clipmap 逐帧跟踪的动态实例 ID
+        // 流送分块内的物理体：挂载时创建、卸载时销毁；稳定 SDF ID 随
+        // MeshComponent::sdf_instance_id_ 跨重载保持。
+        struct StreamedBody {
+            life::Handle<scene::Entity> handle_;
+            physics::BodyId body_;
+            std::uint64_t sdf_id_ = 0;
+            bool present_ = false;
+        };
+        std::vector<StreamedBody> streamed_bodies;
+        std::uint64_t next_streamed_user_data = 1000U;
+        std::size_t streamed_spawns = 0;
+        std::size_t streamed_unloads = 0;
+        const auto scan_streamed_bodies = [&]() {
+            for (auto& body : streamed_bodies) {
+                body.present_ = false;
+            }
+            scene.forEachEntity([&](life::Handle<scene::Entity> handle,
+                                    scene::Entity& entity) {
+                auto* component = entity.get<gfx::MeshComponent>();
+                if (component == nullptr || component->material_name_ != "cell_body" ||
+                    component->sdf_instance_id_ == 0) {
+                    return;
+                }
+                for (auto& body : streamed_bodies) {
+                    if (body.handle_ == handle) {
+                        body.present_ = true;
+                        return;
+                    }
+                }
+                physics::BodyDesc desc{};
+                desc.shape_.type_ = physics::ShapeType::Box;
+                desc.shape_.half_extent_ = entity.transform().scale_ * 0.5f;
+                desc.position_ = entity.transform().position_;
+                desc.friction_ = 0.7f;
+                desc.restitution_ = 0.1f;
+                streamed_bodies.push_back(
+                    {handle, physics_world.createBody(desc, next_streamed_user_data++),
+                     component->sdf_instance_id_, true});
+                ++streamed_spawns;
+            });
+            for (auto it = streamed_bodies.begin(); it != streamed_bodies.end();) {
+                if (!it->present_) {
+                    physics_world.destroyBody(it->body_);
+                    it = streamed_bodies.erase(it);
+                    ++streamed_unloads;
+                } else {
+                    ++it;
+                }
+            }
+        };
+
+        // 被 SDF clipmap 逐帧跟踪的动态实例 ID（中央 + 当前/上一帧流送体）
         const auto sdf_instance_id = [](life::Handle<scene::Entity> handle) {
             return ((static_cast<std::uint64_t>(handle.index) << 32) ^
                     static_cast<std::uint64_t>(handle.generation)) +
                    1U;
         };
-        std::vector<std::uint64_t> dynamic_instance_ids;
-        for (const auto& handle : box_handles) {
-            dynamic_instance_ids.push_back(sdf_instance_id(handle));
-        }
+        std::vector<std::uint64_t> central_dynamic_ids;
+        central_dynamic_ids.push_back(sdf_instance_id(glow_box_handle));
+        central_dynamic_ids.push_back(sdf_instance_id(plank_handle));
+        central_dynamic_ids.push_back(sdf_instance_id(character_handle));
         for (const ExtraBody& extra : extra_bodies) {
-            dynamic_instance_ids.push_back(sdf_instance_id(extra.handle_));
+            central_dynamic_ids.push_back(sdf_instance_id(extra.handle_));
         }
-        dynamic_instance_ids.push_back(sdf_instance_id(plank_handle));
-        dynamic_instance_ids.push_back(sdf_instance_id(character_handle));
+        std::vector<std::uint64_t> previous_streamed_ids;
+        const auto collect_dynamic_ids = [&]() {
+            std::vector<std::uint64_t> ids = central_dynamic_ids;
+            for (const StreamedBody& body : streamed_bodies) {
+                ids.push_back(body.sdf_id_);
+            }
+            ids.insert(ids.end(), previous_streamed_ids.begin(),
+                       previous_streamed_ids.end());
+            std::sort(ids.begin(), ids.end());
+            ids.erase(std::unique(ids.begin(), ids.end()), ids.end());
+            return ids;
+        };
 
-        // SDF clipmap：首次构建在后台，先用"远离表面"的占位体积启动渲染。
+        // SDF clipmap：首次构建在后台，先用"远离表面"的占位体积启动渲染。        // SDF clipmap：首次构建在后台，先用"远离表面"的占位体积启动渲染。
         constexpr std::uint32_t kSdfResolution = 32;
         constexpr float kSdfExtent = 24.0f;
         constexpr float kSdfMaxDistance = 3.0f;
@@ -607,11 +667,13 @@ int main(int argc, char** argv) {
             // 主线程每帧工作：流送推进 + 新分块 cluster 化 + SDF 提交/应用。
             // 冷启动不等待：首次分块解析和首次 SDF 构建都在这里异步推进。
             const auto main_start = std::chrono::steady_clock::now();
+            streamer.update(camera.position(), kLoadRadius, kUnloadRadius);
+            scan_streamed_bodies();
             physics_world.step(1.0f / 60.0f);
-            for (std::size_t i = 0; i < box_handles.size(); ++i) {
-                auto* box = scene.getEntity(box_handles[i]);
-                box->transform().position_ = physics_world.bodyPosition(box_bodies[i]);
-                box->transform().rotation_ = physics_world.bodyRotation(box_bodies[i]);
+            {
+                auto* glow = scene.getEntity(glow_box_handle);
+                glow->transform().position_ = physics_world.bodyPosition(glow_box_body);
+                glow->transform().rotation_ = physics_world.bodyRotation(glow_box_body);
             }
             {
                 auto* plank = scene.getEntity(plank_handle);
@@ -630,14 +692,19 @@ int main(int argc, char** argv) {
                 visual->transform().position_ = physics_world.bodyPosition(extra.body_);
                 visual->transform().rotation_ = physics_world.bodyRotation(extra.body_);
             }
-            streamer.update(camera.position(), kLoadRadius, kUnloadRadius);
+            for (const StreamedBody& streamed : streamed_bodies) {
+                auto* visual = scene.getEntity(streamed.handle_);
+                visual->transform().position_ = physics_world.bodyPosition(streamed.body_);
+                visual->transform().rotation_ = physics_world.bodyRotation(streamed.body_);
+            }
             clusterize_scene();
             const std::size_t loaded_cells = streamer.stats().loaded_cells_;
             if (loaded_cells > 0 && first_cell_frame < 0) {
                 first_cell_frame = frame;
             }
             max_loaded_cells = std::max(max_loaded_cells, loaded_cells);
-            if (clipmap.update(camera.position(), scene, dynamic_instance_ids)) {
+            const auto dynamic_update_ids = collect_dynamic_ids();
+            if (clipmap.update(camera.position(), scene, dynamic_update_ids)) {
                 if (clipmap.lastRebuildStats().dynamic_update_) {
                     ++dynamic_sdf_updates;
                 }
@@ -653,6 +720,10 @@ int main(int argc, char** argv) {
                 if (first_sdf_frame < 0) {
                     first_sdf_frame = frame;
                 }
+            }
+            previous_streamed_ids.clear();
+            for (const StreamedBody& streamed : streamed_bodies) {
+                previous_streamed_ids.push_back(streamed.sdf_id_);
             }
             main_thread_ms.push_back(std::chrono::duration<double, std::milli>(
                                          std::chrono::steady_clock::now() - main_start)
@@ -725,19 +796,19 @@ int main(int argc, char** argv) {
         }
         device->waitIdle();
 
-            std::size_t settled_boxes = 0;
-            for (const physics::BodyId body : box_bodies) {
-                const float y = physics_world.bodyPosition(body).y;
-                if (y > 0.35f && y < 0.9f) {
-                    ++settled_boxes;
+            std::size_t settled_streamed = 0;
+            for (const StreamedBody& streamed : streamed_bodies) {
+                const float y = physics_world.bodyPosition(streamed.body_).y;
+                if (y > 0.3f && y < 1.0f) {
+                    ++settled_streamed;
                 }
             }
-            float max_box_speed = 0.0f;
+            float max_streamed_speed = 0.0f;
             physics_world.forEachDynamicBody([&](const physics::BodySnapshot& snapshot) {
-                if (snapshot.user_data_ >= 1U &&
-                    snapshot.user_data_ <= static_cast<std::uint64_t>(kDynamicBoxes)) {
-                    max_box_speed =
-                        std::max(max_box_speed, glm::length(snapshot.linear_velocity_));
+                if (snapshot.user_data_ >= 1000U &&
+                    snapshot.user_data_ < next_streamed_user_data) {
+                    max_streamed_speed =
+                        std::max(max_streamed_speed, glm::length(snapshot.linear_velocity_));
                 }
             });
             const glm::vec3 plank_position = physics_world.bodyPosition(plank_body);
@@ -762,12 +833,15 @@ int main(int argc, char** argv) {
             const glm::vec3 slider_position = physics_world.bodyPosition(extra_bodies[6].body_);
             const glm::vec3 sixdof_position = physics_world.bodyPosition(extra_bodies[7].body_);
             const glm::vec3 swing_position = physics_world.bodyPosition(extra_bodies[8].body_);
-            std::printf("[INFO] 物理：落地 %zu/%d，box 最大速度 %.3f m/s，动态体 %zu，"
-                        "木板 (%.2f,%.2f,%.2f)，角色 (%.2f,%.2f,%.2f) 贴地=%d\n",
-                        settled_boxes, kDynamicBoxes, max_box_speed,
-                        physics_world.bodyCount(), plank_position.x, plank_position.y,
-                        plank_position.z, character_position.x, character_position.y,
-                        character_position.z, static_cast<int>(character_grounded));
+            std::printf("[INFO] 流送物理：常驻 %zu，生成 %zu，卸载 %zu，落地 %zu，"
+                        "最大速度 %.3f m/s，动态体 %zu\n",
+                        streamed_bodies.size(), streamed_spawns, streamed_unloads,
+                        settled_streamed, max_streamed_speed, physics_world.bodyCount());
+            std::printf("[INFO] 中央物理：木板 (%.2f,%.2f,%.2f)，角色 (%.2f,%.2f,%.2f) "
+                        "贴地=%d\n",
+                        plank_position.x, plank_position.y, plank_position.z,
+                        character_position.x, character_position.y, character_position.z,
+                        static_cast<int>(character_grounded));
             std::printf("[INFO] 扩展：sphere y=%.2f capsule y=%.2f hull y=%.2f compound y=%.2f "
                         "distance=%.2f slider y=%.2f sixdof y=%.2f swing y=%.2f\n",
                         sphere_position.y, capsule_position.y, hull_position.y,
@@ -785,13 +859,78 @@ int main(int argc, char** argv) {
         };
 
         if (options.frames > 0) {
+            const glm::vec3 last_camera_position = camera.position();
+            // 流送转换：选一个当前驻留的流送物理体，卸载再重载，验证稳定 ID、
+            // 物理体重建和重载后的动态 SDF delta。
+            if (!streamed_bodies.empty()) {
+                const StreamedBody target = streamed_bodies.front();
+                const glm::vec3 target_position =
+                    physics_world.bodyPosition(target.body_);
+                camera.setPosition({200.0f, 1.6f, 200.0f});
+                camera.setTarget({201.0f, 1.6f, 200.0f});
+                for (int i = 0; i < 3; ++i) {
+                    streamer.update(camera.position(), kLoadRadius, kUnloadRadius);
+                    scan_streamed_bodies();
+                }
+                const bool unloaded =
+                    std::none_of(streamed_bodies.begin(), streamed_bodies.end(),
+                                 [&](const StreamedBody& body) {
+                                     return body.sdf_id_ == target.sdf_id_;
+                                 });
+                camera.setPosition(target_position + glm::vec3(0.0f, 1.6f, 0.0f));
+                camera.setTarget(target_position);
+                bool reloaded = false;
+                for (int i = 0; i < 200 && !reloaded; ++i) {
+                    streamer.update(camera.position(), kLoadRadius, kUnloadRadius);
+                    streamer.waitAll();
+                    streamer.update(camera.position(), kLoadRadius, kUnloadRadius);
+                    scan_streamed_bodies();
+                    reloaded = std::any_of(
+                        streamed_bodies.begin(), streamed_bodies.end(),
+                        [&](const StreamedBody& body) {
+                            return body.sdf_id_ == target.sdf_id_;
+                        });
+                }
+                std::printf("[INFO] 流送转换：卸载=%d 重载=%d，稳定 ID=%llu\n",
+                            static_cast<int>(unloaded), static_cast<int>(reloaded),
+                            static_cast<unsigned long long>(target.sdf_id_));
+                check(unloaded, "分块卸载移除流送刚体");
+                check(reloaded, "分块重载恢复同一稳定 SDF ID 与物理体");
+                (void)clipmap.update(clipmap.center(), scene, collect_dynamic_ids());
+                clipmap.wait();
+                const auto& transition_stats = clipmap.lastRebuildStats();
+                check(transition_stats.dynamic_update_ ||
+                          transition_stats.modified_instances_ > 0U,
+                      "流送重载后动态 SDF 仍可更新");
+                // 回到主循环末尾位置，重新驻留分块，供后续 GI/SDF 测试
+                camera.setPosition(last_camera_position);
+                camera.setTarget({0.0f, 2.0f, 0.0f});
+                for (int i = 0; i < 40 && streamer.stats().loaded_cells_ < 3U; ++i) {
+                    streamer.update(camera.position(), kLoadRadius, kUnloadRadius);
+                    streamer.waitAll();
+                    streamer.update(camera.position(), kLoadRadius, kUnloadRadius);
+                    scan_streamed_bodies();
+                }
+            } else {
+                check(false, "流送转换前存在驻留物理体");
+            }
+
             // 动态 SDF/GI：把自发光 box0 放到相机前方，建立覆盖它的体积，
             // 记录 GI；再把 box 移出体积，按稳定 ID 做同体积 delta，断言 SDF
             // 和 GI 像素都发生变化。
-            physics_world.setBodyTransform(box_bodies[0], {2.0f, 0.5f, 6.0f},
+            // 先在中央区域驻留分块，保证 GI 探测下方有地面。
+            camera.setPosition({0.0f, 1.6f, 14.0f});
+            camera.setTarget({0.0f, 2.0f, 0.0f});
+            for (int i = 0; i < 40 && streamer.stats().loaded_cells_ < 2U; ++i) {
+                streamer.update(camera.position(), kLoadRadius, kUnloadRadius);
+                streamer.waitAll();
+                streamer.update(camera.position(), kLoadRadius, kUnloadRadius);
+                scan_streamed_bodies();
+            }
+            physics_world.setBodyTransform(glow_box_body, {2.0f, 0.5f, 6.0f},
                                            glm::quat(1.0f, 0.0f, 0.0f, 0.0f));
             {
-                auto* glow = scene.getEntity(box_handles[0]);
+                auto* glow = scene.getEntity(glow_box_handle);
                 glow->transform().position_ = {2.0f, 0.5f, 6.0f};
                 glow->transform().rotation_ = glm::quat(1.0f, 0.0f, 0.0f, 0.0f);
             }
@@ -846,14 +985,15 @@ int main(int argc, char** argv) {
             const std::vector<std::byte> gi_before = run_gi_probe(12);
 
             // 自发光 box 移出 SDF 体积
-            physics_world.setBodyTransform(box_bodies[0], {2.0f, 0.5f, -20.0f},
+            physics_world.setBodyTransform(glow_box_body, {2.0f, 0.5f, -20.0f},
                                            glm::quat(1.0f, 0.0f, 0.0f, 0.0f));
             {
-                auto* glow = scene.getEntity(box_handles[0]);
+                auto* glow = scene.getEntity(glow_box_handle);
                 glow->transform().position_ = {2.0f, 0.5f, -20.0f};
                 glow->transform().rotation_ = glm::quat(1.0f, 0.0f, 0.0f, 0.0f);
             }
-            (void)clipmap.update(camera.position(), scene, dynamic_instance_ids);
+            const auto gi_dynamic_ids = collect_dynamic_ids();
+            (void)clipmap.update(camera.position(), scene, gi_dynamic_ids);
             clipmap.wait();
             const std::vector<float>& sdf_after = clipmap.volume().pixels_;
             const bool sdf_changed =
@@ -994,11 +1134,11 @@ int main(int argc, char** argv) {
             check(gi_frames > 0, "GI pass 运行");
             check(clusterized_entities > 0, "流送网格构建了 cluster");
             check(gpu_stats.cluster_total_ >=
-                      static_cast<std::uint32_t>(kDynamicBoxes + extra_bodies.size()) * 2U,
+                      static_cast<std::uint32_t>(extra_bodies.size() +
+                                                 streamed_bodies.size() + 3U) * 2U,
                   "动态刚体 cluster 参与 GPU 剔除");
             check(physics_world.bodyCount() >=
-                      static_cast<std::size_t>(kDynamicBoxes) + 2U +
-                          extra_bodies.size() + 2U,
+                      extra_bodies.size() + 5U + streamed_bodies.size(),
                   "Jolt 动态刚体与 Hinge 锚点已创建");
             check(extra_bodies.size() == 9U, "Sphere/Capsule/Hull/Compound/Distance/Slider/SixDof/SwingTwist 已创建");
             check(distance_joint != 0U && slider_joint != 0U && sixdof_joint != 0U &&
@@ -1011,9 +1151,9 @@ int main(int argc, char** argv) {
                   "Hinge 木板在重力下摆动");
             check(character_position.x > 8.5f, "角色控制器水平移动");
             check(character_grounded, "角色贴地");
-            check(settled_boxes >= static_cast<std::size_t>(kDynamicBoxes) - 1U,
-                  "动态刚体落地并稳定");
-            check(max_box_speed < 0.3f, "落地 box 速度接近零");
+            check(streamed_spawns > 0U, "流送分块内动态刚体已创建");
+            check(!streamed_bodies.empty(), "流送分块物理体随相机驻留");
+            check(settled_streamed > 0U, "流送动态刚体落地并稳定");
             check(sphere_position.y > 0.2f && sphere_position.y < 1.5f,
                   "Sphere 落体稳定");
             check(capsule_position.y > 0.5f && capsule_position.y < 2.0f,

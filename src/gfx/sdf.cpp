@@ -1163,9 +1163,12 @@ std::vector<SdfMeshInstance> collectSceneSdfInstances(const scene::Scene& scene)
         if (component == nullptr || component->mesh_ == nullptr) {
             return;
         }
-        std::uint64_t entity_id = (static_cast<std::uint64_t>(handle.index) << 32) ^
-                                  static_cast<std::uint64_t>(handle.generation);
-        ++entity_id;  // 0 保留为"未提供 ID"
+        std::uint64_t entity_id =
+            component->sdf_instance_id_ != 0
+                ? component->sdf_instance_id_
+                : (((static_cast<std::uint64_t>(handle.index) << 32) ^
+                    static_cast<std::uint64_t>(handle.generation)) +
+                   1U);  // 0 保留为"未提供 ID"
         if (!component->submeshes_.empty()) {
             for (std::size_t submesh_index = 0;
                  submesh_index < component->submeshes_.size(); ++submesh_index) {
