@@ -985,9 +985,11 @@ int main() {
                     static_cast<int>(pixels[index * 4U + 1U]),  // G
                     static_cast<int>(pixels[index * 4U + 2U])}; // B
             };
-            renderer.setWorldGi(cache_gi.worldGiTexture(), cache_min, cache_max - cache_min);
+            renderer.setWorldGi(cache_gi.worldGiTexture(), cache_gi.worldGiBoundsMin(),
+                                cache_gi.worldGiBoundsSize());
             const auto cached_lit = render_floor_once();
-            renderer.setWorldGi(nullptr, cache_min, cache_max - cache_min);
+            renderer.setWorldGi(nullptr, cache_gi.worldGiBoundsMin(),
+                                cache_gi.worldGiBoundsSize());
             const auto cached_unlit = render_floor_once();
             std::printf("[INFO] 世界 GI 像素：缓存 R=%d G=%d B=%d；无缓存 R=%d G=%d B=%d\n",
                         cached_lit[0], cached_lit[1], cached_lit[2], cached_unlit[0],

@@ -813,7 +813,7 @@ int main(int argc, char** argv) {
 
             rhi::CommandList& commands = device->commandList();
             renderer.setWorldGi(world_gi_enabled ? gi_pass.worldGiTexture() : nullptr,
-                                sdf_bounds_min, sdf_bounds_size);
+                                gi_pass.worldGiBoundsMin(), gi_pass.worldGiBoundsSize());
             renderer.setGiTexture(gi_enabled && gi_pass.frameIndex() > 0 ? &gi_pass.result()
                                                                         : nullptr);
             renderer.renderShadow(commands, scene, camera);

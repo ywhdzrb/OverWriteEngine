@@ -97,7 +97,6 @@ private:
     void createTargets();
     void createPipelines(std::string_view shader_dir);
     void renderWorldGi(rhi::CommandList& commands, rhi::Texture& depth,
-                       const glm::vec3& bounds_min, const glm::vec3& bounds_size,
                        const glm::mat4& view_projection);
     [[nodiscard]] std::uint32_t frameSlotCount() const noexcept;
 
@@ -122,9 +121,10 @@ private:
     std::unique_ptr<rhi::Pipeline> world_store_pipeline_;
     std::vector<std::unique_ptr<rhi::Buffer>> world_voxel_buffers_;
     std::vector<std::shared_ptr<Texture>> world_gi_textures_;
-    glm::vec3 world_gi_min_{0.0f};
-    glm::vec3 world_gi_size_{1.0f};
-    std::uint32_t world_gi_resolution_ = 32;
+    // 固定世界包围盒：不随 SDF clipmap 重心移动，避免采样到旧 bounds 的缓存
+    glm::vec3 world_gi_min_{-64.0f, -8.0f, -64.0f};
+    glm::vec3 world_gi_size_{128.0f, 64.0f, 128.0f};
+    std::uint32_t world_gi_resolution_ = 64;
     float intensity_ = 1.0f;
     bool reprojection_enabled_ = true;
     std::uint32_t bounce_count_ = 3;

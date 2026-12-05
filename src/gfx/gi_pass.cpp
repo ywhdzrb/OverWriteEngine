@@ -187,7 +187,6 @@ void GiPass::createPipelines(std::string_view shader_dir) {
 }
 
 void GiPass::renderWorldGi(rhi::CommandList& commands, rhi::Texture& depth,
-                           const glm::vec3& bounds_min, const glm::vec3& bounds_size,
                            const glm::mat4& view_projection) {
     if (world_voxel_pipeline_ == nullptr || world_store_pipeline_ == nullptr ||
         world_gi_textures_.empty()) {
@@ -199,8 +198,6 @@ void GiPass::renderWorldGi(rhi::CommandList& commands, rhi::Texture& depth,
         world_gi_textures_[frame_slot] == nullptr) {
         return;
     }
-    world_gi_min_ = bounds_min;
-    world_gi_size_ = bounds_size;
     const std::uint32_t groups_x = (extent_.width_ + 7U) / 8U;
     const std::uint32_t groups_y = (extent_.height_ + 7U) / 8U;
 
@@ -208,8 +205,8 @@ void GiPass::renderWorldGi(rhi::CommandList& commands, rhi::Texture& depth,
     commands.computeBarrier();
     WorldVoxelPush voxel_push{};
     voxel_push.inv_view_projection_ = glm::inverse(view_projection);
-    voxel_push.bounds_min_ = glm::vec4(bounds_min, 0.0f);
-    voxel_push.bounds_size_ = glm::vec4(bounds_size, 0.0f);
+    voxel_push.bounds_min_ = glm::vec4(world_gi_min_, 0.0f);
+    voxel_push.bounds_size_ = glm::vec4(world_gi_size_, 0.0f);
     voxel_push.extent_ = {extent_.width_, extent_.height_};
     voxel_push.resolution_ = world_gi_resolution_;
     commands.bindComputePipeline(*world_voxel_pipeline_);
@@ -314,7 +311,7 @@ void GiPass::render(rhi::CommandList& commands, rhi::Texture& depth, rhi::Textur
     }
 
     history_ = output;
-    renderWorldGi(commands, depth, sdf_bounds_min, sdf_bounds_size, view_projection);
+    renderWorldGi(commands, depth, view_projection);
     previous_view_projection_ = view_projection;
     has_previous_ = true;
     ++frame_index_;

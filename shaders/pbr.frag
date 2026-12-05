@@ -306,7 +306,10 @@ void main() {
         all(lessThanEqual(world_gi_uv, vec3(1.0)))) {
         world_gi = texture(world_gi_texture, world_gi_uv).rgb;
     }
-    const vec3 cached_gi = max(accumulated_gi, world_gi);
+    // 屏幕 GI 有效时优先用它；世界缓存只作为屏幕 GI 缺失时的回退，
+    // 避免旧世界体素的残留 GI 长期覆盖当前光照
+    const vec3 cached_gi =
+        dot(accumulated_gi, vec3(0.3333)) > 0.002 ? accumulated_gi : world_gi;
     vec3 ambient_diffuse = albedo * (irradiance +
                                      sdf_indirect * frame.ambient_color.rgb * 0.6 *
                                          frame.gi_params.x +
