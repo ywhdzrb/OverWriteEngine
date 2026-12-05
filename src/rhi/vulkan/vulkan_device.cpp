@@ -977,7 +977,9 @@ private:
         image_info.tiling = VK_IMAGE_TILING_OPTIMAL;
         image_info.usage = depth_
                                ? (VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT |
-                                  VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT)
+                                  VK_IMAGE_USAGE_SAMPLED_BIT |
+                                  VK_IMAGE_USAGE_TRANSFER_SRC_BIT |
+                                  VK_IMAGE_USAGE_TRANSFER_DST_BIT)
                                : (VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT |
                                   VK_IMAGE_USAGE_SAMPLED_BIT |
                                   VK_IMAGE_USAGE_TRANSFER_SRC_BIT |
@@ -1097,7 +1099,7 @@ class VulkanPipeline final : public Pipeline {
 public:
     VulkanPipeline(Context& context, VkFormat color_format, VkSampleCountFlagBits sample_count,
                    VkDescriptorSetLayout set0_layout, VkDescriptorSetLayout set1_layout,
-                   const PipelineDesc& desc)
+                   VkDescriptorSetLayout pass_layout, const PipelineDesc& desc)
         : context_(context) {
         VkShaderModule vertex_module = createShaderModule(desc.vertexShader_);
         VkShaderModule fragment_module = createShaderModule(desc.fragmentShader_);
@@ -1120,14 +1122,15 @@ public:
             push_range.size = desc.pushConstantSize_;
             push_stage_flags_ = push_range.stageFlags;
 
-            // set0 = 帧 UBO；set1..13 = 材质/环境/阴影/探针/splat/自发光/AO/SDF 纹理槽位
-            const VkDescriptorSetLayout layouts[14] = {
+            // set0 = 帧 UBO；set1..13 = 材质/环境/阴影/探针/splat/自发光/AO/SDF 纹理槽位；
+            // set14 = pass 级 UBO（GI 等独立通道）
+            const VkDescriptorSetLayout layouts[15] = {
                 set0_layout, set1_layout, set1_layout, set1_layout, set1_layout,
                 set1_layout, set1_layout, set1_layout, set1_layout, set1_layout,
-                set1_layout, set1_layout, set1_layout, set1_layout};
+                set1_layout, set1_layout, set1_layout, set1_layout, pass_layout};
             VkPipelineLayoutCreateInfo layout_info{};
             layout_info.sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO;
-            layout_info.setLayoutCount = 14;
+            layout_info.setLayoutCount = 15;
             layout_info.pSetLayouts = layouts;
             if (desc.pushConstantSize_ > 0) {
                 layout_info.pushConstantRangeCount = 1;
@@ -1516,6 +1519,27 @@ private:
 
 // ===== 命令录制 =====
 
+// pass 级 uniform 描述符集：内容创建后不可变，析构时归还池
+class VulkanPassUniformSet final : public PassUniformSet {
+public:
+    VulkanPassUniformSet(VkDevice device, VkDescriptorPool pool, VkDescriptorSet set) noexcept
+        : device_(device), pool_(pool), set_(set) {}
+    ~VulkanPassUniformSet() override {
+        if (set_ != VK_NULL_HANDLE && pool_ != VK_NULL_HANDLE) {
+            vkFreeDescriptorSets(device_, pool_, 1, &set_);
+        }
+    }
+    VulkanPassUniformSet(const VulkanPassUniformSet&) = delete;
+    VulkanPassUniformSet& operator=(const VulkanPassUniformSet&) = delete;
+
+    [[nodiscard]] VkDescriptorSet handle() const noexcept { return set_; }
+
+private:
+    VkDevice device_ = VK_NULL_HANDLE;
+    VkDescriptorPool pool_ = VK_NULL_HANDLE;
+    VkDescriptorSet set_ = VK_NULL_HANDLE;
+};
+
 class VulkanCommandList final : public CommandList {
 public:
     void setCommandBuffer(VkCommandBuffer command_buffer, VkDevice device) noexcept {
@@ -1580,6 +1604,16 @@ public:
         }
         vkCmdBindDescriptorSets(command_buffer_, VK_PIPELINE_BIND_POINT_GRAPHICS, current_layout_, 0,
                                 1, &uniform_set_, 1, &last_joint_offset_);
+    }
+
+    void bindPassUniformSet(PassUniformSet& set) override {
+        if (current_layout_ == VK_NULL_HANDLE) {
+            throw std::runtime_error("绑定 pass uniform 集前必须先绑定管线");
+        }
+        auto& vulkan_set = static_cast<VulkanPassUniformSet&>(set);
+        const VkDescriptorSet handle = vulkan_set.handle();
+        vkCmdBindDescriptorSets(command_buffer_, VK_PIPELINE_BIND_POINT_GRAPHICS, current_layout_, 14,
+                                1, &handle, 0, nullptr);
     }
 
     void bindJointBuffer(Buffer& buffer, std::uint32_t offset) override {
@@ -1839,6 +1873,9 @@ public:
         if (texture_layout_ != VK_NULL_HANDLE) {
             vkDestroyDescriptorSetLayout(context_.device(), texture_layout_, nullptr);
         }
+        if (pass_layout_ != VK_NULL_HANDLE) {
+            vkDestroyDescriptorSetLayout(context_.device(), pass_layout_, nullptr);
+        }
         if (uniform_layout_ != VK_NULL_HANDLE) {
             vkDestroyDescriptorSetLayout(context_.device(), uniform_layout_, nullptr);
         }
@@ -2048,7 +2085,8 @@ public:
             desc.color_format_.has_value() ? renderTargetFormat(*desc.color_format_)
                                            : swapchain_.format();
         return std::make_unique<VulkanPipeline>(context_, color_format, swapchain_.sampleCount(),
-                                                uniform_layout_, texture_layout_, desc);
+                                                uniform_layout_, texture_layout_, pass_layout_,
+                                                desc);
     }
 
     [[nodiscard]] std::unique_ptr<Pipeline> createComputePipeline(
@@ -2058,6 +2096,32 @@ public:
 
     [[nodiscard]] std::unique_ptr<Texture> createTexture(const TextureDesc& desc) override {
         return std::make_unique<VulkanTexture>(context_, descriptor_pool_, texture_layout_, desc);
+    }
+
+    [[nodiscard]] std::unique_ptr<PassUniformSet> createPassUniformSet(Buffer& buffer) override {
+        auto& vulkan_buffer = static_cast<VulkanBuffer&>(buffer);
+        VkDescriptorSetAllocateInfo allocate_info{};
+        allocate_info.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO;
+        allocate_info.descriptorPool = descriptor_pool_;
+        allocate_info.descriptorSetCount = 1;
+        allocate_info.pSetLayouts = &pass_layout_;
+        VkDescriptorSet set = VK_NULL_HANDLE;
+        requireSuccess(vkAllocateDescriptorSets(context_.device(), &allocate_info, &set),
+                       "pass 描述符集分配");
+
+        VkDescriptorBufferInfo buffer_info{};
+        buffer_info.buffer = vulkan_buffer.handle();
+        buffer_info.offset = 0;
+        buffer_info.range = vulkan_buffer.size();
+        VkWriteDescriptorSet write{};
+        write.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+        write.dstSet = set;
+        write.dstBinding = 0;
+        write.descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;
+        write.descriptorCount = 1;
+        write.pBufferInfo = &buffer_info;
+        vkUpdateDescriptorSets(context_.device(), 1, &write, 0, nullptr);
+        return std::make_unique<VulkanPassUniformSet>(context_.device(), descriptor_pool_, set);
     }
 
     [[nodiscard]] std::unique_ptr<RenderTarget> createRenderTarget(
@@ -2167,6 +2231,24 @@ private:
                                                    &texture_layout_),
                        "纹理描述符布局创建");
 
+        // set14：pass 级 uniform（GI 等独立通道）。与帧 UBO 分开，
+        // 录制中改写它不会使已绑定 set0 的命令缓冲失效。
+        VkDescriptorSetLayoutBinding pass_binding{};
+        pass_binding.binding = 0;
+        pass_binding.descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;
+        pass_binding.descriptorCount = 1;
+        pass_binding.stageFlags =
+            VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT |
+            VK_SHADER_STAGE_COMPUTE_BIT;
+
+        VkDescriptorSetLayoutCreateInfo pass_info{};
+        pass_info.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO;
+        pass_info.bindingCount = 1;
+        pass_info.pBindings = &pass_binding;
+        requireSuccess(vkCreateDescriptorSetLayout(context_.device(), &pass_info, nullptr,
+                                                   &pass_layout_),
+                       "pass 描述符布局创建");
+
         const VkDescriptorPoolSize pool_sizes[] = {
             {VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 64},
             {VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC, 64},
@@ -2220,6 +2302,7 @@ private:
 
     VkDescriptorSetLayout uniform_layout_ = VK_NULL_HANDLE;
     VkDescriptorSetLayout texture_layout_ = VK_NULL_HANDLE;
+    VkDescriptorSetLayout pass_layout_ = VK_NULL_HANDLE;
     VkDescriptorPool descriptor_pool_ = VK_NULL_HANDLE;
     std::vector<VkDescriptorSet> uniform_sets_;
     std::unique_ptr<VulkanBuffer> default_joint_buffer_;

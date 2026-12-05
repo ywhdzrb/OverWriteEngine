@@ -230,6 +230,18 @@ struct RenderPassDesc {
     ClearColor clear_color_{};
 };
 
+// pass 级 uniform 描述符集（set14）：内容在创建时绑定，之后不可变。
+// 用途：独立通道（GI 等）拥有自己的 uniform，不与帧 UBO 共享描述符集。
+class PassUniformSet {
+public:
+    PassUniformSet() = default;
+    virtual ~PassUniformSet() = default;
+    PassUniformSet(const PassUniformSet&) = delete;
+    PassUniformSet& operator=(const PassUniformSet&) = delete;
+    PassUniformSet(PassUniformSet&&) = delete;
+    PassUniformSet& operator=(PassUniformSet&&) = delete;
+};
+
 // 图形管线（着色器 + 固定功能状态）
 class Pipeline {
 public:
@@ -259,6 +271,9 @@ public:
     virtual void bindIndexBuffer(Buffer& buffer) = 0;
     // set 0 binding 0：帧级 uniform 缓冲（须在 bindPipeline 之后调用）
     virtual void bindUniformBuffer(Buffer& buffer) = 0;
+    // set14：pass 级 uniform 描述符集（GI 后处理等独立通道）。
+    // 描述符集内容创建后不可变，绑定期间可安全录制多个通道。
+    virtual void bindPassUniformSet(PassUniformSet& set) = 0;
     // set 0 binding 1：关节矩阵 uniform 缓冲（动态偏移，GPU 蒙皮用）。
     // offset 必须按设备 uniform 偏移对齐；每角色一个槽位。须在 bindPipeline 之后调用。
     virtual void bindJointBuffer(Buffer& buffer, std::uint32_t offset) = 0;
@@ -386,6 +401,10 @@ public:
     [[nodiscard]] virtual std::unique_ptr<Texture> createTexture(const TextureDesc& desc) = 0;
     [[nodiscard]] virtual std::unique_ptr<RenderTarget> createRenderTarget(
         const RenderTargetDesc& desc) = 0;
+    // 创建 pass 级 uniform 描述符集（set14，绑定给定缓冲；内容创建后不可变）。
+    // buffer 必须晚于描述符集销毁。
+    [[nodiscard]] virtual std::unique_ptr<PassUniformSet> createPassUniformSet(
+        Buffer& buffer) = 0;
 
     // cube 纹理的单个面作为渲染目标（cube 必须 cube_=true；face 0..5）。
     // 面视图只用于渲染附件，不作为可采样纹理绑定。

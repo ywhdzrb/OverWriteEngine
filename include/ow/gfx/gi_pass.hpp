@@ -1,0 +1,88 @@
+// 屏幕空间 SDF GI 通道（Lumen 风格时间累积）。
+// 职责：
+//   - 从场景深度重建可见表面，在场景 SDF 中软光追间接光
+//   - 用上一帧视图投影重投影历史，做时间累积与邻域钳制降噪
+// 约束：
+//   - 必须在场景离屏 pass 结束之后、交换链 pass 开启前调用（内部开启离屏 pass）
+//   - depth 尺寸必须与 extent 一致；SDF 由调用方通过 setSceneSdf 同源提供
+//   - 主线程使用；历史状态跨帧保存，相机瞬移后应调用 resetHistory()
+//   - device 与传入的深度/SDF 纹理必须晚于 GiPass 销毁
+// 依赖：rhi::Device（离屏目标/管线/uniform）、场景深度与 SDF 纹理。
+
+#pragma once
+
+#include <cstdint>
+#include <memory>
+#include <string_view>
+
+#include <glm/glm.hpp>
+
+#include "ow/rhi/rhi.hpp"
+
+namespace ow::gfx {
+
+class GiPass {
+public:
+    // shader_dir 下需存在 fullscreen.vert.spv、gi_screen.frag.spv、gi_reproject.frag.spv
+    GiPass(rhi::Device& device, std::string_view shader_dir, rhi::Extent2D extent);
+    ~GiPass();
+    GiPass(const GiPass&) = delete;
+    GiPass& operator=(const GiPass&) = delete;
+    GiPass(GiPass&&) = delete;
+    GiPass& operator=(GiPass&&) = delete;
+
+    // 尺寸变化时重建 GI 目标并清空历史
+    void resize(const rhi::Extent2D& extent);
+
+    // 间接光强度（写入 GI 输出的缩放，默认 1）
+    void setIntensity(float intensity) noexcept { intensity_ = intensity; }
+    // 关闭后历史按当前 UV 采样（仅用于对比测试/调试）
+    void setReprojectionEnabled(bool enabled) noexcept { reprojection_enabled_ = enabled; }
+    // 清空时间累积（相机瞬移、场景切换后调用）
+    void resetHistory() noexcept;
+
+    // 渲染当前帧 GI 并累积；view_projection 为当前相机矩阵，
+    // sdf_bounds_size 为世界包围盒尺寸（非 max）。
+    void render(rhi::CommandList& commands, rhi::Texture& depth, rhi::Texture& sdf_texture,
+                const glm::vec3& sdf_bounds_min, const glm::vec3& sdf_bounds_size,
+                const glm::mat4& view_projection, const glm::vec3& camera_position);
+
+    // 累积结果（上一次 render 的输出，可直接作为纹理采样）
+    [[nodiscard]] rhi::Texture& result() noexcept;
+    // 当前帧未累积的 GI（调试/测试基线）
+    [[nodiscard]] rhi::Texture& current() noexcept;
+    [[nodiscard]] std::uint32_t frameIndex() const noexcept { return frame_index_; }
+
+private:
+    // 与 gi_screen.frag / gi_reproject.frag 的 GiUniforms 布局一致（std140）
+    struct Uniforms {
+        glm::mat4 inv_view_projection_{1.0f};
+        glm::mat4 prev_view_projection_{1.0f};
+        glm::vec4 sdf_bounds_min_{0.0f};
+        glm::vec4 sdf_bounds_size_{1.0f};
+        glm::vec4 camera_position_{0.0f};
+        glm::vec4 params_{0.0f};
+        glm::vec4 screen_{0.0f};
+    };
+
+    void createTargets();
+    void createPipelines(std::string_view shader_dir);
+
+    rhi::Device& device_;
+    rhi::Extent2D extent_{};
+    std::unique_ptr<rhi::Buffer> uniform_buffer_;
+    std::unique_ptr<rhi::PassUniformSet> uniform_set_;
+    std::unique_ptr<rhi::Pipeline> screen_pipeline_;
+    std::unique_ptr<rhi::Pipeline> reproject_pipeline_;
+    std::unique_ptr<rhi::RenderTarget> current_;
+    std::unique_ptr<rhi::RenderTarget> history_a_;
+    std::unique_ptr<rhi::RenderTarget> history_b_;
+    rhi::RenderTarget* history_ = nullptr;  // 最新累积结果（双缓冲之一）
+    glm::mat4 previous_view_projection_{1.0f};
+    bool has_previous_ = false;
+    std::uint32_t frame_index_ = 0;
+    float intensity_ = 1.0f;
+    bool reprojection_enabled_ = true;
+};
+
+} // namespace ow::gfx

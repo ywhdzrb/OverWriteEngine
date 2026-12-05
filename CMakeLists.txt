@@ -106,6 +106,7 @@ add_library(ow_engine STATIC
     src/gfx/mesh.cpp
     src/gfx/clusterized_mesh.cpp
     src/gfx/sdf.cpp
+    src/gfx/gi_pass.cpp
     src/gfx/gi_temporal.cpp
     src/gfx/skinned_mesh.cpp
     src/gfx/async_assets.cpp
@@ -183,7 +184,8 @@ foreach(shader_file shaders/object.vert shaders/object.frag shaders/skinned.vert
         shaders/software_raster_tile.comp
         shaders/triangle_compact.comp shaders/software_raster_fifo.comp
         shaders/gi_accumulate.comp shaders/mrt_test.frag shaders/gi_scene.frag
-        shaders/clear_counters.comp)
+        shaders/clear_counters.comp shaders/mrt_forward.frag
+        shaders/gi_screen.frag shaders/gi_reproject.frag)
     get_filename_component(shader_name ${shader_file} NAME)
     set(spirv_file ${OW_SHADER_DIR}/${shader_name}.spv)
     add_custom_command(
@@ -391,18 +393,23 @@ target_compile_options(ow_bench_perf PRIVATE ${OW_WARNINGS})
 
 # 单元测试：include(CTest) 提供 BUILD_TESTING 开关（默认开启）
 include(CTest)
+
+# 测试注册：窗口默认隐藏（Window 读取 OW_HIDDEN），避免 ctest 运行时弹窗打扰；
+# 手动运行示例不带该环境变量，窗口正常显示。着色器依赖保证单独构建测试目标时
+# SPIR-V 也被编译。
+function(ow_test NAME)
+    add_test(NAME ${NAME} COMMAND ${ARGN})
+    set_tests_properties(${NAME} PROPERTIES ENVIRONMENT "OW_HIDDEN=1")
+    if(TARGET ${ARGV1})
+        add_dependencies(${ARGV1} ow_shaders)
+    endif()
+endfunction()
+
 if(BUILD_TESTING)
     add_executable(test_log tests/test_log.cpp)
     target_link_libraries(test_log PRIVATE ow_engine)
     target_compile_options(test_log PRIVATE ${OW_WARNINGS})
-    # 测试窗口默认隐藏（Window 读取 OW_HIDDEN），避免 ctest 运行时弹窗打扰；
-# 手动运行示例不带该环境变量，窗口正常显示。
-function(ow_test NAME)
-    add_test(NAME ${NAME} COMMAND ${ARGN})
-    set_tests_properties(${NAME} PROPERTIES ENVIRONMENT "OW_HIDDEN=1")
-endfunction()
-
-ow_test(test_log test_log)
+    ow_test(test_log test_log)
 
     add_executable(test_life tests/test_life.cpp)
     target_link_libraries(test_life PRIVATE ow_engine)
@@ -464,6 +471,22 @@ ow_test(test_log test_log)
     target_compile_definitions(test_mrt PRIVATE
         OW_SHADER_DIR="${OW_SHADER_DIR}"
     )
+    add_executable(test_gi_pass tests/test_gi_pass.cpp)
+    target_link_libraries(test_gi_pass PRIVATE ow_engine)
+    target_compile_options(test_gi_pass PRIVATE ${OW_WARNINGS})
+    target_compile_definitions(test_gi_pass PRIVATE
+        OW_SHADER_DIR="${OW_SHADER_DIR}"
+    )
+    ow_test(test_gi_pass test_gi_pass)
+
+    add_executable(test_mrt_forward tests/test_mrt_forward.cpp)
+    target_link_libraries(test_mrt_forward PRIVATE ow_engine)
+    target_compile_options(test_mrt_forward PRIVATE ${OW_WARNINGS})
+    target_compile_definitions(test_mrt_forward PRIVATE
+        OW_SHADER_DIR="${OW_SHADER_DIR}"
+    )
+    ow_test(test_mrt_forward test_mrt_forward)
+
     ow_test(test_mrt test_mrt)
 
     add_executable(test_gi_accumulation tests/test_gi_accumulation.cpp)
