@@ -461,12 +461,12 @@ int main() {
                 const int after = std::to_integer<int>(with_shadow[i]) +
                                   std::to_integer<int>(with_shadow[i + 1]) +
                                   std::to_integer<int>(with_shadow[i + 2]);
-                if (before > after + 20) {
+                if (after < before - 20) {
                     ++darker;
                 }
                 ++sampled_pixels;
             }
-            check(darker > 0, "阴影使部分像素变暗");
+            check(darker > 0, "阴影使部分物体变暗");
             std::printf("[OK] render_smoke 阴影：变暗像素 %d/%d\n", darker, sampled_pixels);
         }
 

@@ -1363,10 +1363,9 @@ public:
         VkImage image = VK_NULL_HANDLE;
         VkFormat format = VK_FORMAT_UNDEFINED;
         Extent2D extent{};
+        bool is_depth = false;
         if (auto* render_target = dynamic_cast<VulkanRenderTarget*>(&texture)) {
-            if (render_target->isDepth()) {
-                throw std::runtime_error("readTexture 不支持深度目标");
-            }
+            is_depth = render_target->isDepth();
             image = render_target->image();
             format = render_target->format();
             extent = render_target->size();
@@ -1377,12 +1376,19 @@ public:
         } else {
             throw std::runtime_error("未知纹理类型（非 Vulkan 后端资源）");
         }
-        const bool bgra =
-            format == VK_FORMAT_B8G8R8A8_SRGB || format == VK_FORMAT_B8G8R8A8_UNORM;
-        if (!bgra && format != VK_FORMAT_R8G8B8A8_SRGB && format != VK_FORMAT_R8G8B8A8_UNORM) {
+        if (is_depth && format != VK_FORMAT_D32_SFLOAT) {
+            throw std::runtime_error("readTexture 深度读回仅支持 D32_SFLOAT");
+        }
+        const bool bgra = !is_depth &&
+                          (format == VK_FORMAT_B8G8R8A8_SRGB ||
+                           format == VK_FORMAT_B8G8R8A8_UNORM);
+        if (!is_depth && !bgra && format != VK_FORMAT_R8G8B8A8_SRGB &&
+            format != VK_FORMAT_R8G8B8A8_UNORM) {
             throw std::runtime_error("readTexture 仅支持 8 位颜色格式");
         }
 
+        const VkImageAspectFlags aspect =
+            is_depth ? VK_IMAGE_ASPECT_DEPTH_BIT : VK_IMAGE_ASPECT_COLOR_BIT;
         const VkDeviceSize bytes =
             static_cast<VkDeviceSize>(extent.width_) * extent.height_ * 4U;
         RawBuffer staging = createRawBuffer(context_, bytes, VK_BUFFER_USAGE_TRANSFER_DST_BIT,
@@ -1390,18 +1396,18 @@ public:
                                                 VK_MEMORY_PROPERTY_HOST_COHERENT_BIT);
         try {
             submitOnce(context_, [&](VkCommandBuffer commands) {
-                transitionImageLayout(commands, image, VK_IMAGE_ASPECT_COLOR_BIT, 0,
+                transitionImageLayout(commands, image, aspect, 0,
                                       VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
                                       VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
                                       VK_ACCESS_SHADER_READ_BIT, VK_ACCESS_TRANSFER_READ_BIT,
                                       VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
                                       VK_PIPELINE_STAGE_TRANSFER_BIT);
                 VkBufferImageCopy region{};
-                region.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+                region.imageSubresource = {aspect, 0, 0, 1};
                 region.imageExtent = {extent.width_, extent.height_, 1};
                 vkCmdCopyImageToBuffer(commands, image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
                                        staging.buffer_, 1, &region);
-                transitionImageLayout(commands, image, VK_IMAGE_ASPECT_COLOR_BIT, 0,
+                transitionImageLayout(commands, image, aspect, 0,
                                       VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
                                       VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
                                       VK_ACCESS_TRANSFER_READ_BIT, VK_ACCESS_SHADER_READ_BIT,
@@ -1433,6 +1439,10 @@ public:
 
     [[nodiscard]] std::uint32_t frameSlot() const noexcept override {
         return swapchain_.frameSlot();
+    }
+
+    [[nodiscard]] std::uint32_t frameSlotCount() const noexcept override {
+        return static_cast<std::uint32_t>(uniform_sets_.size());
     }
 
     [[nodiscard]] std::uint32_t sampleCount() const noexcept override {
@@ -1576,13 +1586,15 @@ private:
                                               &descriptor_pool_),
                        "描述符池创建");
 
+        // 帧槽数量 = 交换链图像数（每个帧槽需要独立的描述符集）
+        uniform_sets_.resize(swapchain_.imageCount());
         VkDescriptorSetAllocateInfo allocate_info{};
         allocate_info.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO;
         allocate_info.descriptorPool = descriptor_pool_;
         allocate_info.descriptorSetCount = static_cast<std::uint32_t>(uniform_sets_.size());
-        // 注意：pSetLayouts 是数组，每个 set 一个 layout（不能只传单个元素）
-        const VkDescriptorSetLayout uniform_layouts[2] = {uniform_layout_, uniform_layout_};
-        allocate_info.pSetLayouts = uniform_layouts;
+        const std::vector<VkDescriptorSetLayout> uniform_layouts(uniform_sets_.size(),
+                                                                 uniform_layout_);
+        allocate_info.pSetLayouts = uniform_layouts.data();
         requireSuccess(
             vkAllocateDescriptorSets(context_.device(), &allocate_info, uniform_sets_.data()),
             "uniform 描述符分配");
@@ -1613,7 +1625,7 @@ private:
     VkDescriptorSetLayout uniform_layout_ = VK_NULL_HANDLE;
     VkDescriptorSetLayout texture_layout_ = VK_NULL_HANDLE;
     VkDescriptorPool descriptor_pool_ = VK_NULL_HANDLE;
-    std::array<VkDescriptorSet, 2> uniform_sets_{};
+    std::vector<VkDescriptorSet> uniform_sets_;
     std::unique_ptr<VulkanBuffer> default_joint_buffer_;
     bool joint_buffer_bound_ = false;
     bool in_frame_ = false;

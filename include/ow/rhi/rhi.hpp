@@ -294,6 +294,8 @@ public:
 
     // 当前帧槽（0..1）：每帧写入的资源按此索引选副本，避免覆盖在途帧
     [[nodiscard]] virtual std::uint32_t frameSlot() const noexcept = 0;
+    // 帧槽数量（每槽独立 GPU 资源，等于交换链图像数）
+    [[nodiscard]] virtual std::uint32_t frameSlotCount() const noexcept = 0;
 
     // 渲染目标的采样数（MSAA；1 = 关闭）
     [[nodiscard]] virtual std::uint32_t sampleCount() const noexcept {

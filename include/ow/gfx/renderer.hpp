@@ -80,6 +80,11 @@ public:
         return last_stats_;
     }
 
+    // 阴影深度图（调试/自动化测试读回用；可能为空）
+    [[nodiscard]] rhi::RenderTarget* shadowTarget() const noexcept {
+        return shadow_target_.get();
+    }
+
     // 最近一帧的级联光源矩阵（含图集映射；调试/热重载验证用）
     [[nodiscard]] const std::array<glm::mat4, 4>& cascadeMatrices() const noexcept {
         return cascade_matrices_;
@@ -205,7 +210,7 @@ private:
 
     rhi::Device& device_;
     std::array<PipelineSet, 3> pipelines_{};
-    std::array<std::unique_ptr<rhi::Buffer>, 2> frame_uniforms_;
+    std::vector<std::unique_ptr<rhi::Buffer>> frame_uniforms_;
     std::shared_ptr<Texture> white_texture_;
     std::shared_ptr<Texture> normal_texture_;
     std::shared_ptr<Texture> orm_texture_;
@@ -214,7 +219,7 @@ private:
     std::unique_ptr<rhi::RenderTarget> shadow_target_;
     std::unique_ptr<rhi::Pipeline> shadow_pipeline_;
     std::unique_ptr<rhi::Pipeline> sky_pipeline_;
-    std::array<std::unique_ptr<rhi::Buffer>, 2> skinned_joint_buffers_;
+    std::vector<std::unique_ptr<rhi::Buffer>> skinned_joint_buffers_;
     std::unique_ptr<rhi::Pipeline> skinned_pipeline_;
     std::unique_ptr<rhi::Pipeline> skinned_pipeline_double_;
     std::unique_ptr<rhi::Pipeline> skinned_transparent_;
@@ -223,12 +228,12 @@ private:
     std::unique_ptr<rhi::Pipeline> skinned_instanced_double_;
     std::unique_ptr<rhi::Pipeline> skinned_pbr_;
     std::unique_ptr<rhi::Pipeline> skinned_pbr_double_;
-    std::array<std::unique_ptr<rhi::Buffer>, 2> skinned_instance_buffers_;
+    std::vector<std::unique_ptr<rhi::Buffer>> skinned_instance_buffers_;
     std::uint32_t skinned_instance_capacity_ = 0;
     std::vector<glm::mat4> skinned_instance_matrices_;
     std::unique_ptr<rhi::Pipeline> skinned_shadow_pipeline_;
     std::unique_ptr<rhi::Pipeline> shadow_instanced_pipeline_;
-    std::array<std::unique_ptr<rhi::Buffer>, 2> shadow_instance_buffers_;
+    std::vector<std::unique_ptr<rhi::Buffer>> shadow_instance_buffers_;
     std::uint32_t shadow_instance_capacity_ = 0;
     std::vector<glm::mat4> shadow_instance_matrices_;
     std::vector<InstanceKey> shadow_instance_keys_;
@@ -262,7 +267,7 @@ private:
     // 实例化：每帧分组、实例矩阵缓冲（帧槽双缓冲，按需扩容）
     static constexpr std::uint32_t kInstanceCapacityInitial = 8192;
     std::array<InstancedPipelineSet, 3> instanced_pipelines_{};
-    std::array<std::unique_ptr<rhi::Buffer>, 2> instance_buffers_;
+    std::vector<std::unique_ptr<rhi::Buffer>> instance_buffers_;
     std::uint32_t instance_capacity_ = 0;
     std::vector<InstanceKey> instance_keys_;
     std::vector<InstanceGroup> instance_groups_;
@@ -271,7 +276,7 @@ private:
     bool instancing_enabled_ = true;
 
     // 透明实例化：独立实例缓冲（组内按距离降序，近似保持从远到近）
-    std::array<std::unique_ptr<rhi::Buffer>, 2> transparent_instance_buffers_;
+    std::vector<std::unique_ptr<rhi::Buffer>> transparent_instance_buffers_;
     std::uint32_t transparent_instance_capacity_ = 0;
     std::vector<InstanceKey> transparent_instance_keys_;
     std::vector<InstanceGroup> transparent_instance_groups_;

@@ -43,6 +43,14 @@ std::vector<std::byte> readBinaryFile(const std::string& path) {
 Renderer::Renderer(rhi::Device& device, std::string_view shader_dir,
                    std::optional<rhi::RenderTargetFormat> scene_format)
     : device_(device), scene_format_(scene_format) {
+    // 帧槽资源数量必须与交换链图像数一致（每槽独立 UBO/实例缓冲）
+    const std::uint32_t frame_slots = device_.frameSlotCount();
+    frame_uniforms_.resize(frame_slots);
+    skinned_joint_buffers_.resize(frame_slots);
+    instance_buffers_.resize(frame_slots);
+    transparent_instance_buffers_.resize(frame_slots);
+    skinned_instance_buffers_.resize(frame_slots);
+    shadow_instance_buffers_.resize(frame_slots);
     createPipelines(device, shader_dir);
     createShadowResources(device, shader_dir);
     white_texture_ = Texture::createSolid(device, glm::vec4{1.0f}, /*srgb=*/false);
