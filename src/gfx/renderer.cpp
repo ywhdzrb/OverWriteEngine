@@ -12,6 +12,7 @@
 #include <fstream>
 #include <map>
 #include <tuple>
+#include <span>
 #include <stdexcept>
 #include <vector>
 
@@ -94,6 +95,19 @@ Renderer::Renderer(rhi::Device& device, std::string_view shader_dir,
 
     ensureInstanceCapacity(kInstanceCapacityInitial);
     ensureTransparentInstanceCapacity(1024);
+    // 虚拟几何间接绘制命令缓冲：每帧槽一份，容量 = 单实体可见 cluster 上限
+    {
+        std::vector<std::byte> placeholder(static_cast<std::size_t>(kClusterIndirectCapacity) *
+                                           sizeof(ClusterIndirectCommand));
+        cluster_indirect_buffers_.resize(device_.frameSlotCount());
+        for (auto& buffer : cluster_indirect_buffers_) {
+            rhi::BufferDesc desc{};
+            desc.usage_ = rhi::BufferUsage::Indirect;
+            desc.data_ = placeholder;
+            desc.dynamic_ = true;
+            buffer = device_.createBuffer(desc);
+        }
+    }
     // 探针 fallback cube：全白 1x1（无 cube 探针时绑定 set7，避免未绑定采样）
     {
         std::vector<std::byte> white_cube(6 * 4, std::byte{255});
@@ -273,13 +287,16 @@ RendererStats Renderer::render(rhi::CommandList& commands, rhi::Extent2D extent,
                 continue;
             }
             DrawItem item{};
-            item.mesh_ = cached.mesh_component_->mesh_.get();
+            const MeshComponent* mesh_component = cached.mesh_component_;
+            item.mesh_ = mesh_component->mesh_.get();
             item.material_ = cached.material_;
             item.model_ = model;
             item.distance_ = distance;
+            if (!mesh_component->clusters_.empty()) {
+                item.cluster_component_ = mesh_component;  // 虚拟几何路径（优先于 LOD）
+            }
             Mesh* second_mesh = nullptr;
-            const MeshComponent* mesh_component = cached.mesh_component_;
-            if (!mesh_component->lod_meshes_.empty()) {
+            if (mesh_component->clusters_.empty() && !mesh_component->lod_meshes_.empty()) {
                 const std::size_t lod =
                     selectLod(mesh_component->lod_max_distances_, item.distance_);
                 if (lod < mesh_component->lod_meshes_.size() &&
@@ -350,11 +367,14 @@ RendererStats Renderer::render(rhi::CommandList& commands, rhi::Extent2D extent,
         item.model_ = entity.transform().matrix();
         // 透明排序用模型原点到相机的距离；对单个网格足够，后续可换成包围盒中心
         item.distance_ = glm::length(glm::vec3(item.model_[3]) - camera_position);
+        if (!mesh_component->clusters_.empty()) {
+            item.cluster_component_ = mesh_component;  // 虚拟几何路径（优先于 LOD）
+        }
         // LOD：按距离选择网格（有 LOD 链时忽略基础网格）。
         // 当前级上限前 15% 距离为过渡带：两级 dither 混合（近级淡出/远级淡入），
         // 过渡 item 带唯一 tag，无法参与实例化合批（实例化无法逐实例 dither）
         Mesh* second_mesh = nullptr;
-        if (!mesh_component->lod_meshes_.empty()) {
+        if (mesh_component->clusters_.empty() && !mesh_component->lod_meshes_.empty()) {
             const std::size_t lod = selectLod(mesh_component->lod_max_distances_, item.distance_);
             if (lod < mesh_component->lod_meshes_.size() &&
                 mesh_component->lod_meshes_[lod] != nullptr) {
@@ -447,6 +467,9 @@ RendererStats Renderer::render(rhi::CommandList& commands, rhi::Extent2D extent,
                 continue;
             }
             const DrawItem& item = opaque_items_[item_index];
+            if (item.cluster_component_ != nullptr) {
+                continue;  // 虚拟几何阶段 1 不参与 Toon 描边
+            }
             if (item.material_->shading_ != ShadingModel::Toon) {
                 continue;
             }
@@ -478,6 +501,9 @@ RendererStats Renderer::render(rhi::CommandList& commands, rhi::Extent2D extent,
             continue;
         }
         const DrawItem& item = opaque_items_[item_index];
+        if (item.cluster_component_ != nullptr) {
+            continue;  // 虚拟几何项走 drawClusterItems
+        }
         if (!opaque_bound || item.material_->shading_ != opaque_model ||
             item.material_->double_sided_ != opaque_double_sided) {
             opaque_model = item.material_->shading_;
@@ -489,6 +515,9 @@ RendererStats Renderer::render(rhi::CommandList& commands, rhi::Extent2D extent,
         ++stats.draw_calls_;
         ++stats.opaque_;
     }
+
+    // 虚拟几何：逐 cluster 视锥剔除 + 间接绘制（不透明，阶段 1）
+    drawClusterItems(commands, view_frustum, stats);
 
     // 蒙皮不透明：GPU 蒙皮顶点着色，关节矩阵按帧槽上传
     drawSkinnedItems(commands, stats);
@@ -722,6 +751,12 @@ void Renderer::buildInstanceBatches() {
 
     instance_keys_.clear();
     for (const DrawItem& item : opaque_items_) {
+        if (item.cluster_component_ != nullptr) {
+            // 虚拟几何项不参与实例化合批（需逐 cluster 剔除），用唯一 key 占位
+            instance_keys_.push_back(
+                {0, reinterpret_cast<std::uintptr_t>(item.cluster_component_)});
+            continue;
+        }
         instance_keys_.push_back(
             {reinterpret_cast<std::uintptr_t>(item.mesh_),
              reinterpret_cast<std::uintptr_t>(item.material_)});
@@ -1524,6 +1559,81 @@ struct ShadowPushConstants {
 };
 static_assert(sizeof(ShadowPushConstants) == 128, "阴影推送常量必须为 128 字节");
 } // namespace
+
+void Renderer::drawClusterItems(rhi::CommandList& commands, const Frustum& view_frustum,
+                                RendererStats& stats) {
+    rhi::Buffer* indirect = cluster_indirect_buffers_[device_.frameSlot()].get();
+    bool bound = false;
+    ShadingModel bound_model = ShadingModel::Lambert;
+    bool bound_double = false;
+    for (const DrawItem& item : opaque_items_) {
+        if (item.cluster_component_ == nullptr) {
+            continue;
+        }
+        const MeshComponent& component = *item.cluster_component_;
+        if (component.clusters_.empty()) {
+            continue;
+        }
+        // 世界空间缩放（非均匀缩放下取最大轴，包围球保守）
+        const float world_scale =
+            std::max({glm::length(glm::vec3(item.model_[0])),
+                      glm::length(glm::vec3(item.model_[1])),
+                      glm::length(glm::vec3(item.model_[2]))});
+        cluster_commands_.clear();
+        for (const MeshCluster& cluster : component.clusters_) {
+            ++stats.cluster_total_;
+            const glm::vec3 center =
+                glm::vec3(item.model_ * glm::vec4(cluster.bounds_center_, 1.0f));
+            if (!view_frustum.intersectsSphere(center, cluster.bounds_radius_ * world_scale)) {
+                continue;
+            }
+            cluster_commands_.push_back(ClusterIndirectCommand{
+                cluster.index_count_, 1U, cluster.first_index_, 0, 0});
+        }
+        stats.cluster_visible_ += static_cast<std::uint32_t>(cluster_commands_.size());
+        if (cluster_commands_.empty()) {
+            continue;
+        }
+        // 材质状态切换（与逐物体路径一致）：按着色模型 + 单/双面
+        if (!bound || item.material_->shading_ != bound_model ||
+            item.material_->double_sided_ != bound_double) {
+            bound_model = item.material_->shading_;
+            bound_double = item.material_->double_sided_;
+            bindPipeline(commands, bound_model, /*transparent=*/false, bound_double);
+            bound = true;
+        }
+        PushConstants push = makePushConstants(*item.material_, item.model_);
+        Texture* probe_cube = nullptr;
+        if (item.material_->shading_ == ShadingModel::Pbr) {
+            probe_cube = selectProbeCube(glm::vec3(item.model_[3]));
+            push.params2_.w = probe_cube != nullptr ? 1.0f : 0.0f;  // PBR 的 w = 探针标志
+        }
+        commands.pushConstants(&push, static_cast<std::uint32_t>(sizeof(push)));
+        bindMaterialTextures(commands, *item.material_);
+        if (item.material_->shading_ == ShadingModel::Pbr) {
+            commands.bindTexture(probe_cube != nullptr ? probe_cube->rhiTexture()
+                                                       : probe_fallback_cube_->rhiTexture(),
+                                 rhi::TextureSlot::Probe);
+        }
+        if (!environment_probes_.empty()) {
+            const auto [radiance, irradiance] = selectEnvironment(glm::vec3(item.model_[3]));
+            if (radiance != nullptr) {
+                commands.bindTexture(radiance->rhiTexture(), rhi::TextureSlot::Environment);
+            }
+            if (irradiance != nullptr) {
+                commands.bindTexture(irradiance->rhiTexture(), rhi::TextureSlot::Irradiance);
+            }
+        }
+        commands.bindVertexBuffer(item.mesh_->vertexBuffer());
+        commands.bindIndexBuffer(item.mesh_->indexBuffer());
+        indirect->updateRange(std::as_bytes(std::span(cluster_commands_)), 0);
+        commands.drawIndexedIndirect(
+            *indirect, 0, static_cast<std::uint32_t>(cluster_commands_.size()),
+            static_cast<std::uint32_t>(sizeof(ClusterIndirectCommand)));
+        ++stats.draw_calls_;
+        ++stats.opaque_;
+    }
+}
 
 void Renderer::createShadowPipelines(rhi::Device& device, std::string_view shader_dir) {
         const std::vector<std::byte> vertex_shader =

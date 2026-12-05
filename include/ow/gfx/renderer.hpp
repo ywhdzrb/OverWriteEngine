@@ -46,6 +46,9 @@ struct RendererStats {
     std::uint32_t opaque_ = 0;
     std::uint32_t transparent_ = 0;
     std::uint32_t culled_ = 0;  // 主相机视锥剔除的实体数
+    // 虚拟几何（cluster 化网格）统计：本帧可见/总 cluster 数
+    std::uint32_t cluster_visible_ = 0;
+    std::uint32_t cluster_total_ = 0;
 };
 
 class Renderer {
@@ -193,6 +196,9 @@ private:
     struct DrawItem {
         class Mesh* mesh_ = nullptr;
         const Material* material_ = nullptr;
+        // 非空 = 虚拟几何路径（MeshComponent::clusters_ 非空）：
+        // 逐 cluster 视锥剔除 + 间接绘制，不参与实例化合批
+        const MeshComponent* cluster_component_ = nullptr;
         glm::mat4 model_{1.0f};
         float distance_ = 0.0f;
         // LOD dither 过渡：-1 = 无过渡；0..1 = 近级淡出进度（远级共享同值）
@@ -235,6 +241,9 @@ private:
 
     // 计算全部蒙皮实例的关节矩阵并上传到本帧槽位（render/renderShadow 前调用）
     void prepareSkinnedJoints();
+    // 虚拟几何（Nanite 风格阶段 1）：逐 cluster 视锥剔除后间接绘制
+    void drawClusterItems(rhi::CommandList& commands, const Frustum& view_frustum,
+                          RendererStats& stats);
     // 单实体准备：返回槽位偏移，失败返回 false
     bool prepareSkinnedSlot(const SkinnedDrawItem& item, std::uint32_t slot,
                             std::uint32_t& offset);
@@ -367,6 +376,19 @@ private:
 
     // 实例化：每帧分组、实例矩阵缓冲（帧槽双缓冲，按需扩容）
     static constexpr std::uint32_t kInstanceCapacityInitial = 8192;
+    // 间接绘制命令布局（与 VkDrawIndexedIndirectCommand 一致，20 字节）
+    struct ClusterIndirectCommand {
+        std::uint32_t index_count_ = 0;
+        std::uint32_t instance_count_ = 1;
+        std::uint32_t first_index_ = 0;
+        std::int32_t vertex_offset_ = 0;
+        std::uint32_t first_instance_ = 0;
+    };
+    static_assert(sizeof(ClusterIndirectCommand) == 20, "间接绘制命令必须 20 字节");
+    // 每帧槽的间接命令缓冲（单实体可见 cluster 上限）
+    static constexpr std::uint32_t kClusterIndirectCapacity = 8192;
+    std::vector<std::unique_ptr<rhi::Buffer>> cluster_indirect_buffers_;
+    std::vector<ClusterIndirectCommand> cluster_commands_;
     std::array<InstancedPipelineSet, 3> instanced_pipelines_{};
     std::vector<std::unique_ptr<rhi::Buffer>> instance_buffers_;
     std::uint32_t instance_capacity_ = 0;

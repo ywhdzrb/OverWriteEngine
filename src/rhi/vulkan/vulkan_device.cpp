@@ -230,6 +230,9 @@ public:
             case BufferUsage::Uniform:
                 usage = VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT;
                 break;
+            case BufferUsage::Indirect:
+                usage = VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT;
+                break;
         }
         size_ = static_cast<VkDeviceSize>(desc.data_.size());
 
@@ -1358,6 +1361,12 @@ public:
 
     void draw(std::uint32_t vertex_count) override {
         vkCmdDraw(command_buffer_, vertex_count, 1, 0, 0);
+    }
+
+    void drawIndexedIndirect(Buffer& buffer, std::uint32_t offset,
+                             std::uint32_t draw_count, std::uint32_t stride) override {
+        vkCmdDrawIndexedIndirect(command_buffer_, static_cast<VulkanBuffer&>(buffer).handle(),
+                                 offset, draw_count, stride);
     }
 
     void beginPass(const RenderPassDesc& pass) override {

@@ -55,7 +55,7 @@ struct VertexLayout {
 };
 
 // 缓冲用途：Uniform 缓冲由渲染器每帧写入（配合 Device::frameSlot 双缓冲避免写冲突）
-enum class BufferUsage { Vertex, Index, Uniform };
+enum class BufferUsage { Vertex, Index, Uniform, Indirect };
 
 // 缓冲描述：数据先上传，之后副本即可释放
 struct BufferDesc {
@@ -246,6 +246,10 @@ public:
                                       std::uint32_t instance_count) = 0;
     // 非索引绘制（全屏三角形等无顶点缓冲的几何）
     virtual void draw(std::uint32_t vertex_count) = 0;
+    // 间接绘制：draw 参数从缓冲读取（每命令 20 字节：indexCount/instanceCount/
+    // firstIndex/vertexOffset/firstInstance），一次提交 draw_count 个
+    virtual void drawIndexedIndirect(Buffer& buffer, std::uint32_t offset,
+                                     std::uint32_t draw_count, std::uint32_t stride) = 0;
 
     // 离屏 pass：begin 后录制绘制，end 后附件自动转为可采样布局。
     // 交换链 pass 由 Device::beginSwapchainPass/endSwapchainPass 管理，二者不可嵌套。

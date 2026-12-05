@@ -10,6 +10,7 @@
 #include <utility>
 #include <vector>
 
+#include "ow/gfx/clusterized_mesh.hpp"
 #include "ow/gfx/material.hpp"
 #include "ow/scene/scene.hpp"
 
@@ -28,6 +29,9 @@ struct MeshComponent final : scene::Component {
     // lod_max_distances_ 与 lod_meshes_ 等长且严格递增（最后一级可填大数）
     std::vector<std::shared_ptr<Mesh>> lod_meshes_;
     std::vector<float> lod_max_distances_;
+    // 非空 = 虚拟几何（Nanite 风格）路径：渲染器逐 cluster 视锥剔除 + 间接绘制。
+    // 与 lod_meshes_ 互斥（clusters_ 优先）；阶段 1 仅支持不透明材质。
+    std::vector<MeshCluster> clusters_;
     // 序列化用 LOD 资产名（与 lod_meshes_ 一一对应；运行时挂指针也必须带名字才能存档）
     std::vector<std::string> lod_asset_names_;
     std::string asset_name_;              // 网格资产名（序列化用）

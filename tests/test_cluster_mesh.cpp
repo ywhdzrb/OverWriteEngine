@@ -1,0 +1,203 @@
+// 虚拟几何（Nanite 风格阶段 1）验证：cluster 化网格经逐 cluster 视锥剔除后
+// 用间接绘制提交。断言：
+//   - cluster 路径与普通网格路径像素完全一致（同一几何/材质/相机）
+//   - 全部可见时一次间接绘制；相机移近后只提交视锥内 cluster
+//   - 视锥外 cluster 被剔除而像素不变（被剔除部分本就在视锥外）
+// 运行方式：ctest --test-dir build -R test_cluster_mesh --output-on-failure
+// 依赖：显示环境（Vulkan 离屏渲染），无显示自动 SKIP。
+
+#include <cstdio>
+#include <cstring>
+#include <memory>
+#include <vector>
+
+#include "ow/gfx/camera.hpp"
+#include "ow/gfx/clusterized_mesh.hpp"
+#include "ow/gfx/mesh.hpp"
+#include "ow/gfx/mesh_component.hpp"
+#include "ow/gfx/platform.hpp"
+#include "ow/gfx/renderer.hpp"
+#include "ow/gfx/window.hpp"
+#include "ow/rhi/rhi.hpp"
+#include "ow/rhi/vulkan.hpp"
+#include "ow/scene/scene.hpp"
+
+namespace {
+
+int g_failures = 0;
+
+void check(bool condition, const char* name) {
+    if (condition) {
+        std::printf("[OK] %s\n", name);
+    } else {
+        std::printf("[FAIL] %s\n", name);
+        ++g_failures;
+    }
+}
+
+constexpr int kGrid = 8;  // 8×8 网格（128 三角形）
+
+// 生成 XZ 平面网格：共享顶点，每格两个三角形
+std::pair<std::vector<ow::gfx::Vertex>, std::vector<std::uint32_t>> makePlane() {
+    std::vector<ow::gfx::Vertex> vertices;
+    vertices.reserve((kGrid + 1) * (kGrid + 1));
+    for (int z = 0; z <= kGrid; ++z) {
+        for (int x = 0; x <= kGrid; ++x) {
+            ow::gfx::Vertex vertex;
+            vertex.position_ = {static_cast<float>(x), 0.0f, static_cast<float>(z)};
+            vertex.normal_ = {0.0f, 1.0f, 0.0f};
+            vertex.uv_ = {static_cast<float>(x) / kGrid, static_cast<float>(z) / kGrid};
+            vertices.push_back(vertex);
+        }
+    }
+    std::vector<std::uint32_t> indices;
+    indices.reserve(kGrid * kGrid * 6);
+    // 按 2×2 格块输出索引：每 8 个三角形（4 格）在空间上相邻，
+    // 使按索引切分的 cluster 包围球紧凑（剔除粒度真实）
+    for (int bz = 0; bz < kGrid; bz += 2) {
+        for (int bx = 0; bx < kGrid; bx += 2) {
+            for (int z = bz; z < bz + 2; ++z) {
+                for (int x = bx; x < bx + 2; ++x) {
+                    const std::uint32_t i0 =
+                        static_cast<std::uint32_t>(z * (kGrid + 1) + x);
+                    const std::uint32_t i1 = i0 + 1;
+                    const std::uint32_t i2 = i0 + static_cast<std::uint32_t>(kGrid + 1);
+                    const std::uint32_t i3 = i2 + 1;
+                    indices.insert(indices.end(), {i0, i2, i1, i1, i2, i3});
+                }
+            }
+        }
+    }
+    return {std::move(vertices), std::move(indices)};
+}
+
+} // namespace
+
+int main() {
+    using namespace ow;
+
+    try {
+        gfx::Platform platform;
+        gfx::Window window("OW cluster 网格测试", 128, 128);
+        const std::unique_ptr<rhi::Device> device = rhi::createVulkanDevice({
+            .native_window_ = window.nativeHandle(),
+            .enable_validation_ = false,
+            .sample_count_ = 1,
+        });
+        if (device == nullptr) {
+            std::printf("[SKIP] Vulkan 设备创建失败\n");
+            return 0;
+        }
+
+        auto [vertices, indices] = makePlane();
+        const auto clusters = gfx::buildMeshClusters(vertices, indices, 8);
+        check(clusters.size() == 16, "128 三角形按 8/簇拆成 16 个空间局部 cluster");
+
+        const auto mesh = std::make_shared<gfx::Mesh>(*device, vertices, indices);
+        auto material = std::make_shared<gfx::Material>();
+        material->base_color_ = glm::vec3(0.9f);
+        material->double_sided_ = true;  // 避免俯视时的绕序问题
+
+        scene::Scene scene;
+        const auto handle = scene.createEntity();
+        scene::Entity* entity = scene.getEntity(handle);
+        entity->add<gfx::MeshComponent>(mesh, material, "plane", "mat");
+
+        gfx::Camera camera;
+        camera.setPerspective(45.0f, 0.1f, 100.0f);
+        camera.setAspectRatio(1.0f);
+
+        gfx::Renderer renderer(*device, OW_SHADER_DIR);
+        renderer.setSunColor({1.0f, 1.0f, 1.0f}, 1.5f);
+        renderer.setSunDirection({0.3f, -1.0f, 0.2f});
+        renderer.setAmbient({0.4f, 0.4f, 0.4f});
+
+        rhi::RenderTargetDesc color_desc{};
+        color_desc.size_ = {128, 128};
+        color_desc.format_ = rhi::RenderTargetFormat::Bgra8Srgb;
+        const auto color_target = device->createRenderTarget(color_desc);
+        rhi::RenderTargetDesc depth_desc{};
+        depth_desc.size_ = {128, 128};
+        depth_desc.format_ = rhi::RenderTargetFormat::Depth32Float;
+        const auto depth_target = device->createRenderTarget(depth_desc);
+
+        std::vector<std::byte> pixels;
+        const auto render_frame = [&]() {
+            device->beginFrame();
+            rhi::RenderTarget* targets[] = {color_target.get()};
+            rhi::RenderPassDesc pass{};
+            pass.color_targets_ = targets;
+            pass.depth_target_ = depth_target.get();
+            pass.clear_depth_ = true;
+            pass.clear_color_ = {.red_ = 0.0f, .green_ = 0.0f, .blue_ = 0.0f, .alpha_ = 1.0f};
+            device->commandList().beginPass(pass);
+            const gfx::RendererStats stats =
+                renderer.render(device->commandList(), {128, 128}, scene, camera);
+            device->commandList().endPass();
+            device->endFrame();
+            device->waitIdle();
+            return stats;
+        };
+
+        // 相机：斜俯视整个平面（中心 4,0,4）
+        camera.setPosition({4.0f, 12.0f, 12.0f});
+        camera.setTarget({4.0f, 0.0f, 4.0f});
+
+        // 1. 普通网格路径（clusters_ 为空）
+        render_frame();
+        device->readTexture(*color_target, pixels);
+        std::vector<std::byte> normal_pixels = pixels;
+
+        // 2. cluster 路径（同一网格 + cluster 索引区间）
+        entity->get<gfx::MeshComponent>()->clusters_ = clusters;
+        const gfx::RendererStats cluster_stats = render_frame();
+        device->readTexture(*color_target, pixels);
+
+        check(cluster_stats.cluster_total_ == 16, "cluster 总数统计");
+        check(cluster_stats.cluster_visible_ == 16, "全部 cluster 在视锥内");
+        check(cluster_stats.draw_calls_ == 1, "16 个 cluster 一次间接绘制");
+        check(cluster_stats.opaque_ == 1, "cluster 实体按一个绘制项统计");
+        check(pixels.size() == normal_pixels.size() &&
+                  std::memcmp(pixels.data(), normal_pixels.data(), pixels.size()) == 0,
+              "cluster 路径与普通路径像素完全一致");
+
+        // 3. 相机靠近平面边缘：部分 cluster 出视锥，像素仍与普通路径一致
+        camera.setPosition({4.0f, 3.5f, 5.5f});
+        camera.setTarget({4.0f, 0.0f, 4.0f});
+        render_frame();
+        device->readTexture(*color_target, pixels);
+        normal_pixels = pixels;  // 普通路径（clusters_ 仍在，改用清除后渲染做对照）
+
+        // 先清空 clusters_ 渲染普通路径作为对照
+        entity->get<gfx::MeshComponent>()->clusters_.clear();
+        render_frame();
+        device->readTexture(*color_target, normal_pixels);
+        // 再恢复 cluster 路径
+        entity->get<gfx::MeshComponent>()->clusters_ = clusters;
+        const gfx::RendererStats near_stats = render_frame();
+        device->readTexture(*color_target, pixels);
+
+        check(near_stats.cluster_visible_ >= 1 && near_stats.cluster_visible_ < 16,
+              "靠近后部分 cluster 被视锥剔除");
+        check(pixels.size() == normal_pixels.size() &&
+                  std::memcmp(pixels.data(), normal_pixels.data(), pixels.size()) == 0,
+              "剔除后像素与普通路径一致（剔除的 cluster 本不可见）");
+
+        // 4. 相机背对平面：全部 cluster 剔除，无绘制
+        camera.setPosition({4.0f, 20.0f, 4.0f});
+        camera.setTarget({4.0f, 20.0f, 30.0f});
+        const gfx::RendererStats behind_stats = render_frame();
+        check(behind_stats.cluster_visible_ == 0 && behind_stats.draw_calls_ == 0,
+              "相机背对平面时全部 cluster 剔除且无绘制");
+
+        if (g_failures == 0) {
+            std::printf("[OK] cluster_mesh 全部用例通过\n");
+            return 0;
+        }
+        std::printf("[FAIL] %d 项失败\n", g_failures);
+        return 1;
+    } catch (const std::exception& error) {
+        std::printf("[SKIP] 渲染环境不可用：%s\n", error.what());
+        return 0;
+    }
+}
