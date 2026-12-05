@@ -153,10 +153,12 @@ private:
         float distance_ = 0.0f;
     };
 
-    // 每种着色模型一套实例化管线（不透明单/双面）
+    // 每种着色模型一套实例化管线（不透明 + 透明单/双面）
     struct InstancedPipelineSet {
         std::unique_ptr<rhi::Pipeline> single_;
         std::unique_ptr<rhi::Pipeline> double_;
+        std::unique_ptr<rhi::Pipeline> transparent_;
+        std::unique_ptr<rhi::Pipeline> transparent_culled_;
     };
 
     struct SkinnedDrawItem {
@@ -185,9 +187,12 @@ private:
                             std::uint32_t& offset);
     void drawSkinnedItems(rhi::CommandList& commands, RendererStats& stats);
     void drawTransparentSkinnedItems(rhi::CommandList& commands, RendererStats& stats);
+    void ensureSkinnedInstanceCapacity(std::uint32_t instance_count);
     void ensureInstanceCapacity(std::uint32_t instance_count);
     void buildInstanceBatches();
     void drawInstancedBatches(rhi::CommandList& commands, RendererStats& stats);
+    void drawInstancedTransparentBatches(rhi::CommandList& commands, RendererStats& stats);
+    void ensureTransparentInstanceCapacity(std::uint32_t instance_count);
     void ensureShadowInstanceCapacity(std::uint32_t instance_count);
 
     // GPU 蒙皮：每实体一个槽位（最多 256 骨骼 / 16KB），帧槽双缓冲
@@ -214,6 +219,11 @@ private:
     std::unique_ptr<rhi::Pipeline> skinned_pipeline_double_;
     std::unique_ptr<rhi::Pipeline> skinned_transparent_;
     std::unique_ptr<rhi::Pipeline> skinned_transparent_culled_;
+    std::unique_ptr<rhi::Pipeline> skinned_instanced_;
+    std::unique_ptr<rhi::Pipeline> skinned_instanced_double_;
+    std::array<std::unique_ptr<rhi::Buffer>, 2> skinned_instance_buffers_;
+    std::uint32_t skinned_instance_capacity_ = 0;
+    std::vector<glm::mat4> skinned_instance_matrices_;
     std::unique_ptr<rhi::Pipeline> skinned_shadow_pipeline_;
     std::unique_ptr<rhi::Pipeline> shadow_instanced_pipeline_;
     std::array<std::unique_ptr<rhi::Buffer>, 2> shadow_instance_buffers_;
@@ -257,6 +267,14 @@ private:
     std::vector<glm::mat4> instance_matrices_;
     std::vector<bool> item_in_batch_;
     bool instancing_enabled_ = true;
+
+    // 透明实例化：独立实例缓冲（组内按距离降序，近似保持从远到近）
+    std::array<std::unique_ptr<rhi::Buffer>, 2> transparent_instance_buffers_;
+    std::uint32_t transparent_instance_capacity_ = 0;
+    std::vector<InstanceKey> transparent_instance_keys_;
+    std::vector<InstanceGroup> transparent_instance_groups_;
+    std::vector<glm::mat4> transparent_instance_matrices_;
+    std::vector<bool> transparent_item_in_batch_;
     // 阴影 pass 的蒙皮槽位（组件指针 → 关节缓冲偏移），每帧重建
     std::unordered_map<const SkinnedMeshComponent*, std::uint32_t> shadow_skinned_offsets_;
     RendererStats last_stats_{};

@@ -143,6 +143,22 @@ int main(int argc, char** argv) {
     };
     populate(options.entity_count);
 
+    // 透明球体组：共享材质 → 实例化透明批次（组内按距离降序）
+    const auto glass_material = std::make_shared<ow::gfx::Material>();
+    glass_material->shading_ = ow::gfx::ShadingModel::Pbr;
+    glass_material->base_color_ = glm::vec3(0.3f, 0.55f, 0.9f);
+    glass_material->alpha_ = 0.35f;
+    glass_material->metallic_ = 0.1f;
+    glass_material->roughness_ = 0.25f;
+    for (int i = 0; i < 6; ++i) {
+        const auto handle = scene.createEntity();
+        ow::scene::Entity* entity = scene.getEntity(handle);
+        entity->transform().position_ = glm::vec3((static_cast<float>(i) - 2.5f) * 3.5f,
+                                                   6.5f, 0.0f);
+        entity->transform().scale_ = glm::vec3(1.4f);
+        entity->add<ow::gfx::MeshComponent>(sphere_mid, glass_material, "sphere", "glass");
+    }
+
     ow::gfx::Renderer renderer(*device, OW_SHADER_DIR);
     renderer.setInstancingEnabled(options.instancing);
     renderer.setSunDirection(glm::normalize(glm::vec3{-0.45f, 0.9f, 0.3f}));

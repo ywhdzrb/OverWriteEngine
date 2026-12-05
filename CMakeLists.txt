@@ -164,7 +164,7 @@ target_link_libraries(ow_engine PRIVATE imgui)
 find_program(GLSLC_EXECUTABLE glslc REQUIRED)
 set(OW_SHADER_DIR ${CMAKE_BINARY_DIR}/shaders)
 set(OW_SHADER_OUTPUTS)
-foreach(shader_file shaders/object.vert shaders/object.frag shaders/skinned.vert shaders/skinned_shadow.vert shaders/instanced.vert shaders/shadow_instanced.vert shaders/pbr.frag shaders/toon.frag
+foreach(shader_file shaders/object.vert shaders/object.frag shaders/skinned.vert shaders/skinned_shadow.vert shaders/skinned_instanced.vert shaders/instanced.vert shaders/shadow_instanced.vert shaders/pbr.frag shaders/toon.frag
         shaders/fullscreen.vert shaders/post.frag shaders/sky.frag
         shaders/shadow.vert shaders/shadow.frag
         shaders/bright.frag shaders/blur.frag shaders/composite.frag)
@@ -444,6 +444,7 @@ if(BUILD_TESTING)
     target_compile_options(test_render_smoke PRIVATE ${OW_WARNINGS})
     target_compile_definitions(test_render_smoke PRIVATE
         OW_SHADER_DIR="${OW_SHADER_DIR}"
+        OW_ASSET_DIR="${CMAKE_CURRENT_SOURCE_DIR}/examples/assets"
     )
     add_test(NAME test_render_smoke COMMAND test_render_smoke)
 

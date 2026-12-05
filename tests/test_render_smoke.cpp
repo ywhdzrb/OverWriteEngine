@@ -9,9 +9,12 @@
 #include <ow/gfx/mesh_component.hpp>
 #include <ow/gfx/platform.hpp>
 #include <ow/gfx/renderer.hpp>
+#include <ow/gfx/skinned_mesh.hpp>
+#include <ow/gfx/skinned_model.hpp>
 #include <ow/gfx/window.hpp>
 #include <ow/rhi/rhi.hpp>
 #include <ow/rhi/vulkan.hpp>
+#include <ow/anim/animator.hpp>
 #include <ow/scene/scene.hpp>
 
 #include <glm/glm.hpp>
@@ -25,6 +28,10 @@
 
 #ifndef OW_SHADER_DIR
 #error "OW_SHADER_DIR 未定义：请通过 CMake 构建"
+#endif
+
+#ifndef OW_ASSET_DIR
+#error "OW_ASSET_DIR 未定义：请通过 CMake 构建"
 #endif
 
 namespace {
@@ -135,6 +142,95 @@ int main() {
                     "draw calls=%u\n",
                     center[0], center[1], center[2], corner[0], corner[1], corner[2],
                     stats.draw_calls_);
+
+        // 透明实例：2 个重叠的半透明红色立方体，像素应为背景与物体色的混合
+        {
+            ow::scene::Scene transparent_scene;
+            const auto transparent_material = std::make_shared<ow::gfx::Material>();
+            transparent_material->base_color_ = glm::vec3(0.8f, 0.05f, 0.05f);
+            transparent_material->alpha_ = 0.5f;
+            for (int i = 0; i < 2; ++i) {
+                const auto handle = transparent_scene.createEntity();
+                transparent_scene.getEntity(handle)->transform().position_ =
+                    glm::vec3(static_cast<float>(i) * 0.3f, 0.0f, static_cast<float>(i) * 0.3f);
+                transparent_scene.getEntity(handle)->add<ow::gfx::MeshComponent>(
+                    cube, transparent_material, "cube", "red");
+            }
+            device->beginFrame();
+            ow::rhi::RenderTarget* transparent_targets[] = {color_target.get()};
+            ow::rhi::RenderPassDesc transparent_pass{};
+            transparent_pass.color_targets_ = transparent_targets;
+            transparent_pass.depth_target_ = depth_target.get();
+            transparent_pass.clear_color_ = {.red_ = 0.05f, .green_ = 0.06f, .blue_ = 0.08f,
+                                             .alpha_ = 1.0f};
+            device->commandList().beginPass(transparent_pass);
+            const ow::gfx::RendererStats transparent_stats = renderer.render(
+                device->commandList(), {256, 256}, transparent_scene, camera);
+            device->commandList().endPass();
+            device->endFrame();
+            device->waitIdle();
+            device->readTexture(*color_target, pixels);
+            const auto blended = pixel(128, 128);
+            check(blended[0] > 100, "透明物体红色通道可见");
+            check(blended[0] > corner[0] + 40, "透明像素比背景红");
+            check(blended[0] > blended[2] + 30, "透明混合后偏红");
+            check(transparent_stats.transparent_ >= 2, "透明实例绘制计数");
+            std::printf("[OK] render_smoke 透明：中心 R=%d G=%d B=%d，draw calls=%u\n",
+                        blended[0], blended[1], blended[2], transparent_stats.draw_calls_);
+        }
+
+        // 蒙皮实例：加载 FBX 骨骼模型，两个共享动画的实例，像素应非背景
+        {
+            const auto skeletal_model = std::make_shared<ow::gfx::SkeletalModel>(
+                ow::gfx::loadSkeletalModel(std::string(OW_ASSET_DIR) + "/models/FbxArm.fbx"));
+            const auto skinned_mesh =
+                ow::gfx::SkinnedMesh::create(*device, skeletal_model->parts_.front());
+            const auto animator = std::make_shared<ow::anim::Animator>();
+            animator->setBoneCount(skeletal_model->skeleton_.boneCount());
+            animator->play(&skeletal_model->clips_.front(), 0.0f);
+            animator->update(0.4f);
+            const auto skin_material = std::make_shared<ow::gfx::Material>();
+            skin_material->base_color_ = glm::vec3(0.9f, 0.9f, 0.9f);
+
+            ow::scene::Scene skinned_scene;
+            for (int i = 0; i < 2; ++i) {
+                const auto handle = skinned_scene.createEntity();
+                ow::scene::Entity* entity = skinned_scene.getEntity(handle);
+                entity->transform().position_ = glm::vec3(static_cast<float>(i) * 0.7f, 0.0f, 0.0f);
+                auto& component = entity->add<ow::gfx::SkinnedMeshComponent>();
+                component.mesh_ = skinned_mesh;
+                component.model_ = skeletal_model;
+                component.animator_ = animator;
+                component.material_ = skin_material;
+            }
+            ow::gfx::Camera skin_camera;
+            skin_camera.setPerspective(45.0f, 0.1f, 100.0f);
+            skin_camera.setAspectRatio(1.0f);
+            skin_camera.setPosition({0.0f, 1.5f, 4.0f});
+            skin_camera.setTarget({0.0f, 1.2f, 0.0f});
+
+            device->beginFrame();
+            ow::rhi::RenderTarget* skin_targets[] = {color_target.get()};
+            ow::rhi::RenderPassDesc skin_pass{};
+            skin_pass.color_targets_ = skin_targets;
+            skin_pass.depth_target_ = depth_target.get();
+            skin_pass.clear_color_ = {.red_ = 0.05f, .green_ = 0.06f, .blue_ = 0.08f,
+                                      .alpha_ = 1.0f};
+            device->commandList().beginPass(skin_pass);
+            const ow::gfx::RendererStats skin_stats =
+                renderer.render(device->commandList(), {256, 256}, skinned_scene, skin_camera);
+            device->commandList().endPass();
+            device->endFrame();
+            device->waitIdle();
+            device->readTexture(*color_target, pixels);
+            const auto skin_center = pixel(128, 128);
+            check(skin_center[0] > 120 && skin_center[1] > 120 && skin_center[2] > 120,
+                  "蒙皮实例中心像素为亮色（模型可见）");
+            check(skin_stats.draw_calls_ >= 1, "蒙皮实例产生绘制调用");
+            std::printf("[OK] render_smoke 蒙皮：中心 R=%d G=%d B=%d，draw calls=%u\n",
+                        skin_center[0], skin_center[1], skin_center[2],
+                        skin_stats.draw_calls_);
+        }
     } catch (const std::exception& error) {
         std::fprintf(stderr, "[FAIL] 渲染冒烟异常：%s\n", error.what());
         return 1;

@@ -61,6 +61,7 @@ struct Options {
     bool rest = false;   // 调试：不播放动画，直接渲染静止姿态
     bool close = false;  // 调试：相机拉近
     std::string model_ = "models/AnimatedChain.gltf";  // 支持 glTF/GLB/FBX
+    int instances = 1;   // 蒙皮实例数量（共享骨架/动画）
 };
 
 Options parseOptions(int argc, char** argv) {
@@ -77,6 +78,8 @@ Options parseOptions(int argc, char** argv) {
             options.close = true;
         } else if (arg == "--model" && i + 1 < argc) {
             options.model_ = argv[++i];
+        } else if (arg == "--instances" && i + 1 < argc) {
+            options.instances = std::clamp(std::atoi(argv[++i]), 1, 64);
         } else if (arg == "--help") {
             std::printf("用法：ow_skinned_demo [--frames N] [--no-validation]\n");
             std::exit(0);
@@ -179,17 +182,23 @@ int main(int argc, char** argv) {
             overlay_mask.set(bone_count - 1, 1.0f);
         }
         composite_pose.resize(bone_count);
-        for (std::size_t i = 0; i < meshes.size(); ++i) {
-            const auto handle = scene.createEntity();
-            ow::scene::Entity* entity = scene.getEntity(handle);
-            auto& component = entity->add<ow::gfx::SkinnedMeshComponent>();
-            component.mesh_ = meshes[i];
-            component.model_ = model;
-            if (!options.rest) {
-                component.pose_override_ = &composite_pose;
+        for (int instance = 0; instance < options.instances; ++instance) {
+            for (std::size_t i = 0; i < meshes.size(); ++i) {
+                const auto handle = scene.createEntity();
+                ow::scene::Entity* entity = scene.getEntity(handle);
+                entity->transform().position_ =
+                    glm::vec3(static_cast<float>(instance) * 2.2f - 
+                                  static_cast<float>(options.instances - 1) * 1.1f,
+                              0.0f, 0.0f);
+                auto& component = entity->add<ow::gfx::SkinnedMeshComponent>();
+                component.mesh_ = meshes[i];
+                component.model_ = model;
+                if (!options.rest) {
+                    component.pose_override_ = &composite_pose;
+                }
+                component.material_ = materials[i];
+                body_handles.push_back(handle);
             }
-            component.material_ = materials[i];
-            body_handles.push_back(handle);
         }
         // 半透明蒙皮实例：验证透明 pass 的 GPU 蒙皮
         if (!meshes.empty()) {
