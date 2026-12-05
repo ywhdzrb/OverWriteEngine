@@ -106,6 +106,7 @@ add_library(ow_engine STATIC
     src/gfx/mesh.cpp
     src/gfx/clusterized_mesh.cpp
     src/gfx/sdf.cpp
+    src/gfx/gi_temporal.cpp
     src/gfx/skinned_mesh.cpp
     src/gfx/async_assets.cpp
     src/gfx/hot_assets.cpp
@@ -439,6 +440,11 @@ if(BUILD_TESTING)
     target_link_libraries(test_physics_shapes_joints PRIVATE ow_engine)
     target_compile_options(test_physics_shapes_joints PRIVATE ${OW_WARNINGS})
     add_test(NAME test_physics_shapes_joints COMMAND test_physics_shapes_joints)
+
+    add_executable(test_gi_temporal tests/test_gi_temporal.cpp)
+    target_link_libraries(test_gi_temporal PRIVATE ow_engine)
+    target_compile_options(test_gi_temporal PRIVATE ${OW_WARNINGS})
+    add_test(NAME test_gi_temporal COMMAND test_gi_temporal)
 
     add_executable(test_scene_sdf tests/test_scene_sdf.cpp)
     target_link_libraries(test_scene_sdf PRIVATE ow_engine)
