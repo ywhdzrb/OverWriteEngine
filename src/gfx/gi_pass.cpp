@@ -4,7 +4,10 @@
 
 #include <algorithm>
 #include <array>
+#include <cmath>
+#include <cstring>
 #include <format>
+#include <limits>
 #include <fstream>
 #include <span>
 #include <stdexcept>
@@ -14,6 +17,23 @@
 
 namespace ow::gfx {
 namespace {
+
+float halfToFloat(std::uint16_t half) {
+    const std::uint32_t sign = (half >> 15U) & 1U;
+    const std::uint32_t exponent = (half >> 10U) & 0x1FU;
+    const std::uint32_t mantissa = half & 0x3FFU;
+    float value = 0.0f;
+    if (exponent == 0U) {
+        value = std::ldexp(static_cast<float>(mantissa), -24);
+    } else if (exponent == 31U) {
+        value = mantissa == 0U ? std::numeric_limits<float>::infinity()
+                               : std::numeric_limits<float>::quiet_NaN();
+    } else {
+        value = std::ldexp(static_cast<float>(mantissa | 0x400U),
+                           static_cast<int>(exponent) - 25);
+    }
+    return sign != 0U ? -value : value;
+}
 
 std::vector<std::byte> readBinary(const std::string& path) {
     std::ifstream file(path, std::ios::binary | std::ios::ate);
@@ -80,6 +100,103 @@ void GiPass::resize(const rhi::Extent2D& extent) {
 void GiPass::resetHistory() noexcept {
     frame_index_ = 0;
     has_previous_ = false;
+}
+
+void GiPass::clearWorldGi() {
+    world_gi_.clear();
+    world_gi_resolution_ = 0;
+}
+
+void GiPass::captureWorldGi(rhi::Texture& depth, const glm::vec3& bounds_min,
+                            const glm::vec3& bounds_size, const glm::mat4& view_projection,
+                            std::uint32_t resolution) {
+    if (resolution < 2) {
+        throw std::invalid_argument("GI 世界缓存分辨率至少为 2");
+    }
+    const rhi::Extent2D depth_extent = depth.size();
+    if (depth_extent.width_ != extent_.width_ || depth_extent.height_ != extent_.height_) {
+        throw std::runtime_error("GiPass：世界缓存深度尺寸与 GI 目标不一致");
+    }
+    if (world_gi_resolution_ != resolution || world_gi_min_ != bounds_min ||
+        world_gi_size_ != bounds_size) {
+        world_gi_.assign(static_cast<std::size_t>(resolution) * resolution * resolution,
+                         glm::vec3(0.0f));
+        world_gi_resolution_ = resolution;
+        world_gi_min_ = bounds_min;
+        world_gi_size_ = bounds_size;
+    }
+    std::vector<std::byte> depth_bytes;
+    std::vector<std::byte> gi_bytes;
+    device_.readTexture(depth, depth_bytes);
+    device_.readTexture(result(), gi_bytes);
+    const std::size_t pixel_count =
+        static_cast<std::size_t>(extent_.width_) * extent_.height_;
+    if (depth_bytes.size() < pixel_count * sizeof(float) ||
+        gi_bytes.size() < pixel_count * 8U) {
+        throw std::runtime_error("GiPass：世界缓存读回尺寸不足");
+    }
+    const glm::mat4 inv_view_projection = glm::inverse(view_projection);
+    const int resolution_i = static_cast<int>(resolution);
+    for (std::uint32_t y = 0; y < extent_.height_; ++y) {
+        for (std::uint32_t x = 0; x < extent_.width_; ++x) {
+            const std::size_t index = static_cast<std::size_t>(y) * extent_.width_ + x;
+            float depth_value = 0.0f;
+            std::memcpy(&depth_value, depth_bytes.data() + index * sizeof(float),
+                        sizeof(depth_value));
+            if (!std::isfinite(depth_value) || depth_value <= 0.0f ||
+                depth_value >= 0.99999f) {
+                continue;
+            }
+            std::uint16_t raw[3] = {0, 0, 0};
+            std::memcpy(&raw[0], gi_bytes.data() + index * 8U, 2U);
+            std::memcpy(&raw[1], gi_bytes.data() + index * 8U + 2U, 2U);
+            std::memcpy(&raw[2], gi_bytes.data() + index * 8U + 4U, 2U);
+            const float ndc_x = 2.0f * (static_cast<float>(x) + 0.5f) /
+                                    static_cast<float>(extent_.width_) -
+                                1.0f;
+            const float ndc_y = 1.0f - 2.0f * (static_cast<float>(y) + 0.5f) /
+                                           static_cast<float>(extent_.height_);
+            glm::vec4 world = inv_view_projection *
+                              glm::vec4(ndc_x, ndc_y, depth_value, 1.0f);
+            if (std::abs(world.w) < 1e-6f) {
+                continue;
+            }
+            world /= world.w;
+            const glm::vec3 uv = (glm::vec3(world) - bounds_min) / bounds_size;
+            if (uv.x < 0.0f || uv.x > 1.0f || uv.y < 0.0f || uv.y > 1.0f ||
+                uv.z < 0.0f || uv.z > 1.0f) {
+                continue;
+            }
+            const glm::ivec3 voxel =
+                glm::clamp(glm::ivec3(uv * static_cast<float>(resolution)), glm::ivec3(0),
+                           glm::ivec3(resolution_i - 1));
+            const std::size_t cache_index =
+                (static_cast<std::size_t>(voxel.z) * resolution + voxel.y) * resolution +
+                voxel.x;
+            world_gi_[cache_index] =
+                glm::vec3(halfToFloat(raw[0]), halfToFloat(raw[1]), halfToFloat(raw[2]));
+        }
+    }
+}
+
+glm::vec3 GiPass::worldGi(const glm::vec3& world_position) const {
+    if (world_gi_.empty() || world_gi_resolution_ < 2) {
+        return glm::vec3(0.0f);
+    }
+    const glm::vec3 uv = (world_position - world_gi_min_) / world_gi_size_;
+    if (uv.x < 0.0f || uv.x > 1.0f || uv.y < 0.0f || uv.y > 1.0f || uv.z < 0.0f ||
+        uv.z > 1.0f) {
+        return glm::vec3(0.0f);
+    }
+    const int res = static_cast<int>(world_gi_resolution_);
+    const glm::ivec3 voxel =
+        glm::clamp(glm::ivec3(uv * static_cast<float>(res)), glm::ivec3(0),
+                   glm::ivec3(res - 1));
+    const std::size_t index =
+        (static_cast<std::size_t>(voxel.z) * world_gi_resolution_ + voxel.y) *
+            world_gi_resolution_ +
+        voxel.x;
+    return world_gi_[index];
 }
 
 std::uint32_t GiPass::frameSlotCount() const noexcept {

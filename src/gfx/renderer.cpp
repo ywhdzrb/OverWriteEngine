@@ -1439,6 +1439,22 @@ Renderer::PushConstants Renderer::makePushConstants(const Material& material,
     return push;
 }
 
+Texture* Renderer::emissionTextureFor(const glm::vec3& emission) {
+    for (EmissionTextureEntry& entry : emission_textures_) {
+        if (entry.color_ == emission) {
+            return entry.texture_.get();
+        }
+    }
+    const std::array<float, 4> pixels = {emission.r, emission.g, emission.b, 1.0f};
+    rhi::TextureDesc desc{};
+    desc.size_ = {1, 1};
+    desc.format_ = rhi::TextureFormat::Rgba32Float;
+    desc.pixels_ = std::as_bytes(std::span(pixels));
+    auto texture = std::make_shared<Texture>(device_.createTexture(desc));
+    emission_textures_.push_back({emission, texture});
+    return texture.get();
+}
+
 void Renderer::bindMaterialTextures(rhi::CommandList& commands, const Material& material) {
     // 材质纹理槽位：缺失时用 1x1 默认纹理（白/法线/白 ORM），着色器无需分支
     const auto bindTexture = [&](const std::shared_ptr<Texture>& texture,
@@ -1454,8 +1470,15 @@ void Renderer::bindMaterialTextures(rhi::CommandList& commands, const Material& 
     bindTexture(material.layer1_, white_texture_, rhi::TextureSlot::Layer1);
     bindTexture(material.layer2_, white_texture_, rhi::TextureSlot::Layer2);
     bindTexture(material.splat_map_, white_texture_, rhi::TextureSlot::SplatMap);
-    // 自发光：缺省黑纹理（黑色 = 无自发光）
-    bindTexture(material.emissive_, black_texture_, rhi::TextureSlot::Emissive);
+    // 自发光：贴图优先；无贴图时用 Material::emission_ 生成 1×1 HDR 纹理
+    if (material.emissive_ != nullptr) {
+        commands.bindTexture(material.emissive_->rhiTexture(), rhi::TextureSlot::Emissive);
+    } else if (material.emission_ != glm::vec3(0.0f)) {
+        commands.bindTexture(emissionTextureFor(material.emission_)->rhiTexture(),
+                             rhi::TextureSlot::Emissive);
+    } else {
+        commands.bindTexture(black_texture_->rhiTexture(), rhi::TextureSlot::Emissive);
+    }
     // 环境光遮蔽：缺省白纹理（白色 = 无遮蔽）
     bindTexture(material.occlusion_, white_texture_, rhi::TextureSlot::Occlusion);
     // 场景 SDF（采样器 3D；默认远距离纹理 → AO 为 1）

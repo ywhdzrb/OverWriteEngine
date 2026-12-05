@@ -1904,6 +1904,51 @@ int main() {
                   "卸载后中心回到背景色");
             std::printf("[OK] render_smoke 流送：加载中心 R=%d，卸载中心 R=%d\n",
                         loaded_center[0], unloaded_center[0]);
+            // Material::emission_ 直接光照：无贴图、无环境光时仍输出自发光颜色
+            {
+                ow::scene::Scene emissive_scene;
+                const auto emissive_mesh = ow::gfx::Mesh::createCube(*device);
+                auto emissive_material = std::make_shared<ow::gfx::Material>();
+                emissive_material->base_color_ = glm::vec3(0.0f);
+                emissive_material->specular_ = 0.0f;
+                emissive_material->emission_ = glm::vec3(0.8f, 0.0f, 0.0f);
+                const auto emissive_entity = emissive_scene.createEntity();
+                emissive_scene.getEntity(emissive_entity)->transform().position_ = {0.0f, 1.0f, 0.0f};
+                emissive_scene.getEntity(emissive_entity)
+                    ->add<ow::gfx::MeshComponent>(emissive_mesh, emissive_material, "cube",
+                                                  "emissive");
+                ow::gfx::Camera emissive_camera;
+                emissive_camera.setPerspective(45.0f, 0.1f, 100.0f);
+                emissive_camera.setAspectRatio(1.0f);
+                emissive_camera.setPosition({0.0f, 1.0f, 4.0f});
+                emissive_camera.setTarget({0.0f, 1.0f, 0.0f});
+                renderer.setSunColor({0.0f, 0.0f, 0.0f}, 0.0f);
+                renderer.setAmbient({0.0f, 0.0f, 0.0f});
+                const auto render_emissive = [&]() {
+                    device->beginFrame();
+                    ow::rhi::RenderTarget* targets[] = {color_target.get()};
+                    ow::rhi::RenderPassDesc pass{};
+                    pass.color_targets_ = targets;
+                    pass.depth_target_ = depth_target.get();
+                    pass.clear_color_ = {.red_ = 0.0f, .green_ = 0.0f, .blue_ = 0.0f,
+                                         .alpha_ = 1.0f};
+                    device->commandList().beginPass(pass);
+                    (void)renderer.render(device->commandList(), {256, 256}, emissive_scene,
+                                          emissive_camera);
+                    device->commandList().endPass();
+                    device->endFrame();
+                    device->waitIdle();
+                    device->readTexture(*color_target, pixels);
+                    return pixel(128, 128);
+                };
+                const auto lit = render_emissive();
+                emissive_material->emission_ = glm::vec3(0.0f);
+                const auto unlit = render_emissive();
+                std::printf("[OK] 材质自发光直接光照：R=%d 关闭后 R=%d\n", lit[0], unlit[0]);
+                check(lit[0] > 80 && lit[1] < 30 && lit[2] < 30,
+                      "Material::emission_ 进入直接光照");
+                check(unlit[0] < 30, "关闭 emission_ 后直接光照归零");
+            }
             std::filesystem::remove_all(cell_dir, directory_error);
         }
     } catch (const std::exception& error) {

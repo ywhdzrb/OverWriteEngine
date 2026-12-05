@@ -46,6 +46,16 @@ public:
     // 清空时间累积（相机瞬移、场景切换后调用）
     void resetHistory() noexcept;
 
+    // 显式世界空间 GI 缓存（探针烘焙/离屏查询）：
+    // 从当前 result + 深度重建世界位置，把可见像素 GI 写入 resolution^3 世界网格。
+    // 未覆盖体素保留旧值，因此表面离开屏幕后缓存仍可查询。
+    void captureWorldGi(rhi::Texture& depth, const glm::vec3& bounds_min,
+                        const glm::vec3& bounds_size, const glm::mat4& view_projection,
+                        std::uint32_t resolution = 32);
+    void clearWorldGi();
+    [[nodiscard]] glm::vec3 worldGi(const glm::vec3& world_position) const;
+    [[nodiscard]] bool hasWorldGi() const noexcept { return !world_gi_.empty(); }
+
     // 渲染当前帧 GI 并累积；view_projection 为当前相机矩阵，
     // sdf_bounds_size 为世界包围盒尺寸（非 max）。
     // emission_texture：与 SDF 同分辨率的自发辐射体积（RGBA32F/RGBA16F，RGB =
@@ -94,6 +104,11 @@ private:
     glm::mat4 previous_view_projection_{1.0f};
     bool has_previous_ = false;
     std::uint32_t frame_index_ = 0;
+    // 世界空间 GI 缓存（CPU 侧显式缓存；captureWorldGi 时更新）
+    std::vector<glm::vec3> world_gi_;
+    glm::vec3 world_gi_min_{0.0f};
+    glm::vec3 world_gi_size_{1.0f};
+    std::uint32_t world_gi_resolution_ = 0;
     float intensity_ = 1.0f;
     bool reprojection_enabled_ = true;
     std::uint32_t bounce_count_ = 3;

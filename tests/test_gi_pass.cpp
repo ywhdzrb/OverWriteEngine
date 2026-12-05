@@ -885,6 +885,93 @@ int main() {
             check(unlit.r < 0.1f, "移除屏外外壳后无泄漏能量");
         }
 
+        // 9. 显式世界空间 GI 缓存：可见地面的 GI 写入世界网格；相机离开后
+        //    同一世界位置仍能查询到缓存值（不随屏幕像素消失）。
+        {
+            GeometryData floor_geometry = makePlaneData(4.0f);
+            GeometryData shell_geometry = makeCubeData();
+            for (std::size_t i = 0; i + 2 < shell_geometry.indices_.size(); i += 3) {
+                std::swap(shell_geometry.indices_[i + 1], shell_geometry.indices_[i + 2]);
+            }
+            const glm::vec3 cache_min{-3.0f};
+            const glm::vec3 cache_max{3.0f};
+            const glm::vec3 shell_emission{2.0f, 0.0f, 0.0f};
+            const gfx::SdfMeshInstance cache_instances[] = {
+                {floor_geometry.vertices_, floor_geometry.indices_, glm::mat4(1.0f),
+                 glm::vec3(0.5f)},
+                {shell_geometry.vertices_, shell_geometry.indices_,
+                 glm::scale(glm::mat4(1.0f), glm::vec3(4.0f)), glm::vec3(0.5f),
+                 nullptr, 0, 0, shell_emission}};
+            const gfx::SdfVolume cache_volume =
+                gfx::buildSceneSdf(cache_instances, cache_min, cache_max, 32);
+            rhi::TextureDesc cache_sdf_desc{};
+            cache_sdf_desc.size_ = {32, 32};
+            cache_sdf_desc.format_ = rhi::TextureFormat::Rgba32Float;
+            cache_sdf_desc.pixels_ = std::as_bytes(std::span(cache_volume.pixels_));
+            cache_sdf_desc.volume_ = true;
+            cache_sdf_desc.depth_ = 32;
+            cache_sdf_desc.generateMipmaps_ = false;
+            const auto cache_sdf = device->createTexture(cache_sdf_desc);
+            cache_sdf_desc.pixels_ = std::as_bytes(std::span(cache_volume.emission_));
+            const auto cache_emission = device->createTexture(cache_sdf_desc);
+
+            scene::Scene floor_scene;
+            const auto floor_mesh = std::make_shared<gfx::Mesh>(
+                *device, floor_geometry.vertices_, floor_geometry.indices_);
+            auto floor_material = std::make_shared<gfx::Material>();
+            floor_material->base_color_ = glm::vec3(0.5f);
+            const auto floor_entity = floor_scene.createEntity();
+            floor_scene.getEntity(floor_entity)
+                ->add<gfx::MeshComponent>(floor_mesh, floor_material, "floor", "floor");
+
+            gfx::Camera cache_camera;
+            cache_camera.setPerspective(55.0f, 0.1f, 20.0f);
+            cache_camera.setAspectRatio(1.0f);
+            cache_camera.setPosition({0.0f, 2.0f, 2.5f});
+            cache_camera.setTarget({0.0f, 0.0f, 0.0f});
+            const glm::mat4 cache_vp =
+                cache_camera.projectionMatrix() * cache_camera.viewMatrix();
+
+            gfx::GiPass cache_gi(*device, OW_SHADER_DIR, {kSize, kSize});
+            cache_gi.setBounceCount(1);
+            const auto render_cache_frames = [&](int count) {
+                for (int i = 0; i < count; ++i) {
+                    device->beginFrame();
+                    rhi::CommandList& cmd = device->commandList();
+                    rhi::RenderTarget* targets[] = {color_target.get()};
+                    rhi::RenderPassDesc pass_desc{};
+                    pass_desc.color_targets_ = targets;
+                    pass_desc.depth_target_ = depth_target.get();
+                    cmd.beginPass(pass_desc);
+                    (void)renderer.render(cmd, {kSize, kSize}, floor_scene, cache_camera);
+                    cmd.endPass();
+                    cache_gi.render(cmd, *depth_target, *cache_sdf, cache_min,
+                                    cache_max - cache_min, cache_vp,
+                                    cache_camera.position(), cache_emission.get());
+                    device->endFrame();
+                }
+                device->waitIdle();
+            };
+            render_cache_frames(16);
+            cache_gi.captureWorldGi(*depth_target, cache_min, cache_max - cache_min, cache_vp,
+                                    32);
+            const glm::vec3 before = cache_gi.worldGi({0.0f, 0.0f, 0.0f});
+
+            // 相机抬头离开地面（地面离开屏幕），缓存应保留该世界位置的值
+            cache_camera.setTarget({0.0f, 8.0f, 2.5f});
+            render_cache_frames(4);
+            cache_gi.captureWorldGi(*depth_target, cache_min, cache_max - cache_min,
+                                    cache_camera.projectionMatrix() *
+                                        cache_camera.viewMatrix(),
+                                    32);
+            const glm::vec3 after = cache_gi.worldGi({0.0f, 0.0f, 0.0f});
+            std::printf("[INFO] 世界 GI 缓存：地面 (%.3f,%.3f,%.3f) -> 离屏后 "
+                        "(%.3f,%.3f,%.3f)\n",
+                        before.r, before.g, before.b, after.r, after.g, after.b);
+            check(before.r > 0.1f, "可见地面 GI 写入世界空间缓存");
+            check(after.r > before.r * 0.7f, "离开屏幕后世界 GI 缓存保持");
+        }
+
         check(device->validationErrorCount() == 0, "无 Vulkan 验证错误");
 
         if (g_failures == 0) {

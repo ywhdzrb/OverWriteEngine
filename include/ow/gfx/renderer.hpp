@@ -111,10 +111,10 @@ public:
     void clearEnvironmentProbes();
     [[nodiscard]] std::size_t environmentProbeCount() const noexcept;
 
-    // 逐探针环境捕获：把场景渲染到 6 个立方体面（90° FOV），CPU 重投影拼接成
-    // equirect 纹理返回。RHI 暂无 cube 纹理（无 cube 视图渲染附件），因此用 2D
-    // 目标逐面捕获；face_size 为单面边长，输出 2*face_size x face_size。
-    // 捕获期间会 beginFrame/endFrame/waitIdle 6 次（调用方不得处于帧录制中）。
+    // 逐探针环境捕获：把场景渲染到 cube 的 6 个面（90° FOV），生成完整 mip 链后
+    // 返回 cube 纹理（set7 samplerCube 采样）。face_size 为单面边长。
+    // 捕获期间会 beginFrame/endFrame/waitIdle 6 次（调用方不得处于帧录制中）；
+    // color_target 参数保留用于兼容旧调用方，当前实现不使用（直接渲染到 cube 面）。
     std::shared_ptr<Texture> captureEnvironmentProbe(
         const scene::Scene& capture_scene, const glm::vec3& position,
         rhi::RenderTarget& color_target, rhi::RenderTarget& depth_target,
@@ -294,6 +294,8 @@ private:
     [[nodiscard]] PushConstants makePushConstants(const Material& material,
                                                   const glm::mat4& model) const;
     void bindMaterialTextures(rhi::CommandList& commands, const Material& material);
+    // Material::emission_ → 1×1 Rgba32Float 自发光纹理（直接光照采样）
+    [[nodiscard]] Texture* emissionTextureFor(const glm::vec3& emission);
     // 大场景收集缓存：低于阈值返回 false（走全量路径）；否则确保快照有效并返回 true。
     // 场景增删按变更日志增量维护（流送挂载不触发全量重建）
     [[nodiscard]] bool ensureCollectCache(const scene::Scene& scene);
@@ -398,6 +400,11 @@ private:
     std::vector<std::unique_ptr<rhi::Buffer>> frame_uniforms_;
     std::shared_ptr<Texture> white_texture_;
     std::shared_ptr<Texture> black_texture_;
+    struct EmissionTextureEntry {
+        glm::vec3 color_{0.0f};
+        std::shared_ptr<Texture> texture_;
+    };
+    std::vector<EmissionTextureEntry> emission_textures_;
     std::shared_ptr<Texture> normal_texture_;
     std::shared_ptr<Texture> orm_texture_;
     std::shared_ptr<Texture> environment_texture_;
