@@ -171,7 +171,7 @@ Renderer::Renderer(rhi::Device& device, std::string_view shader_dir,
         cluster_hzb_pipeline_ = nullptr;
     }
     {
-        std::array<glm::vec4, 6> zero_planes{};
+        std::array<glm::vec4, 8> zero_planes{};
         cluster_planes_buffers_.resize(device_.frameSlotCount());
         for (auto& buffer : cluster_planes_buffers_) {
             rhi::BufferDesc desc{};
@@ -2137,10 +2137,19 @@ void Renderer::prepareClusterCulling(rhi::CommandList& commands, const scene::Sc
     }
     last_gpu_cluster_visible_ = 0;
     last_cluster_prepared_slot_ = device_.frameSlot();
-    const glm::mat4 view_projection = camera.projectionMatrix() * camera.viewMatrix();
+    const glm::mat4 projection = camera.projectionMatrix();
+    const glm::mat4 view_projection = projection * camera.viewMatrix();
     const Frustum view_frustum = Frustum::fromMatrix(view_projection);
     rhi::Buffer& planes = *cluster_planes_buffers_[device_.frameSlot()];
-    const std::array<glm::vec4, 6> plane_data = view_frustum.planes_;
+    // 前 6 个是视锥平面，第 7 个存屏幕半径换算参数：
+    // x/y = 投影矩阵对角项绝对值（NDC 半径换算），z = 近平面（深度跨度换算）。
+    // 不能用 view_projection 对角项：它随相机旋转变号，负值会让 HZB 采样区域
+    // 为空并误判所有簇被遮挡。
+    std::array<glm::vec4, 8> plane_data{};
+    std::copy(view_frustum.planes_.begin(), view_frustum.planes_.end(),
+              plane_data.begin());
+    plane_data[6] = glm::vec4(std::abs(projection[0][0]), std::abs(projection[1][1]),
+                              projection[3][2] / projection[2][2], 0.0f);
     planes.updateRange(std::as_bytes(std::span(plane_data)), 0);
 
     commands.bindComputePipeline(*cluster_cull_pipeline_);

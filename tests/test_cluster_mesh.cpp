@@ -217,6 +217,45 @@ int main() {
                   "GPU 剔除路径与 CPU 路径像素完全一致");
         }
 
+        // 3.5b 回归：相机位于 -Z 看向 +Z 时 VP 对角项为负。
+        // 早期实现用 view_projection 对角项换算屏幕半径，负半径使 HZB 采样
+        // 区间反向、循环不执行，max_depth 保持 0，所有 cluster 被误判遮挡。
+        {
+            camera.setPosition({4.0f, 12.0f, -4.0f});
+            camera.setTarget({4.0f, 0.0f, 4.0f});
+            const glm::mat4 vp = camera.projectionMatrix() * camera.viewMatrix();
+            check(vp[0][0] < 0.0f || vp[1][1] < 0.0f, "回归视角：VP 对角项为负");
+
+            // CPU 基准
+            renderer.setGpuClusterCulling(false);
+            render_frame();
+            device->readTexture(*color_target, pixels);
+            const std::vector<std::byte> cpu_pixels = pixels;
+
+            // GPU 剔除
+            renderer.setGpuClusterCulling(true);
+            gfx::RendererStats gpu_stats{};
+            for (int i = 0; i < 4; ++i) {
+                gpu_stats = render_frame();
+            }
+            device->readTexture(*color_target, pixels);
+
+            const gfx::Frustum frustum = gfx::Frustum::fromMatrix(vp);
+            std::uint32_t expected_visible = 0;
+            for (const gfx::MeshCluster& cluster : clusters) {
+                if (frustum.intersectsSphere(cluster.bounds_center_,
+                                             cluster.bounds_radius_)) {
+                    ++expected_visible;
+                }
+            }
+            check(expected_visible > 0, "回归视角：CPU 视锥可见 cluster 非零");
+            check(renderer.debugClusterVisibleCount(handle) == expected_visible,
+                  "回归视角：GPU 计数与 CPU 一致");
+            check(pixels.size() == cpu_pixels.size() &&
+                      std::memcmp(pixels.data(), cpu_pixels.data(), pixels.size()) == 0,
+                  "回归视角：GPU 与 CPU 像素完全一致");
+        }
+
         // 3.6 HZB 遮挡剔除：在相机与 cluster 平面之间放遮挡平面，
         //     生成 HZB 后 cluster 应被遮挡剔除，且画面与剔除前一致（本来不可见）
         {

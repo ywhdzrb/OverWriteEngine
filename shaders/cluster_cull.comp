@@ -15,7 +15,7 @@ layout(set = 0, binding = 0) readonly buffer Clusters {
     Cluster clusters[];
 };
 layout(set = 0, binding = 1) readonly buffer Planes {
-    vec4 planes[];  // 6 个平面，dot(n, p) + d >= 0 为内部
+    vec4 planes[];  // 6 个平面 + [6] 相机参数（focalX, focalY, near, 保留）
 };
 layout(set = 0, binding = 2) writeonly buffer Commands {
     uint commands[];  // 每命令 5 uint（indexCount/instanceCount/firstIndex/vertexOffset/firstInstance）
@@ -43,10 +43,11 @@ bool occluded(vec3 center, float radius) {
         return false;  // 相机背后：交给视锥测试，避免误剔
     }
     const vec3 ndc = clip.xyz / clip.w;
-    // 屏幕半径（NDC）：用投影矩阵对角项从世界半径换算
-    const float radius_ndc =
-        radius * max(push.view_projection[0][0], push.view_projection[1][1]) /
-        max(clip.w, 0.001);
+    // 屏幕半径（NDC）：相机参数由 CPU 从投影矩阵提取。
+    // 不能用 view_projection 对角项：它随相机旋转变号，负半径会让下面
+    // 的采样区间反向、循环不执行，max_depth 保持 0 导致所有簇被误判遮挡。
+    const float focal = max(abs(planes[6].x), abs(planes[6].y));
+    const float radius_ndc = radius * focal / max(clip.w, 0.001);
     const vec2 uv_min = clamp(ndc.xy - radius_ndc, -1.0, 1.0);
     const vec2 uv_max = clamp(ndc.xy + radius_ndc, -1.0, 1.0);
     const ivec2 lo = ivec2((uv_min * 0.5 + 0.5) * float(kHzbSize));
@@ -60,10 +61,9 @@ bool occluded(vec3 center, float radius) {
         }
     }
     // 球最近点 NDC 深度：透视深度导数 d(ndc)/dz = near / z^2（far>>near 近似），
-    // 乘以半径得到跨度；near 从投影矩阵推导（near = m23 / m22）
-    const float near_plane =
-        push.view_projection[2][3] / push.view_projection[2][2];
-    const float depth_span = radius * abs(near_plane) / max(clip.w * clip.w, 0.001);
+    // 乘以半径得到跨度；near 由 CPU 从投影矩阵推导。
+    const float near_plane = abs(planes[6].z);
+    const float depth_span = radius * near_plane / max(clip.w * clip.w, 0.001);
     const float nearest_z = ndc.z - depth_span;
     return nearest_z > max_depth;
 }
