@@ -128,6 +128,7 @@ struct VoxelSample {
     float distance_ = 0.0f;
     glm::vec3 albedo_{0.0f};
     std::uint32_t instance_ = 0xFFFFFFFFu;  // 0xFFFFFFFF = 没有命中
+    bool triangle_tested_ = false;         // 是否至少做过一次三角形距离
 };
 
 // 单个世界坐标的最近实例采样（AABB 剪枝；与全量构建/增量更新共用）
@@ -144,6 +145,7 @@ VoxelSample sampleSceneVoxel(const std::vector<PreparedInstance>& prepared, cons
             if (pointAabbDistance(p, triangle.min_, triangle.max_) >= sample.distance_) {
                 continue;
             }
+            sample.triangle_tested_ = true;
             const float distance =
                 pointTriangleDistance(p, triangle.a_, triangle.b_, triangle.c_);
             if (distance < sample.distance_) {
@@ -230,7 +232,7 @@ SdfVolume buildMeshSdf(std::span<const Vertex> vertices, std::span<const std::ui
 
 SdfVolume buildSceneSdf(std::span<const SdfMeshInstance> instances,
                         const glm::vec3& bounds_min, const glm::vec3& bounds_max,
-                        std::uint32_t resolution) {
+                        std::uint32_t resolution, float max_distance) {
     validateVolumeExtent(bounds_min, bounds_max, resolution);
     const std::vector<PreparedInstance> prepared = prepareSceneInstances(instances);
 
@@ -248,13 +250,15 @@ SdfVolume buildSceneSdf(std::span<const SdfMeshInstance> instances,
     const glm::vec3 voxel = extent / static_cast<float>(resolution);
     // 全局体素格点索引：对齐体积的同一世界格点计算逐位一致（重叠复用前提）
     const glm::vec3 grid_origin = bounds_min / voxel;
-    const float max_distance = glm::length(extent);
+    const float diagonal = glm::length(extent);
+    const float field_limit =
+        max_distance > 0.0f ? std::min(max_distance, diagonal) : diagonal;
     for (std::uint32_t z = 0; z < resolution; ++z) {
         for (std::uint32_t y = 0; y < resolution; ++y) {
             for (std::uint32_t x = 0; x < resolution; ++x) {
                 const glm::vec3 p =
                     (grid_origin + glm::vec3(x, y, z) + 0.5f) * voxel;
-                const VoxelSample sample = sampleSceneVoxel(prepared, p, max_distance);
+                const VoxelSample sample = sampleSceneVoxel(prepared, p, field_limit);
                 const std::size_t voxel =
                     (static_cast<std::size_t>(z) * resolution + y) * resolution + x;
                 volume.pixels_[voxel * 4U] = sample.distance_;
@@ -444,9 +448,13 @@ SdfDirtyRegion removeSceneSdfInstance(SdfVolume& volume,
 SdfVolume buildSceneSdfWithReuse(const SdfVolume& previous,
                                  std::span<const SdfMeshInstance> instances,
                                  const glm::vec3& bounds_min, const glm::vec3& bounds_max,
-                                 std::uint32_t resolution, std::size_t* reused_voxels) {
+                                 std::uint32_t resolution, std::size_t* reused_voxels,
+                                 std::size_t* skipped_voxels, float max_distance) {
     if (reused_voxels != nullptr) {
         *reused_voxels = 0;
+    }
+    if (skipped_voxels != nullptr) {
+        *skipped_voxels = 0;
     }
     validateVolumeExtent(bounds_min, bounds_max, resolution);
     const std::size_t voxel_count =
@@ -472,7 +480,7 @@ SdfVolume buildSceneSdfWithReuse(const SdfVolume& previous,
         shift = glm::ivec3(rounded);
     }
     if (!reusable) {
-        return buildSceneSdf(instances, bounds_min, bounds_max, resolution);
+        return buildSceneSdf(instances, bounds_min, bounds_max, resolution, max_distance);
     }
 
     const std::vector<PreparedInstance> prepared = prepareSceneInstances(instances);
@@ -485,9 +493,12 @@ SdfVolume buildSceneSdfWithReuse(const SdfVolume& previous,
     volume.instance_count_ = static_cast<std::uint32_t>(instances.size());
 
     const glm::vec3 grid_origin = bounds_min / voxel;
-    const float max_distance = glm::length(extent);
+    const float diagonal = glm::length(extent);
+    const float field_limit =
+        max_distance > 0.0f ? std::min(max_distance, diagonal) : diagonal;
     const int resolution_i = static_cast<int>(resolution);
     std::size_t reused = 0;
+    std::size_t skipped = 0;
     for (std::uint32_t z = 0; z < resolution; ++z) {
         for (std::uint32_t y = 0; y < resolution; ++y) {
             for (std::uint32_t x = 0; x < resolution; ++x) {
@@ -508,7 +519,10 @@ SdfVolume buildSceneSdfWithReuse(const SdfVolume& previous,
                 }
                 const glm::vec3 p =
                     (grid_origin + glm::vec3(x, y, z) + 0.5f) * voxel;
-                const VoxelSample sample = sampleSceneVoxel(prepared, p, max_distance);
+                const VoxelSample sample = sampleSceneVoxel(prepared, p, field_limit);
+                if (!sample.triangle_tested_) {
+                    ++skipped;
+                }
                 volume.pixels_[voxel_index * 4U] = sample.distance_;
                 volume.pixels_[voxel_index * 4U + 1U] = sample.albedo_.x;
                 volume.pixels_[voxel_index * 4U + 2U] = sample.albedo_.y;
@@ -522,6 +536,9 @@ SdfVolume buildSceneSdfWithReuse(const SdfVolume& previous,
     }
     if (reused_voxels != nullptr) {
         *reused_voxels = reused;
+    }
+    if (skipped_voxels != nullptr) {
+        *skipped_voxels = skipped;
     }
     return volume;
 }

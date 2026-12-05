@@ -36,6 +36,9 @@ public:
         float extent_ = 32.0f;  // 立方体世界边长（米）
         // 相机偏离体积中心超过 extent*0.5 的该比例时触发重建
         float recenter_fraction_ = 0.25f;
+        // SDF 距离钳制（0 = 体积对角线）。GI/AO 只用有限追踪范围，
+        // 钳制后远景体素无需三角形测试（计入 skipped）。
+        float sdf_max_distance_ = 0.0f;
     };
 
     SceneSdfClipmap(TaskScheduler& scheduler, Config config);
@@ -56,7 +59,8 @@ public:
 
     struct RebuildStats {
         std::size_t reused_voxels_ = 0;   // 重叠区域直接拷贝的体素
-        std::size_t rebuilt_voxels_ = 0;  // 实际重算的体素
+        std::size_t rebuilt_voxels_ = 0;  // 实际做了三角形测试的体素
+        std::size_t skipped_voxels_ = 0;  // 重算但被距离钳制（无三角形测试）
     };
 
     [[nodiscard]] const SdfVolume& volume() const noexcept { return *volume_; }

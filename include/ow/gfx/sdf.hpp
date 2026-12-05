@@ -60,10 +60,13 @@ struct SdfMeshInstance {
 
 // 多网格合并 SDF：逐体素取所有实例表面的最近距离；
 // GBA 记录最近实例的 albedo，nearest_ 记录实例索引。
+// max_distance > 0 时距离场钳制到该值（远景体素不做三角形测试，供 AO/GI
+// 有限追踪范围使用）；0 = 体积对角线（不钳制）。
 [[nodiscard]] SdfVolume buildSceneSdf(std::span<const SdfMeshInstance> instances,
                                       const glm::vec3& bounds_min,
                                       const glm::vec3& bounds_max,
-                                      std::uint32_t resolution);
+                                      std::uint32_t resolution,
+                                      float max_distance = 0.0f);
 
 // 增量更新影响的体素范围（闭区间，体素坐标）
 struct SdfDirtyRegion {
@@ -100,12 +103,15 @@ struct SdfDirtyRegion {
 // bounds_min 之差为体素尺寸的整数倍（全局体素网格对齐）。
 // 重叠区域的 pixels_/nearest_ 直接拷贝，只重算新区域；
 // reused_voxels 返回复用的体素数。对齐不满足时退化为全量构建。
+// skipped_voxels 返回"重算但无需任何三角形测试"的体素（钳制到 max_distance）。
 [[nodiscard]] SdfVolume buildSceneSdfWithReuse(const SdfVolume& previous,
                                                std::span<const SdfMeshInstance> instances,
                                                const glm::vec3& bounds_min,
                                                const glm::vec3& bounds_max,
                                                std::uint32_t resolution,
-                                               std::size_t* reused_voxels = nullptr);
+                                               std::size_t* reused_voxels = nullptr,
+                                               std::size_t* skipped_voxels = nullptr,
+                                               float max_distance = 0.0f);
 
 // 从场景收集 SDF 实例：所有可见实体中带 MeshComponent 的常驻网格。
 // 返回的 spans 指向 Mesh 的 CPU 副本，mesh_holder_ 持有网格保证生命周期。

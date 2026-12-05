@@ -257,6 +257,41 @@ int main() {
             check(stats.rebuilt_voxels_ <= voxel_count * 4U / 10U, "重算体素数显著下降");
         }
 
+        // ===== 3c. 稀疏场景：距离钳制 + skipped 体素统计 =====
+        {
+            constexpr std::uint32_t kSparseRes = 32;
+            constexpr float kSparseExtent = 16.0f;
+            constexpr float kSparseClamp = 4.0f;
+            const GeometryData sparse_box = makeBox(0.6f);
+            const gfx::SdfMeshInstance sparse_instances[] = {
+                {sparse_box.vertices_, sparse_box.indices_, glm::mat4(1.0f),
+                 glm::vec3(0.8f)}};
+            gfx::SceneSdfClipmap sparse_clipmap(scheduler, {
+                                                              .resolution_ = kSparseRes,
+                                                              .extent_ = kSparseExtent,
+                                                              .recenter_fraction_ = 0.25f,
+                                                              .sdf_max_distance_ = kSparseClamp,
+                                                          });
+            (void)sparse_clipmap.update({0.0f, 0.0f, 0.0f}, sparse_instances);
+            sparse_clipmap.wait();
+            (void)sparse_clipmap.update({3.0f, 0.0f, 0.0f}, sparse_instances);
+            sparse_clipmap.wait();
+            const gfx::SceneSdfClipmap::RebuildStats stats = sparse_clipmap.lastRebuildStats();
+            const std::size_t total =
+                static_cast<std::size_t>(kSparseRes) * kSparseRes * kSparseRes;
+            std::printf(
+                "[INFO] 稀疏场景：复用 %zu，三角形测试 %zu，钳制跳过 %zu（总 %zu）\n",
+                stats.reused_voxels_, stats.rebuilt_voxels_, stats.skipped_voxels_, total);
+            check(stats.skipped_voxels_ > stats.rebuilt_voxels_ * 5,
+                  "钳制跳过体素显著多于三角形测试体素");
+            check(stats.rebuilt_voxels_ < total / 10U, "三角形测试体素显著下降（<10%）");
+            const gfx::SdfVolume sparse_reference = gfx::buildSceneSdf(
+                sparse_instances, sparse_clipmap.volume().bounds_min_,
+                sparse_clipmap.volume().bounds_max_, kSparseRes, kSparseClamp);
+            check(samePixels(sparse_clipmap.volume(), sparse_reference),
+                  "稀疏钳制结果与全量重建逐位一致");
+        }
+
         // ===== 4. 连续流送 + 内存有界 =====
         const std::size_t expected_pixels =
             static_cast<std::size_t>(kResolution) * kResolution * kResolution * 4U;

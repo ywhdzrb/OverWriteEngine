@@ -86,17 +86,21 @@ void SceneSdfClipmap::submitBuild(const glm::vec3& center_position,
                                  signature] {
         try {
             std::size_t reused_voxels = 0;
+            std::size_t skipped_voxels = 0;
             SdfVolume built =
                 previous != nullptr
                     ? buildSceneSdfWithReuse(*previous, *snapshot, bounds_min, bounds_max,
-                                             resolution, &reused_voxels)
-                    : buildSceneSdf(*snapshot, bounds_min, bounds_max, resolution);
+                                             resolution, &reused_voxels, &skipped_voxels,
+                                             config_.sdf_max_distance_)
+                    : buildSceneSdf(*snapshot, bounds_min, bounds_max, resolution,
+                                    config_.sdf_max_distance_);
             const std::size_t total = static_cast<std::size_t>(resolution) * resolution *
                                       resolution;
             auto completed = std::make_shared<CompletedVolume>();
             completed->volume_ = std::make_shared<SdfVolume>(std::move(built));
             completed->signature_ = signature;
-            completed->stats_ = {reused_voxels, total - reused_voxels};
+            completed->stats_ = {reused_voxels, total - reused_voxels - skipped_voxels,
+                                 skipped_voxels};
             {
                 std::lock_guard lock(mutex_);
                 completed_ = std::move(completed);
