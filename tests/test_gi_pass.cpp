@@ -326,7 +326,47 @@ int main() {
         check(accumulated_variance < single_frame_variance * 0.35,
               "时间累积显著降低逐像素方差");
 
-        // 3. 相机横移 + 重投影：对比历史对齐与不对齐
+        // 3. 材质接入：关闭直射光，仅靠累积 GI 照明（验证纹理真正进入着色器）
+        renderer.setSunColor({1.0f, 1.0f, 1.0f}, 0.0f);
+        renderer.setAmbient({0.0f, 0.0f, 0.0f});
+        renderer.setGiTexture(&gi_pass.result());
+        const auto renderSceneOnly = [&]() {
+            device->beginFrame();
+            {
+                rhi::CommandList& commands = device->commandList();
+                rhi::RenderTarget* targets[] = {color_target.get()};
+                rhi::RenderPassDesc pass_desc{};
+                pass_desc.color_targets_ = targets;
+                pass_desc.depth_target_ = depth_target.get();
+                pass_desc.clear_color_ = {.red_ = 0.0f, .green_ = 0.0f, .blue_ = 0.0f,
+                                          .alpha_ = 1.0f};
+                commands.beginPass(pass_desc);
+                (void)renderer.render(commands, {kSize, kSize}, scene, camera);
+                commands.endPass();
+            }
+            device->endFrame();
+            device->waitIdle();
+            return readTextureData(*device, *color_target);
+        };
+        const std::vector<std::byte> color_with_gi = renderSceneOnly();
+        renderer.setGiTexture(nullptr);
+        const std::vector<std::byte> color_without_gi = renderSceneOnly();
+
+        // 同一光照下对比开/关 GI：差值应全部来自累积 GI，且带红盒的反照率
+        double diff_red = 0.0;
+        double diff_green = 0.0;
+        for (std::uint32_t index : near_cube_pixels) {
+            diff_red += channel(color_with_gi, index, 0) - channel(color_without_gi, index, 0);
+            diff_green += channel(color_with_gi, index, 1) - channel(color_without_gi, index, 1);
+        }
+        diff_red /= static_cast<double>(near_cube_pixels.size());
+        diff_green /= static_cast<double>(near_cube_pixels.size());
+        std::printf("[INFO] 材质 GI 差值：R=%.2f G=%.2f（像素=%zu）\n", diff_red, diff_green,
+                    near_cube_pixels.size());
+        check(diff_red > 0.5, "累积 GI 经材质进入最终画面");
+        check(diff_red > diff_green + 0.2, "进入画面的 GI 保留红盒反照率色调");
+
+        // 4. 相机横移 + 重投影：对比历史对齐与不对齐
         gfx::GiPass gi_reprojected(*device, OW_SHADER_DIR, {kSize, kSize});
         gfx::GiPass gi_naive(*device, OW_SHADER_DIR, {kSize, kSize});
         gi_naive.setReprojectionEnabled(false);

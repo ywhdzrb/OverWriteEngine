@@ -157,6 +157,11 @@ public:
         sdf_bounds_size_ = glm::max(bounds_max - bounds_min, glm::vec3(1e-5f));
     }
 
+    // 屏幕空间累积 GI（通常是 GiPass::result()）。设置后材质按屏幕坐标采样该纹理，
+    // 同时关闭每像素 SDF 间接光（避免重复计算）；nullptr 恢复默认黑纹理。
+    // 纹理必须与场景颜色目标同尺寸，并在使用期间保持存活。
+    void setGiTexture(rhi::Texture* texture) noexcept { gi_texture_ = texture; }
+
     // 清空大场景收集缓存（静态标记变化后调用；下一帧全量重建并构建空间网格）
     void invalidateCollectCache() noexcept { collect_cache_valid_ = false; }
 
@@ -195,8 +200,9 @@ private:
         glm::vec4 cascade_splits_;   // 各联末端距离（世界单位）
         glm::vec4 sdf_bounds_min_;   // 场景 SDF 世界包围盒最小（xyz）
         glm::vec4 sdf_bounds_size_;  // 场景 SDF 世界包围盒尺寸（xyz）
+        glm::vec4 gi_params_;        // x = 每像素 SDF 间接光缩放（有累积 GI 纹理时为 0）
     };
-    static_assert(sizeof(FrameUniforms) == 448, "帧 uniform 必须按 std140 对齐");
+    static_assert(sizeof(FrameUniforms) == 464, "帧 uniform 必须按 std140 对齐");
 
     // 每实体推送常量（112 字节，低于 Vulkan 保底 128）
     // 不同着色模型复用同一布局：
@@ -309,6 +315,7 @@ private:
     std::shared_ptr<Texture> sdf_texture_;  // 场景 SDF（默认 1x1x1 远距离 = 无遮蔽）
     glm::vec3 sdf_bounds_min_{0.0f};
     glm::vec3 sdf_bounds_size_{1.0f};
+    rhi::Texture* gi_texture_ = nullptr;  // 累积 GI（为空时用黑纹理 + 每像素 SDF GI）
     std::vector<std::unique_ptr<rhi::Buffer>> cluster_planes_buffers_;
     std::unordered_map<life::Handle<scene::Entity>, ClusterGpuResources, EntityHandleHash>
         cluster_resources_;

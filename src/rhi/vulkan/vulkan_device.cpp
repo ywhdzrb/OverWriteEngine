@@ -1123,14 +1123,15 @@ public:
             push_stage_flags_ = push_range.stageFlags;
 
             // set0 = 帧 UBO；set1..13 = 材质/环境/阴影/探针/splat/自发光/AO/SDF 纹理槽位；
-            // set14 = pass 级 UBO（GI 等独立通道）
-            const VkDescriptorSetLayout layouts[15] = {
+            // set14 = pass 级 UBO（GI 等独立通道）；set15 = GI 累积纹理
+            const VkDescriptorSetLayout layouts[16] = {
                 set0_layout, set1_layout, set1_layout, set1_layout, set1_layout,
                 set1_layout, set1_layout, set1_layout, set1_layout, set1_layout,
-                set1_layout, set1_layout, set1_layout, set1_layout, pass_layout};
+                set1_layout, set1_layout, set1_layout, set1_layout, pass_layout,
+                set1_layout};
             VkPipelineLayoutCreateInfo layout_info{};
             layout_info.sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO;
-            layout_info.setLayoutCount = 15;
+            layout_info.setLayoutCount = 16;
             layout_info.pSetLayouts = layouts;
             if (desc.pushConstantSize_ > 0) {
                 layout_info.pushConstantRangeCount = 1;

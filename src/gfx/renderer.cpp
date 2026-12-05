@@ -1317,6 +1317,8 @@ void Renderer::uploadFrameUniforms(const Camera& camera) {
     uniforms.cascade_splits_ = cascade_splits_;
     uniforms.sdf_bounds_min_ = glm::vec4(sdf_bounds_min_, 0.0f);
     uniforms.sdf_bounds_size_ = glm::vec4(sdf_bounds_size_, 0.0f);
+    // 有累积 GI 纹理时关闭每像素 SDF 间接光，避免与屏幕空间 GI 重复计能
+    uniforms.gi_params_ = glm::vec4(gi_texture_ != nullptr ? 0.0f : 1.0f, 0.0f, 0.0f, 0.0f);
 
     auto& buffer = frame_uniforms_[device_.frameSlot()];
     buffer->update(std::as_bytes(std::span(&uniforms, 1)));
@@ -1365,6 +1367,9 @@ void Renderer::bindMaterialTextures(rhi::CommandList& commands, const Material& 
     bindTexture(material.occlusion_, white_texture_, rhi::TextureSlot::Occlusion);
     // 场景 SDF（采样器 3D；默认远距离纹理 → AO 为 1）
     commands.bindTexture(sdf_texture_->rhiTexture(), rhi::TextureSlot::Sdf);
+    // 累积 GI（背景：默认黑纹理 = 0，不影响材质结果）
+    commands.bindTexture(gi_texture_ != nullptr ? *gi_texture_ : black_texture_->rhiTexture(),
+                         rhi::TextureSlot::Gi);
     commands.bindTexture(environment_texture_->rhiTexture(), rhi::TextureSlot::Environment);
     commands.bindTexture(irradiance_texture_->rhiTexture(), rhi::TextureSlot::Irradiance);
     if (shadow_ready_ && shadow_target_ != nullptr) {
