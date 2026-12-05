@@ -1,0 +1,59 @@
+#version 450
+// cluster-driven 软件光栅：只光栅化 GPU 剔除输出的可见 cluster 三角形。
+// 绑定：0 = 顶点（vec4 xy=NDC）、1 = 索引、2 = cluster_cull 命令缓冲
+//       （每命令 5 uint：indexCount/instanceCount/firstIndex/...）、3 = 可见计数、
+//       4 = visibility 输出（RG32UI：depth bits + triangle id）。
+layout(local_size_x = 8, local_size_y = 8) in;
+
+layout(set = 0, binding = 0) readonly buffer Vertices { vec4 positions[]; };
+layout(set = 0, binding = 1) readonly buffer Indices { uint indices[]; };
+layout(set = 0, binding = 2) readonly buffer Commands { uint commands[]; };
+layout(set = 0, binding = 3) readonly buffer Counts { uint visible_count; };
+layout(set = 0, binding = 4, rg32ui) uniform uimage2D visibility;
+
+void main() {
+    const ivec2 pixel = ivec2(gl_GlobalInvocationID.xy);
+    if (pixel.x >= 64 || pixel.y >= 64) {
+        return;
+    }
+    const vec2 p = (vec2(pixel) + 0.5) / 64.0 * 2.0 - 1.0;
+    float best_depth = 1.0;
+    uint best_id = 0xFFFFFFFFu;
+    const uint cluster_count = visible_count;
+    for (uint cluster = 0; cluster < cluster_count; ++cluster) {
+        const uint base = cluster * 5u;
+        const uint index_count = commands[base + 0u];
+        const uint first_index = commands[base + 2u];
+        for (uint offset = 0; offset + 2u < index_count; offset += 3u) {
+            const uint ia = indices[first_index + offset];
+            const uint ib = indices[first_index + offset + 1u];
+            const uint ic = indices[first_index + offset + 2u];
+            const vec2 a = positions[ia].xy;
+            const vec2 b = positions[ib].xy;
+            const vec2 c = positions[ic].xy;
+            const float area = (b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x);
+            if (abs(area) < 1e-6) {
+                continue;
+            }
+            const float w0 = ((b.x - p.x) * (c.y - p.y) - (b.y - p.y) * (c.x - p.x)) / area;
+            const float w1 = ((c.x - p.x) * (a.y - p.y) - (c.y - p.y) * (a.x - p.x)) / area;
+            const float w2 = 1.0 - w0 - w1;
+            const bool inside = (w0 >= 0.0 && w1 >= 0.0 && w2 >= 0.0) ||
+                                (w0 <= 0.0 && w1 <= 0.0 && w2 <= 0.0);
+            if (!inside) {
+                continue;
+            }
+            const float depth = 0.5;
+            if (depth < best_depth) {
+                best_depth = depth;
+                best_id = (first_index + offset) / 3u;  // 全局三角形索引
+            }
+        }
+    }
+    if (best_id == 0xFFFFFFFFu) {
+        imageStore(visibility, pixel, uvec4(0xFFFFFFFFu, 0xFFFFFFFFu, 0u, 0u));
+    } else {
+        imageStore(visibility, pixel,
+                   uvec4(uint(best_depth * 16777215.0), best_id, 0u, 0u));
+    }
+}
