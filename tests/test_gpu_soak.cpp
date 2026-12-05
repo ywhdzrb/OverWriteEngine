@@ -48,7 +48,7 @@ const std::string kDir = "/tmp/opencode/gpu_soak_cells";
 constexpr int kCells = 8;
 constexpr int kEntitiesPerCell = 256;
 constexpr float kCellSpacing = 100.0f;
-constexpr int kFrames = 600;
+constexpr int kDefaultFrames = 600;
 constexpr int kSwitchInterval = 40;
 
 // 进程 RSS（字节）；Linux /proc/self/status VmRSS
@@ -169,15 +169,20 @@ int main() {
         }
         streamer.waitAll();
 
+        // 帧数可用 OW_SOAK_FRAMES 环境变量覆盖（10 分钟长跑：300000 帧）
+        int frame_count = kDefaultFrames;
+        if (const char* env = std::getenv("OW_SOAK_FRAMES")) {
+            frame_count = std::max(std::atoi(env), 100);
+        }
         const std::size_t rss_after_warmup = currentRssBytes();
         // GPU 分配记账（引擎显式 vkAllocateMemory 存活字节）：warmup 后应稳定。
         // 本机驱动不支持 VK_EXT_device_memory_report，改由引擎侧记账覆盖显式分配；
         // 驱动内部缓存与交换链图像不计入（外部工具才能覆盖）。
         const std::uint64_t gpu_memory_after_warmup = device->allocatedMemoryBytes();
         std::vector<double> frame_ms;
-        frame_ms.reserve(kFrames);
+        frame_ms.reserve(static_cast<std::size_t>(frame_count));
         std::uint32_t last_draw_calls = 0;
-        for (int i = 0; i < kFrames; ++i) {
+        for (int i = 0; i < frame_count; ++i) {
             const auto start = std::chrono::steady_clock::now();
             const ow::gfx::RendererStats stats = render_frame(i + 40);
             last_draw_calls = stats.draw_calls_;
@@ -188,9 +193,9 @@ int main() {
         // 循环结束后等待在途流送完成；先渲染一帧触发最终块切换并等它加载，
         // 再渲染同块稳定帧验证稳态（600 帧时最后切换落在块 0，需两段等待）
         streamer.waitAll();
-        (void)render_frame(kFrames + 40);
+        (void)render_frame(frame_count + 40);
         streamer.waitAll();
-        const ow::gfx::RendererStats final_stats = render_frame(kFrames + 41);
+        const ow::gfx::RendererStats final_stats = render_frame(frame_count + 41);
         const std::size_t rss_at_end = currentRssBytes();
         const std::uint64_t gpu_memory_at_end = device->allocatedMemoryBytes();
 
@@ -207,7 +212,7 @@ int main() {
         std::printf("[INFO] gpu_soak：%d 帧，前 50 帧中位 %.2f ms，后 50 帧中位 %.2f ms，"
                     "RSS %.1f MB -> %.1f MB，GPU 分配 %.1f MB -> %.1f MB，"
                     "稳态帧 draw calls=%u\n",
-                    kFrames, first_median, last_median,
+                    frame_count, first_median, last_median,
                     static_cast<double>(rss_after_warmup) / (1024.0 * 1024.0),
                     static_cast<double>(rss_at_end) / (1024.0 * 1024.0),
                     static_cast<double>(gpu_memory_after_warmup) / (1024.0 * 1024.0),
@@ -229,7 +234,7 @@ int main() {
         (void)last_draw_calls;
 
         if (g_failures == 0) {
-            std::printf("[OK] gpu_soak：%d 帧稳定性通过\n", kFrames);
+            std::printf("[OK] gpu_soak：%d 帧稳定性通过\n", frame_count);
             return 0;
         }
         std::fprintf(stderr, "[FAIL] %d 项失败\n", g_failures);

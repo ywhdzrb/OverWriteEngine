@@ -199,10 +199,10 @@ int main() {
                         per_object_stats.draw_calls_, instanced_stats.draw_calls_, max_diff);
         }
 
-        // 大规模实例化压力：2048 个立方体应合并为极少 draw call，记录帧时间
+        // 大规模实例化压力：10000 个立方体应合并为极少 draw call，记录帧时间
         {
             ow::scene::Scene stress_scene;
-            constexpr int kStressCount = 2048;
+            constexpr int kStressCount = 10000;
             for (int i = 0; i < kStressCount; ++i) {
                 const auto handle = stress_scene.createEntity();
                 ow::scene::Entity* entity = stress_scene.getEntity(handle);

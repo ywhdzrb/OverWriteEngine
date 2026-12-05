@@ -29,7 +29,7 @@ void check(bool condition, const char* what) {
 
 const std::string kDir = "/tmp/opencode/streaming_stress";
 constexpr int kCellCount = 24;
-constexpr int kEntitiesPerCell = 128;
+constexpr int kEntitiesPerCell = 512;
 constexpr float kCellSpacing = 100.0f;
 
 // 生成单分块场景文件：kEntitiesPerCell 个共享网格/材质的立方体
@@ -124,8 +124,8 @@ int main() {
     const double load_ms = elapsedMs(load_start);
     std::printf("[INFO] scene_stress 串行加载 %d 分块（%d 实体）耗时 %.0f ms\n", kCellCount,
                 kCellCount * kEntitiesPerCell, load_ms);
-    // 预算宽松：单核解析 3000+ 实体 + JSON，10 秒内完成（超出说明有明显性能问题）
-    check(load_ms < 10000.0, "流送全部加载在 10 秒预算内");
+    // 预算宽松：12288 实体 JSON 解析 + 挂载，10 秒内完成（超出说明有明显性能问题）
+    check(load_ms < 10000.0, "流送 12000+ 实体在 10 秒预算内");
 
     // 3. 远离所有分块：全部卸载，实体与引用计数回落
     const auto unload_start = std::chrono::steady_clock::now();
