@@ -294,12 +294,15 @@ void SceneStreamer::submitPrepare(std::size_t index) {
                 *prepared_assets = prepare();
             } else if (primitive_pool != nullptr && primitive_device != nullptr) {
                 // 引擎侧图元：扫描 mesh 组件的 asset 名并生成 CPU 数据
+                struct PartJob {
+                    std::shared_ptr<std::vector<Vertex>> vertices_;
+                    std::shared_ptr<std::vector<std::uint32_t>> indices_;
+                    std::shared_ptr<ModelMaterial> material_;
+                };
                 struct PrimitiveJob {
                     std::string name_;
                     std::string material_name_;
-                    std::shared_ptr<std::vector<Vertex>> vertices_;
-                    std::shared_ptr<std::vector<std::uint32_t>> indices_;
-                    std::shared_ptr<ModelMaterial> model_material_;  // 文件内嵌材质（可空）
+                    std::vector<PartJob> parts_;
                 };
                 const auto has_model_extension = [](const std::string& name) {
                     const auto ends = [&name](std::string_view suffix) {
@@ -319,45 +322,31 @@ void SceneStreamer::submitPrepare(std::size_t index) {
                             const std::string asset = json.value("asset", std::string{});
                             const std::string material_name =
                                 json.value("material", std::string{});
+                            std::vector<PartJob> part_jobs;
                             auto vertices = std::make_shared<std::vector<Vertex>>();
                             auto indices = std::make_shared<std::vector<std::uint32_t>>();
                             if (generatePrimitiveCube(asset, *vertices, *indices)) {
-                                jobs->push_back(
-                                    {asset, material_name, std::move(vertices), std::move(indices)});
+                                part_jobs.push_back({std::move(vertices), std::move(indices),
+                                                     nullptr});
                             } else if (has_model_extension(asset)) {
-                                // 引擎侧文件资产：工作线程纯 CPU 解析 OBJ/glTF/GLB/FBX，
-                                // 合并全部 primitive，并保留首个材质（含 CPU 贴图数据）
-                                const std::vector<SubMeshData> parts = loadModelParts(asset);
-                                std::vector<Vertex> merged_vertices;
-                                std::vector<std::uint32_t> merged_indices;
-                                for (const SubMeshData& part : parts) {
-                                    const auto base = static_cast<std::uint32_t>(
-                                        merged_vertices.size());
-                                    merged_vertices.insert(merged_vertices.end(),
-                                                           part.geometry_.vertices_.begin(),
-                                                           part.geometry_.vertices_.end());
-                                    for (const std::uint32_t index : part.geometry_.indices_) {
-                                        merged_indices.push_back(index + base);
+                                for (const SubMeshData& part : loadModelParts(asset)) {
+                                    if (part.geometry_.vertices_.empty() ||
+                                        part.geometry_.indices_.empty()) {
+                                        continue;
                                     }
-                                }
-                                if (!merged_vertices.empty() && !merged_indices.empty()) {
-                                    *vertices = std::move(merged_vertices);
-                                    *indices = std::move(merged_indices);
-                                    std::shared_ptr<ModelMaterial> model_material;
-                                    for (const SubMeshData& part : parts) {
-                                        if (!part.material_.name_.empty()) {
-                                            model_material = std::make_shared<ModelMaterial>(
-                                                part.material_);
-                                            break;
-                                        }
-                                    }
-                                    jobs->push_back({asset, material_name,
-                                                     std::move(vertices), std::move(indices),
-                                                     std::move(model_material)});
+                                    part_jobs.push_back(
+                                        {std::make_shared<std::vector<Vertex>>(
+                                             part.geometry_.vertices_),
+                                         std::make_shared<std::vector<std::uint32_t>>(
+                                             part.geometry_.indices_),
+                                         std::make_shared<ModelMaterial>(part.material_)});
                                 }
                             }
+                            if (!part_jobs.empty()) {
+                                jobs->push_back({asset, material_name, std::move(part_jobs)});
+                            }
                         } catch (...) {
-                            // 非 JSON 或非图元资产：忽略，挂载时按普通资产解析
+                            // 非 JSON 或解析失败：挂载时按普通资产解析
                         }
                     }
                 }
@@ -367,90 +356,157 @@ void SceneStreamer::submitPrepare(std::size_t index) {
                         std::shared_ptr<Mesh> mesh_;
                     };
                     auto state = std::make_shared<State>();
-                    *prepared_assets = [jobs, state, primitive_device, primitive_pool](
+                    *prepared_assets = [jobs, state, primitive_device, primitive_pool, specs](
                                            asset::AssetManager& assets) -> bool {
                         while (state->next_ < jobs->size()) {
                             const PrimitiveJob& job = (*jobs)[state->next_];
-                            if (assets.find<Mesh>(job.name_) != nullptr) {
-                                ++state->next_;
-                                state->mesh_.reset();
-                                continue;
-                            }
-                            if (state->mesh_ == nullptr) {
-                                state->mesh_ = Mesh::createStreamed(
-                                    *primitive_device, *primitive_pool,
-                                    static_cast<std::uint32_t>(job.vertices_->size()),
-                                    static_cast<std::uint32_t>(job.indices_->size()));
-                            }
-                            if (!state->mesh_->uploadVertexRange(0, *job.vertices_)) {
-                                return false;
-                            }
-                            if (!state->mesh_->uploadIndexRange(0, *job.indices_)) {
-                                return false;
-                            }
-                            state->mesh_->finalizeStreamed(
-                                static_cast<std::uint32_t>(job.vertices_->size()),
-                                static_cast<std::uint32_t>(job.indices_->size()));
-                            assets.add<Mesh>(job.name_, state->mesh_);
-                            // 引擎侧材质：优先文件内嵌材质/贴图；否则 color:R,G,B 约定
-                            if (!job.material_name_.empty() &&
-                                assets.find<Material>(job.material_name_) == nullptr) {
-                                auto material = std::make_shared<Material>();
-                                material->base_color_ = glm::vec3(0.8f);
-                                if (job.model_material_ != nullptr) {
-                                    const ModelMaterial& source = *job.model_material_;
-                                    material->base_color_ = glm::vec3(source.base_color_);
-                                    material->metallic_ = source.metallic_;
-                                    material->roughness_ = source.roughness_;
-                                    material->alpha_cutoff_ = source.alpha_cutoff_;
-                                    material->double_sided_ = source.double_sided_;
-                                    const auto make_texture = [&](const std::shared_ptr<ModelImage>& image,
-                                                                  bool srgb) {
-                                        if (image == nullptr || image->pixels_.empty()) {
-                                            return std::shared_ptr<Texture>();
-                                        }
-                                        return Texture::create(*primitive_device, image->pixels_,
-                                                               image->width_, image->height_,
-                                                               srgb);
-                                    };
-                                    const auto register_texture = [&](const char* suffix,
-                                                                      std::shared_ptr<Texture> texture) {
-                                        if (texture == nullptr) {
-                                            return;
-                                        }
-                                        assets.add<Texture>(
-                                            job.material_name_ + suffix, texture);
-                                    };
-                                    material->albedo_ = make_texture(source.albedo_image_, true);
-                                    register_texture(".albedo", material->albedo_);
-                                    material->normal_ = make_texture(source.normal_image_, false);
-                                    register_texture(".normal", material->normal_);
-                                    material->metallic_roughness_ =
-                                        make_texture(source.metallic_roughness_image_, false);
-                                    register_texture(".orm", material->metallic_roughness_);
-                                    material->occlusion_ =
-                                        make_texture(source.occlusion_image_, false);
-                                    register_texture(".occlusion", material->occlusion_);
-                                    material->emissive_ =
-                                        make_texture(source.emissive_image_, true);
-                                    register_texture(".emissive", material->emissive_);
-                                } else if (job.material_name_.rfind("color:", 0) == 0) {
-                                    float channels[3] = {0.8f, 0.8f, 0.8f};
-                                    std::sscanf(job.material_name_.c_str() + 6, "%f,%f,%f",
-                                                &channels[0], &channels[1], &channels[2]);
-                                    material->base_color_ = glm::vec3(channels[0], channels[1],
-                                                                      channels[2]);
+                            const std::size_t part_count = job.parts_.size();
+                            const std::string material_base = job.material_name_.empty()
+                                                                  ? job.name_ + ".mat"
+                                                                  : job.material_name_;
+                            const auto part_mesh_name = [&](std::size_t i) {
+                                return part_count > 1
+                                           ? job.name_ + "#" + std::to_string(i)
+                                           : job.name_;
+                            };
+                            const auto part_material_name = [&](std::size_t i) {
+                                return part_count > 1
+                                           ? material_base + "#" + std::to_string(i)
+                                           : material_base;
+                            };
+                            for (std::size_t i = 0; i < part_count; ++i) {
+                                const PartJob& part = job.parts_[i];
+                                const std::string mesh_name = part_mesh_name(i);
+                                if (assets.find<Mesh>(mesh_name) == nullptr) {
+                                    if (state->mesh_ == nullptr) {
+                                        state->mesh_ = Mesh::createStreamed(
+                                            *primitive_device, *primitive_pool,
+                                            static_cast<std::uint32_t>(
+                                                part.vertices_->size()),
+                                            static_cast<std::uint32_t>(
+                                                part.indices_->size()));
+                                    }
+                                    if (!state->mesh_->uploadVertexRange(0, *part.vertices_)) {
+                                        return false;
+                                    }
+                                    if (!state->mesh_->uploadIndexRange(0, *part.indices_)) {
+                                        return false;
+                                    }
+                                    state->mesh_->finalizeStreamed(
+                                        static_cast<std::uint32_t>(part.vertices_->size()),
+                                        static_cast<std::uint32_t>(part.indices_->size()));
+                                    assets.add<Mesh>(mesh_name, state->mesh_);
+                                    state->mesh_.reset();
                                 }
-                                assets.add<Material>(job.material_name_, material);
+                                const std::string material_name = part_material_name(i);
+                                if (assets.find<Material>(material_name) == nullptr) {
+                                    auto material = std::make_shared<Material>();
+                                    material->base_color_ = glm::vec3(0.8f);
+                                    // 识别加载器的默认空材质（OBJ 无 MTL 时）：
+                                    // 空名 + 白色 + 默认 PBR 参数 + 无贴图
+                                    const bool has_model_material =
+                                        part.material_ != nullptr &&
+                                        (!part.material_->name_.empty() ||
+                                         part.material_->albedo_image_ != nullptr ||
+                                         part.material_->normal_image_ != nullptr ||
+                                         (part.material_->base_color_ !=
+                                          glm::vec4(1.0f)) ||
+                                         part.material_->metallic_ != 0.0f ||
+                                         part.material_->roughness_ != 0.5f ||
+                                         part.material_->alpha_cutoff_ != 0.0f);
+                                    if (has_model_material) {
+                                        const ModelMaterial& source = *part.material_;
+                                        material->base_color_ = glm::vec3(source.base_color_);
+                                        material->metallic_ = source.metallic_;
+                                        material->roughness_ = source.roughness_;
+                                        material->alpha_cutoff_ = source.alpha_cutoff_;
+                                        material->double_sided_ = source.double_sided_;
+                                        const auto make_texture =
+                                            [&](const std::shared_ptr<ModelImage>& image,
+                                                bool srgb) {
+                                                if (image == nullptr ||
+                                                    image->pixels_.empty()) {
+                                                    return std::shared_ptr<Texture>();
+                                                }
+                                                return Texture::create(
+                                                    *primitive_device, image->pixels_,
+                                                    image->width_, image->height_, srgb);
+                                            };
+                                        const auto register_texture =
+                                            [&](const char* suffix,
+                                                std::shared_ptr<Texture> texture) {
+                                                if (texture == nullptr) {
+                                                    return;
+                                                }
+                                                assets.add<Texture>(
+                                                    material_name + suffix, texture);
+                                            };
+                                        material->albedo_ =
+                                            make_texture(source.albedo_image_, true);
+                                        register_texture(".albedo", material->albedo_);
+                                        material->normal_ =
+                                            make_texture(source.normal_image_, false);
+                                        register_texture(".normal", material->normal_);
+                                        material->metallic_roughness_ = make_texture(
+                                            source.metallic_roughness_image_, false);
+                                        register_texture(".orm",
+                                                         material->metallic_roughness_);
+                                        material->occlusion_ =
+                                            make_texture(source.occlusion_image_, false);
+                                        register_texture(".occlusion",
+                                                         material->occlusion_);
+                                        material->emissive_ =
+                                            make_texture(source.emissive_image_, true);
+                                        register_texture(".emissive",
+                                                         material->emissive_);
+                                    } else if (material_name.rfind("color:", 0) == 0) {
+                                        float channels[3] = {0.8f, 0.8f, 0.8f};
+                                        std::sscanf(material_name.c_str() + 6, "%f,%f,%f",
+                                                    &channels[0], &channels[1], &channels[2]);
+                                        material->base_color_ =
+                                            glm::vec3(channels[0], channels[1], channels[2]);
+                                    }
+                                    assets.add<Material>(material_name, material);
+                                }
+                            }
+                            if (part_count > 1) {
+                                // 多材质保留：原实体用 part0，其余 part 各展开一个实体
+                                for (std::size_t s = 0; s < specs->size(); ++s) {
+                                    MountSpec& spec = (*specs)[s];
+                                    for (auto& entry : spec.components_) {
+                                        if (entry.first != "mesh") {
+                                            continue;
+                                        }
+                                        const scene::Json json = scene::Json::parse(entry.second);
+                                        if (json.value("asset", std::string{}) != job.name_) {
+                                            continue;
+                                        }
+                                        scene::Json first;
+                                        first["asset"] = part_mesh_name(0);
+                                        first["material"] = part_material_name(0);
+                                        entry.second = first.dump();
+                                        for (std::size_t i = 1; i < part_count; ++i) {
+                                            MountSpec extra;
+                                            extra.transform_ = spec.transform_;
+                                            extra.visible_ = spec.visible_;
+                                            scene::Json part_json;
+                                            part_json["asset"] = part_mesh_name(i);
+                                            part_json["material"] = part_material_name(i);
+                                            extra.components_.push_back(
+                                                {"mesh", part_json.dump()});
+                                            specs->push_back(std::move(extra));
+                                        }
+                                        break;
+                                    }
+                                }
                             }
                             ++state->next_;
-                            state->mesh_.reset();
                         }
                         return true;
                     };
                 }
             }
-        },
+            },
         [this, index, specs, path, prepared_assets](std::exception_ptr error) {
             Cell& target = *cells_[index];
             if (error) {

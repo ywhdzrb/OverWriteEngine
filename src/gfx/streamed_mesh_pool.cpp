@@ -71,6 +71,8 @@ std::vector<StreamedMeshPool::Class> StreamedMeshPool::makeClasses(
 
 std::shared_ptr<rhi::Buffer> StreamedMeshPool::acquire(rhi::BufferUsage usage,
                                                        std::uint32_t bytes) {
+    // 释放前等待在途上传完成，避免缓冲仍被命令缓冲引用时被回收
+    device_.waitUploads();
     std::vector<Class>& classes =
         usage == rhi::BufferUsage::Index ? index_classes_ : vertex_classes_;
     for (Class& entry_class : classes) {

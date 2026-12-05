@@ -250,6 +250,51 @@ int main() {
             scene::saveSceneFile(textured_scene, textured_cell);
         }
 
+        // 多材质 glTF：两个 primitive、两个材质（颜色不同）
+        const std::string multi_gltf = std::string(kCellDir) + "/multi_mat.gltf";
+        {
+            const std::string bin_path = std::string(kCellDir) + "/multi_mat.bin";
+            std::ofstream bin(bin_path, std::ios::binary);
+            const float positions[18] = {-0.5f, 0.0f, 0.0f, 0.5f, 0.0f, 0.0f, 0.0f, 0.5f, 0.0f,
+                                         -0.5f, 0.5f, 0.0f, 0.5f, 0.5f, 0.0f, 0.0f, 1.0f, 0.0f};
+            bin.write(reinterpret_cast<const char*>(positions), sizeof(positions));
+            const std::uint16_t indices[6] = {0, 1, 2, 0, 1, 2};
+            bin.write(reinterpret_cast<const char*>(indices), sizeof(indices));
+        }
+        {
+            std::ofstream gltf(multi_gltf);
+            gltf << R"({
+  "asset": {"version": "2.0"}, "scene": 0, "scenes": [{"nodes": [0]}],
+  "nodes": [{"mesh": 0}],
+  "meshes": [{"primitives": [
+    {"attributes": {"POSITION": 0}, "indices": 1, "material": 0},
+    {"attributes": {"POSITION": 2}, "indices": 3, "material": 1}]}],
+  "materials": [
+    {"pbrMetallicRoughness": {"baseColorFactor": [0.9, 0.1, 0.1, 1.0]}},
+    {"pbrMetallicRoughness": {"baseColorFactor": [0.1, 0.8, 0.2, 1.0]}}],
+  "accessors": [
+    {"bufferView": 0, "byteOffset": 0, "componentType": 5126, "count": 3, "type": "VEC3",
+     "min": [-0.5, 0.0, 0.0], "max": [0.5, 0.5, 0.0]},
+    {"bufferView": 1, "byteOffset": 0, "componentType": 5123, "count": 3, "type": "SCALAR"},
+    {"bufferView": 0, "byteOffset": 36, "componentType": 5126, "count": 3, "type": "VEC3",
+     "min": [-0.5, 0.5, 0.0], "max": [0.5, 1.0, 0.0]},
+    {"bufferView": 1, "byteOffset": 6, "componentType": 5123, "count": 3, "type": "SCALAR"}],
+  "bufferViews": [
+    {"buffer": 0, "byteOffset": 0, "byteLength": 72},
+    {"buffer": 0, "byteOffset": 72, "byteLength": 12}],
+  "buffers": [{"byteLength": 84, "uri": "multi_mat.bin"}]
+})";
+        }
+        const std::string multi_cell = std::string(kCellDir) + "/cell_multi_mat.json";
+        {
+            scene::Scene multi_scene;
+            const auto multi_entity = multi_scene.createEntity();
+            multi_scene.getEntity(multi_entity)->transform().position_ = {150.0f, 0.6f, 0.0f};
+            multi_scene.getEntity(multi_entity)
+                ->add<gfx::MeshComponent>(nullptr, nullptr, multi_gltf, "multi_mat");
+            scene::saveSceneFile(multi_scene, multi_cell);
+        }
+
         gfx::Platform platform;
         gfx::Window window("OW 流送 SDF", 256, 256);
         const std::unique_ptr<rhi::Device> device = rhi::createVulkanDevice({
@@ -265,9 +310,16 @@ int main() {
         // 流式网格缓冲池：device-local 固定容量类，启动时预分配
         gfx::StreamedMeshPool streamed_pool(*device, {
                                                           .vertex_class_bytes_ = {1U << 20,
+                                                                                  1U << 20,
+                                                                                  1U << 20,
+                                                                                  1U << 20,
                                                                                   8U << 20,
                                                                                   8U << 20},
                                                           .index_class_bytes_ = {64U << 10,
+                                                                                 64U << 10,
+                                                                                 64U << 10,
+                                                                                 64U << 10,
+                                                                                 64U << 10,
                                                                                  64U << 10,
                                                                                  64U << 10,
                                                                                  64U << 10},
@@ -389,6 +441,9 @@ int main() {
         // 无 prepare：引擎侧加载 OBJ 文件资产 + 生成材质
         streamer.addCell({90.0f, 0.0f, 0.0f}, 8.0f, file_cell,
                          {file_mesh_path, "color:0.9,0.1,0.1"});
+        streamer.addCell({150.0f, 0.0f, 0.0f}, 8.0f, multi_cell,
+                         {multi_gltf, multi_gltf + "#0", multi_gltf + "#1",
+                          "multi_mat#0", "multi_mat#1"});
         streamer.addCell({120.0f, 0.0f, 0.0f}, 8.0f, textured_cell,
                          {textured_glb, "textured_box_mat", "textured_box_mat.albedo",
                           "textured_box_mat.normal", "textured_box_mat.orm",
@@ -773,6 +828,47 @@ int main() {
                   "重新进入重载文件网格（多 primitive 合并）");
             check(reloaded_material != nullptr && reloaded_material->albedo_ != nullptr,
                   "重新进入重建文件材质/贴图");
+            (void)settle({200.0f, 1.6f, 3.2f}, 0);
+        }
+
+        // ===== 10. 多材质文件资产：保留各 primitive 材质（子网格实体展开） =====
+        {
+            const glm::vec3 multi_camera{150.0f, 1.6f, 3.2f};
+            (void)settle(multi_camera, 1);
+            auto mesh0 = assets.find<gfx::Mesh>(multi_gltf + "#0");
+            auto mesh1 = assets.find<gfx::Mesh>(multi_gltf + "#1");
+            check(mesh0 != nullptr && mesh1 != nullptr, "多材质网格按 primitive 保留");
+            check(streamer.stats().entities_ == 2, "多材质分块展开为两个实体");
+            const auto mat0 = assets.find<gfx::Material>("multi_mat#0");
+            const auto mat1 = assets.find<gfx::Material>("multi_mat#1");
+            check(mat0 != nullptr && mat0->base_color_.r > 0.5f, "材质 0 红色保留");
+            check(mat1 != nullptr && mat1->base_color_.g > 0.5f, "材质 1 绿色保留");
+            auto multi_instances = gfx::collectSceneSdfInstances(scene);
+            bool red_instance = false;
+            bool green_instance = false;
+            for (const auto& instance : multi_instances) {
+                red_instance = red_instance ||
+                                (instance.albedo_.r > 0.5f && instance.albedo_.g < 0.3f);
+                green_instance = green_instance || instance.albedo_.g > 0.5f;
+            }
+            check(red_instance && green_instance, "SDF 收集保留两个子网格材质");
+            multi_instances.clear();
+            mesh0.reset();
+            mesh1.reset();
+
+            (void)settle({200.0f, 1.6f, 3.2f}, 0);
+            check(assets.find<gfx::Mesh>(multi_gltf + "#0") == nullptr &&
+                      assets.find<gfx::Mesh>(multi_gltf + "#1") == nullptr,
+                  "多材质网格随分块卸载移除");
+            check(assets.find<gfx::Material>("multi_mat#0") == nullptr &&
+                      assets.find<gfx::Material>("multi_mat#1") == nullptr,
+                  "多材质材质随分块卸载移除");
+
+            (void)settle(multi_camera, 1);
+            check(assets.find<gfx::Mesh>(multi_gltf + "#0") != nullptr &&
+                      assets.find<gfx::Mesh>(multi_gltf + "#1") != nullptr &&
+                      streamer.stats().entities_ == 2,
+                  "重新进入恢复多材质子网格");
             (void)settle({200.0f, 1.6f, 3.2f}, 0);
         }
 
