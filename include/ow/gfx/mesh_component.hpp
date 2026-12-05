@@ -23,6 +23,15 @@ namespace ow::gfx {
 class Mesh;
 
 struct MeshComponent final : scene::Component {
+    // 一级子网格：每个 primitive 独立 mesh + material（多材质文件资产）。
+    // 非空时渲染与 SDF 收集按子网格展开，mesh_/material_ 仅作兼容/包围盒基准。
+    struct SubMesh {
+        std::shared_ptr<Mesh> mesh_;
+        std::shared_ptr<Material> material_;
+        std::string asset_name_;
+        std::string material_name_;
+    };
+    std::vector<SubMesh> submeshes_;
     std::shared_ptr<Mesh> mesh_;
     std::shared_ptr<Material> material_;  // 可空：渲染器使用默认材质
     // 可选 LOD 链：按距离从近到远；非空时渲染器按距离选择网格（忽略 mesh_），

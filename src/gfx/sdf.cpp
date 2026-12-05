@@ -755,6 +755,24 @@ std::vector<SdfMeshInstance> collectSceneSdfInstances(const scene::Scene& scene)
         if (component == nullptr || component->mesh_ == nullptr) {
             return;
         }
+        if (!component->submeshes_.empty()) {
+            for (const MeshComponent::SubMesh& submesh : component->submeshes_) {
+                if (submesh.mesh_ == nullptr) {
+                    continue;
+                }
+                const std::span<const Vertex> sub_vertices = submesh.mesh_->cpuVertices();
+                const std::span<const std::uint32_t> sub_indices = submesh.mesh_->cpuIndices();
+                if (sub_vertices.empty() || sub_indices.empty()) {
+                    continue;
+                }
+                const glm::vec3 albedo = submesh.material_ != nullptr
+                                             ? submesh.material_->base_color_
+                                             : glm::vec3(0.8f);
+                instances.push_back({sub_vertices, sub_indices, entity.transform().matrix(),
+                                     albedo, submesh.mesh_, submesh.mesh_->revision()});
+            }
+            return;
+        }
         const std::span<const Vertex> vertices = component->mesh_->cpuVertices();
         const std::span<const std::uint32_t> indices = component->mesh_->cpuIndices();
         if (vertices.empty() || indices.empty()) {

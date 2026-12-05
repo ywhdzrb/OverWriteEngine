@@ -493,9 +493,26 @@ RendererStats Renderer::render(rhi::CommandList& commands, rhi::Extent2D extent,
                 ++stats.culled_;
                 return;
             }
+            const MeshComponent* mesh_component = cached.mesh_component_;
+            if (!mesh_component->submeshes_.empty()) {
+                for (const MeshComponent::SubMesh& sub : mesh_component->submeshes_) {
+                    if (sub.mesh_ == nullptr) {
+                        continue;
+                    }
+                    DrawItem sub_item{};
+                    sub_item.handle_ = cached.handle_;
+                    sub_item.mesh_ = sub.mesh_.get();
+                    sub_item.material_ =
+                        sub.material_ != nullptr ? sub.material_.get() : &default_material_;
+                    sub_item.model_ = model;
+                    sub_item.distance_ = distance;
+                    (sub_item.material_->transparent() ? transparent_items_ : opaque_items_)
+                        .push_back(sub_item);
+                }
+                return;
+            }
             DrawItem item{};
             item.handle_ = cached.handle_;
-            const MeshComponent* mesh_component = cached.mesh_component_;
             item.mesh_ = mesh_component->mesh_.get();
             item.material_ = cached.material_;
             item.model_ = model;
@@ -626,6 +643,23 @@ RendererStats Renderer::render(rhi::CommandList& commands, rhi::Extent2D extent,
         if (!view_frustum.intersectsSphere(
                 world_center, mesh_component->mesh_->boundsRadius() * world_scale)) {
             ++stats.culled_;
+            return;
+        }
+        if (!mesh_component->submeshes_.empty()) {
+            for (const MeshComponent::SubMesh& sub : mesh_component->submeshes_) {
+                if (sub.mesh_ == nullptr) {
+                    continue;
+                }
+                DrawItem sub_item{};
+                sub_item.handle_ = handle;
+                sub_item.mesh_ = sub.mesh_.get();
+                sub_item.material_ =
+                    sub.material_ != nullptr ? sub.material_.get() : &default_material_;
+                sub_item.model_ = item.model_;
+                sub_item.distance_ = item.distance_;
+                (sub_item.material_->transparent() ? transparent_items_ : opaque_items_)
+                    .push_back(sub_item);
+            }
             return;
         }
         if (material->transparent()) {
@@ -2257,6 +2291,17 @@ void Renderer::renderShadow(rhi::CommandList& commands, const scene::Scene& scen
             if (!view_frustum.intersectsSphere(center, cached.world_radius_)) {
                 return;
             }
+            if (!cached.mesh_component_->submeshes_.empty()) {
+                for (const MeshComponent::SubMesh& sub : cached.mesh_component_->submeshes_) {
+                    if (sub.mesh_ == nullptr ||
+                        (sub.material_ != nullptr && sub.material_->alpha_ < 1.0f)) {
+                        continue;
+                    }
+                    shadow_item_meshes_.push_back(sub.mesh_.get());
+                    shadow_item_models_.push_back(model);
+                }
+                return;
+            }
             shadow_item_meshes_.push_back(cached.mesh_component_->mesh_.get());
             shadow_item_models_.push_back(model);
             };
@@ -2294,6 +2339,17 @@ void Renderer::renderShadow(rhi::CommandList& commands, const scene::Scene& scen
                           glm::length(glm::vec3(model[2]))});
             if (!view_frustum.intersectsSphere(center,
                                                mesh_component->mesh_->boundsRadius() * scale)) {
+                return;
+            }
+            if (!mesh_component->submeshes_.empty()) {
+                for (const MeshComponent::SubMesh& sub : mesh_component->submeshes_) {
+                    if (sub.mesh_ == nullptr ||
+                        (sub.material_ != nullptr && sub.material_->alpha_ < 1.0f)) {
+                        continue;
+                    }
+                    shadow_item_meshes_.push_back(sub.mesh_.get());
+                    shadow_item_models_.push_back(model);
+                }
                 return;
             }
             shadow_item_meshes_.push_back(mesh_component->mesh_.get());

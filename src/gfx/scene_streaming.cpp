@@ -470,7 +470,7 @@ void SceneStreamer::submitPrepare(std::size_t index) {
                                 }
                             }
                             if (part_count > 1) {
-                                // 多材质保留：原实体用 part0，其余 part 各展开一个实体
+                                // 多材质保留：同一实体写入子网格列表
                                 for (std::size_t s = 0; s < specs->size(); ++s) {
                                     MountSpec& spec = (*specs)[s];
                                     for (auto& entry : spec.components_) {
@@ -481,21 +481,16 @@ void SceneStreamer::submitPrepare(std::size_t index) {
                                         if (json.value("asset", std::string{}) != job.name_) {
                                             continue;
                                         }
-                                        scene::Json first;
-                                        first["asset"] = part_mesh_name(0);
-                                        first["material"] = part_material_name(0);
-                                        entry.second = first.dump();
-                                        for (std::size_t i = 1; i < part_count; ++i) {
-                                            MountSpec extra;
-                                            extra.transform_ = spec.transform_;
-                                            extra.visible_ = spec.visible_;
+                                        scene::Json mesh_json;
+                                        scene::Json submeshes = scene::Json::array();
+                                        for (std::size_t i = 0; i < part_count; ++i) {
                                             scene::Json part_json;
                                             part_json["asset"] = part_mesh_name(i);
                                             part_json["material"] = part_material_name(i);
-                                            extra.components_.push_back(
-                                                {"mesh", part_json.dump()});
-                                            specs->push_back(std::move(extra));
+                                            submeshes.push_back(std::move(part_json));
                                         }
+                                        mesh_json["submeshes"] = std::move(submeshes);
+                                        entry.second = mesh_json.dump();
                                         break;
                                     }
                                 }

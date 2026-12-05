@@ -838,7 +838,17 @@ int main() {
             auto mesh0 = assets.find<gfx::Mesh>(multi_gltf + "#0");
             auto mesh1 = assets.find<gfx::Mesh>(multi_gltf + "#1");
             check(mesh0 != nullptr && mesh1 != nullptr, "多材质网格按 primitive 保留");
-            check(streamer.stats().entities_ == 2, "多材质分块展开为两个实体");
+            std::size_t submesh_entities = 0;
+            std::size_t submesh_count = 0;
+            scene.forEachEntity([&](life::Handle<scene::Entity>, const scene::Entity& entity) {
+                const auto* component = entity.get<gfx::MeshComponent>();
+                if (component != nullptr && !component->submeshes_.empty()) {
+                    ++submesh_entities;
+                    submesh_count += component->submeshes_.size();
+                }
+            });
+            check(submesh_entities == 1 && submesh_count == 2, "单实体包含两个一级子网格");
+            check(streamer.stats().entities_ == 1, "多材质分块只挂载一个实体");
             const auto mat0 = assets.find<gfx::Material>("multi_mat#0");
             const auto mat1 = assets.find<gfx::Material>("multi_mat#1");
             check(mat0 != nullptr && mat0->base_color_.r > 0.5f, "材质 0 红色保留");
@@ -856,6 +866,29 @@ int main() {
             mesh0.reset();
             mesh1.reset();
 
+            // Renderer 子网格绘制路径
+            gfx::Camera multi_render_camera;
+            multi_render_camera.setPerspective(45.0f, 0.05f, 200.0f);
+            multi_render_camera.setAspectRatio(1.0f);
+            multi_render_camera.setPosition(multi_camera);
+            multi_render_camera.setTarget({multi_camera.x, 0.6f, 0.0f});
+            device->beginFrame();
+            {
+                rhi::CommandList& cmd = device->commandList();
+                rhi::RenderTarget* targets[] = {color_target.get()};
+                rhi::RenderPassDesc pass{};
+                pass.color_targets_ = targets;
+                pass.depth_target_ = depth_target.get();
+                cmd.beginPass(pass);
+                const gfx::RendererStats stats =
+                    renderer.render(cmd, {256, 256}, scene, multi_render_camera);
+                cmd.endPass();
+                (void)stats;
+                check(stats.opaque_ >= 2, "Renderer 绘制两个子网格");
+            }
+            device->endFrame();
+            device->waitIdle();
+
             (void)settle({200.0f, 1.6f, 3.2f}, 0);
             check(assets.find<gfx::Mesh>(multi_gltf + "#0") == nullptr &&
                       assets.find<gfx::Mesh>(multi_gltf + "#1") == nullptr,
@@ -867,7 +900,7 @@ int main() {
             (void)settle(multi_camera, 1);
             check(assets.find<gfx::Mesh>(multi_gltf + "#0") != nullptr &&
                       assets.find<gfx::Mesh>(multi_gltf + "#1") != nullptr &&
-                      streamer.stats().entities_ == 2,
+                      streamer.stats().entities_ == 1,
                   "重新进入恢复多材质子网格");
             (void)settle({200.0f, 1.6f, 3.2f}, 0);
         }

@@ -23,6 +23,20 @@ void toJson(const MeshComponent& component, scene::Json& json) {
     if (!component.material_name_.empty()) {
         json["material"] = component.material_name_;
     }
+    if (!component.submeshes_.empty()) {
+        scene::Json array = scene::Json::array();
+        for (const MeshComponent::SubMesh& submesh : component.submeshes_) {
+            scene::Json item;
+            if (!submesh.asset_name_.empty()) {
+                item["asset"] = submesh.asset_name_;
+            }
+            if (!submesh.material_name_.empty()) {
+                item["material"] = submesh.material_name_;
+            }
+            array.push_back(std::move(item));
+        }
+        json["submeshes"] = std::move(array);
+    }
     if (!component.lod_asset_names_.empty()) {
         if (!component.lod_meshes_.empty() &&
             component.lod_asset_names_.size() != component.lod_meshes_.size()) {
@@ -36,6 +50,15 @@ void toJson(const MeshComponent& component, scene::Json& json) {
 void fromJson(MeshComponent& component, const scene::Json& json) {
     component.asset_name_ = json.value("asset", std::string{});
     component.material_name_ = json.value("material", std::string{});
+    component.submeshes_.clear();
+    if (json.contains("submeshes")) {
+        for (const scene::Json& item : json.at("submeshes")) {
+            MeshComponent::SubMesh submesh;
+            submesh.asset_name_ = item.value("asset", std::string{});
+            submesh.material_name_ = item.value("material", std::string{});
+            component.submeshes_.push_back(std::move(submesh));
+        }
+    }
     if (json.contains("lod_assets")) {
         component.lod_asset_names_ = json.at("lod_assets").get<std::vector<std::string>>();
         component.lod_max_distances_ =
@@ -61,6 +84,25 @@ void resolveEntityAssets(scene::Entity& entity, const asset::AssetManager& asset
         component->material_ = assets.find<Material>(component->material_name_);
         if (component->material_ == nullptr) {
             OW_LOG_WARN("实体引用的材质资产不存在：{}", component->material_name_);
+        }
+    }
+    // 子网格：按资产名解析；第一个子网格同时作为基础 mesh_/material_（兼容
+    // 包围盒/收集缓存），渲染与 SDF 收集会按 submeshes_ 展开
+    for (MeshComponent::SubMesh& submesh : component->submeshes_) {
+        if (!submesh.asset_name_.empty()) {
+            submesh.mesh_ = assets.find<Mesh>(submesh.asset_name_);
+            if (submesh.mesh_ == nullptr) {
+                OW_LOG_WARN("子网格资产不存在：{}", submesh.asset_name_);
+            }
+        }
+        if (!submesh.material_name_.empty()) {
+            submesh.material_ = assets.find<Material>(submesh.material_name_);
+        }
+    }
+    if (!component->submeshes_.empty()) {
+        if (component->mesh_ == nullptr && component->submeshes_.front().mesh_ != nullptr) {
+            component->mesh_ = component->submeshes_.front().mesh_;
+            component->material_ = component->submeshes_.front().material_;
         }
     }
     // LOD 链：按资产名解析，缺失项保留空指针并告警（渲染器跳过空 LOD 级）
