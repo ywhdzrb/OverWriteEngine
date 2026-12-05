@@ -1153,6 +1153,69 @@ SdfVolume buildSceneSdfWithDeltaReuse(const SdfVolume& previous,
     return volume;
 }
 
+std::size_t updateSdfBricks(SdfVolume& volume,
+                            std::span<const SdfMeshInstance> instances,
+                            std::span<const glm::ivec3> brick_origins,
+                            std::uint32_t brick_size) {
+    if (brick_size == 0) {
+        throw std::invalid_argument("SDF 砖块尺寸必须大于 0");
+    }
+    if (volume.resolution_ == 0 || volume.pixels_.empty() ||
+        volume.nearest_.empty()) {
+        throw std::invalid_argument("SDF 砖块更新需要已构建的体积");
+    }
+    if (instances.size() != volume.instance_count_) {
+        throw std::invalid_argument("SDF 砖块更新的实例数量与体积不一致");
+    }
+    const std::vector<PreparedInstance> prepared = prepareSceneInstances(instances);
+    if (volume.emission_.size() != volume.pixels_.size()) {
+        volume.emission_.assign(volume.pixels_.size(), 0.0f);
+    }
+    const std::uint32_t resolution = volume.resolution_;
+    const glm::vec3 extent = volume.bounds_max_ - volume.bounds_min_;
+    const glm::vec3 voxel = extent / static_cast<float>(resolution);
+    const glm::vec3 grid_origin = volume.bounds_min_ / voxel;
+    const float field_limit =
+        volume.field_limit_ > 0.0f ? volume.field_limit_ : glm::length(extent);
+    const int resolution_i = static_cast<int>(resolution);
+    std::size_t updated = 0;
+    for (const glm::ivec3& origin : brick_origins) {
+        bool touched = false;
+        const int max_x = std::min(origin.x + static_cast<int>(brick_size), resolution_i);
+        const int max_y = std::min(origin.y + static_cast<int>(brick_size), resolution_i);
+        const int max_z = std::min(origin.z + static_cast<int>(brick_size), resolution_i);
+        for (int z = std::max(origin.z, 0); z < max_z; ++z) {
+            for (int y = std::max(origin.y, 0); y < max_y; ++y) {
+                for (int x = std::max(origin.x, 0); x < max_x; ++x) {
+                    const std::size_t index =
+                        (static_cast<std::size_t>(z) * resolution + y) * resolution + x;
+                    const glm::vec3 p =
+                        (grid_origin + glm::vec3(x, y, z) + 0.5f) * voxel;
+                    const VoxelSample sample =
+                        sampleSceneVoxel(prepared, p, field_limit);
+                    volume.pixels_[index * 4U] = sample.distance_;
+                    volume.pixels_[index * 4U + 1U] = sample.albedo_.x;
+                    volume.pixels_[index * 4U + 2U] = sample.albedo_.y;
+                    volume.pixels_[index * 4U + 3U] = sample.albedo_.z;
+                    volume.emission_[index * 4U] = sample.emission_.x;
+                    volume.emission_[index * 4U + 1U] = sample.emission_.y;
+                    volume.emission_[index * 4U + 2U] = sample.emission_.z;
+                    volume.emission_[index * 4U + 3U] = 0.0f;
+                    volume.nearest_[index] =
+                        sample.instance_ == 0xFFFFFFFFu
+                            ? 0xFFFFU
+                            : static_cast<std::uint16_t>(sample.instance_);
+                    touched = true;
+                }
+            }
+        }
+        if (touched) {
+            ++updated;
+        }
+    }
+    return updated;
+}
+
 std::vector<SdfMeshInstance> collectSceneSdfInstances(const scene::Scene& scene) {
     std::vector<SdfMeshInstance> instances;
     scene.forEachEntity([&](life::Handle<scene::Entity> handle, const scene::Entity& entity) {

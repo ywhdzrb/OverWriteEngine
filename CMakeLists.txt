@@ -537,6 +537,11 @@ if(BUILD_TESTING)
     target_compile_options(test_sdf_stable_id PRIVATE ${OW_WARNINGS})
     ow_test(test_sdf_stable_id test_sdf_stable_id)
 
+    add_executable(test_sdf_bricks tests/test_sdf_bricks.cpp)
+    target_link_libraries(test_sdf_bricks PRIVATE ow_engine)
+    target_compile_options(test_sdf_bricks PRIVATE ${OW_WARNINGS})
+    ow_test(test_sdf_bricks test_sdf_bricks)
+
     add_executable(test_sdf_incremental tests/test_sdf_incremental.cpp)
     target_link_libraries(test_sdf_incremental PRIVATE ow_engine)
     target_compile_options(test_sdf_incremental PRIVATE ${OW_WARNINGS})

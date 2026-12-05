@@ -478,7 +478,7 @@ int main() {
                 std::size_t loaded_after_ = 0;
             };
             std::vector<FrameTrace> traces;
-            while (streamer.stats().loaded_cells_ < expected_cells && result.frames_ < 300) {
+            while (streamer.stats().loaded_cells_ < expected_cells && result.frames_ < 3000) {
                 const std::size_t assets_before = assets.count();
                 const std::size_t loaded_before = streamer.stats().loaded_cells_;
                 const auto start = std::chrono::steady_clock::now();

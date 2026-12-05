@@ -210,6 +210,14 @@ struct SdfDeltaStats {
     float max_distance = 0.0f, SdfDeltaStats* stats = nullptr,
     SdfInstanceCache* instance_cache = nullptr);
 
+// 重算若干体素砖块（砖块原点为体素坐标，砖块对齐；越界部分裁剪）。
+// 多线程调用时砖块必须互不重叠，volume 的数组已预分配（不扩容）。
+// 返回实际重算的砖块数。
+std::size_t updateSdfBricks(SdfVolume& volume,
+                            std::span<const SdfMeshInstance> instances,
+                            std::span<const glm::ivec3> brick_origins,
+                            std::uint32_t brick_size);
+
 // 从场景收集 SDF 实例：所有可见实体中带 MeshComponent 的常驻网格。
 // 返回的 spans 指向 Mesh 的 CPU 副本，mesh_holder_ 持有网格保证生命周期。
 [[nodiscard]] std::vector<SdfMeshInstance> collectSceneSdfInstances(const scene::Scene& scene);
