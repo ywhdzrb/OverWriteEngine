@@ -118,10 +118,18 @@ ow::gfx::SdfVolume buildReference(std::span<const ow::gfx::SdfMeshInstance> inst
     return ow::gfx::buildSceneSdf(instances, center - half, center + half, resolution);
 }
 
-// 检查体积边界中心与期望相机位置一致
-bool boundsCenteredAt(const ow::gfx::SdfVolume& volume, const glm::vec3& center) {
+// 用体积的精确边界构建参考（吸附后的边界与 center±half 可能差浮点尾数）
+ow::gfx::SdfVolume buildReference(std::span<const ow::gfx::SdfMeshInstance> instances,
+                                  const ow::gfx::SdfVolume& volume) {
+    return ow::gfx::buildSceneSdf(instances, volume.bounds_min_, volume.bounds_max_,
+                                  volume.resolution_);
+}
+
+// 检查体积边界中心与期望相机位置一致（clipmap 吸附到体素网格，允许半个体素误差）
+bool boundsCenteredAt(const ow::gfx::SdfVolume& volume, const glm::vec3& center,
+                      float tolerance) {
     const glm::vec3 actual = (volume.bounds_min_ + volume.bounds_max_) * 0.5f;
-    return glm::length(actual - center) < 1e-4f;
+    return glm::length(actual - center) <= tolerance;
 }
 
 std::vector<std::byte> readTextureData(ow::rhi::Device& device, ow::rhi::Texture& texture) {
@@ -156,6 +164,7 @@ int main() {
     try {
         constexpr std::uint32_t kResolution = 48;
         constexpr float kExtent = 24.0f;
+        constexpr float kCenterTolerance = kExtent / static_cast<float>(kResolution) + 1e-3f;
 
         const GeometryData plane = makePlane(400.0f);
         const GeometryData box = makeBox(0.6f);
@@ -180,8 +189,9 @@ int main() {
 
         // ===== 1. 首次 update 不同步构建 =====
         const auto sync_start = std::chrono::steady_clock::now();
-        const gfx::SdfVolume reference0 =
+        const gfx::SdfVolume sync_build =
             buildReference(instances, glm::vec3(0.0f), kExtent, kResolution);
+        (void)sync_build;
         const double sync_ms = std::chrono::duration<double, std::milli>(
                                    std::chrono::steady_clock::now() - sync_start)
                                    .count();
@@ -200,27 +210,52 @@ int main() {
 
         clipmap.wait();
         check(clipmap.hasVolume(), "wait 后体积就绪");
+        const gfx::SdfVolume reference0 =
+            buildReference(instances, clipmap.volume());
         check(samePixels(clipmap.volume(), reference0), "首个 clipmap 体积与全量重建逐位一致");
-        check(boundsCenteredAt(clipmap.volume(), glm::vec3(0.0f)), "体积以相机为中心");
+        check(boundsCenteredAt(clipmap.volume(), glm::vec3(0.0f), kCenterTolerance),
+              "体积以相机为中心（体素吸附）");
 
         // ===== 2. 阈值内移动不重建 =====
         const bool small_move_applied = clipmap.update({1.0f, 0.0f, 0.0f}, instances);
         check(!small_move_applied, "阈值内移动不产生新体积");
         check(!clipmap.rebuilding(), "阈值内移动不触发重建");
-        check(boundsCenteredAt(clipmap.volume(), glm::vec3(0.0f)), "阈值内移动体积中心不变");
+        check(boundsCenteredAt(clipmap.volume(), glm::vec3(0.0f), kCenterTolerance),
+              "阈值内移动体积中心不变");
 
         // ===== 3. 超过阈值：流送到新位置 =====
         const glm::vec3 first_target{20.0f, 0.0f, 6.0f};
         const bool moved = clipmap.update(first_target, instances);
         check(!moved, "超阈值移动先提交后台构建");
         check(clipmap.rebuilding(), "超阈值移动触发重建");
-        check(boundsCenteredAt(clipmap.volume(), glm::vec3(0.0f)),
+        check(boundsCenteredAt(clipmap.volume(), glm::vec3(0.0f), kCenterTolerance),
               "重建完成前继续使用旧体积");
         clipmap.wait();
         const gfx::SdfVolume reference1 =
-            buildReference(instances, first_target, kExtent, kResolution);
-        check(boundsCenteredAt(clipmap.volume(), first_target), "重建后体积跟随相机");
+            buildReference(instances, clipmap.volume());
+        check(boundsCenteredAt(clipmap.volume(), first_target, kCenterTolerance),
+              "重建后体积跟随相机（体素吸附）");
         check(samePixels(clipmap.volume(), reference1), "流送后体积与全量重建逐位一致");
+
+        // ===== 3b. 重叠体素复用：相机小幅移动，只重算新增 slab =====
+        {
+            const glm::vec3 overlap_target{first_target.x + 6.0f, 0.0f, first_target.z};
+            (void)clipmap.update(overlap_target, instances);
+            clipmap.wait();
+            const gfx::SdfVolume overlap_reference =
+                buildReference(instances, clipmap.volume());
+            check(samePixels(clipmap.volume(), overlap_reference),
+                  "重叠复用结果与全量重建逐位一致");
+            const gfx::SceneSdfClipmap::RebuildStats stats = clipmap.lastRebuildStats();
+            const std::size_t voxel_count =
+                static_cast<std::size_t>(kResolution) * kResolution * kResolution;
+            std::printf("[INFO] 重叠复用：复用 %zu / 重算 %zu（总 %zu，复用 %.1f%%）\n",
+                        stats.reused_voxels_, stats.rebuilt_voxels_, voxel_count,
+                        100.0 * static_cast<double>(stats.reused_voxels_) /
+                            static_cast<double>(voxel_count));
+            check(stats.reused_voxels_ >= voxel_count * 6U / 10U, "重叠区域复用显著");
+            check(stats.rebuilt_voxels_ <= voxel_count * 4U / 10U, "重算体素数显著下降");
+        }
 
         // ===== 4. 连续流送 + 内存有界 =====
         const std::size_t expected_pixels =
@@ -241,9 +276,10 @@ int main() {
             max_update_ms = std::max(max_update_ms, call_ms);
             clipmap.wait();
             const gfx::SdfVolume reference =
-                buildReference(instances, target, kExtent, kResolution);
+                buildReference(instances, clipmap.volume());
             all_match = all_match && samePixels(clipmap.volume(), reference);
-            all_centered = all_centered && boundsCenteredAt(clipmap.volume(), target);
+            all_centered = all_centered &&
+                           boundsCenteredAt(clipmap.volume(), target, kCenterTolerance);
             memory_bounded = memory_bounded &&
                              clipmap.volume().pixels_.size() == expected_pixels &&
                              clipmap.volume().nearest_.size() == expected_pixels / 4U;

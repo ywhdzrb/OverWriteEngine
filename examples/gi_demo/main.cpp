@@ -265,8 +265,13 @@ int main(int argc, char** argv) {
                                  clipmap.volume().bounds_max_);
             last_center = clipmap.center();
             ++stream_count;
-            OW_LOG_INFO("SDF 流送 #{}：中心 ({:.1f}, {:.1f}, {:.1f})", stream_count,
-                        last_center.x, last_center.y, last_center.z);
+            const auto& rebuild = clipmap.lastRebuildStats();
+            const std::size_t total = rebuild.reused_voxels_ + rebuild.rebuilt_voxels_;
+            OW_LOG_INFO("SDF 流送 #{}：中心 ({:.1f}, {:.1f}, {:.1f})，重叠复用 {:.0f}%",
+                        stream_count, last_center.x, last_center.y, last_center.z,
+                        total > 0 ? 100.0 * static_cast<double>(rebuild.reused_voxels_) /
+                                        static_cast<double>(total)
+                                  : 0.0);
         }
 
         if (!device->beginFrame()) {
@@ -336,8 +341,13 @@ int main(int argc, char** argv) {
                              clipmap.volume().bounds_max_);
         last_center = clipmap.center();
         ++stream_count;
-        OW_LOG_INFO("SDF 流送 #{}（退出前应用）：中心 ({:.1f}, {:.1f}, {:.1f})", stream_count,
-                    last_center.x, last_center.y, last_center.z);
+        const auto& rebuild = clipmap.lastRebuildStats();
+        const std::size_t total = rebuild.reused_voxels_ + rebuild.rebuilt_voxels_;
+        OW_LOG_INFO("SDF 流送 #{}（退出前应用）：中心 ({:.1f}, {:.1f}, {:.1f})，重叠复用 {:.0f}%",
+                    stream_count, last_center.x, last_center.y, last_center.z,
+                    total > 0 ? 100.0 * static_cast<double>(rebuild.reused_voxels_) /
+                                    static_cast<double>(total)
+                              : 0.0);
     }
     OW_LOG_INFO("流送统计：应用 {} 次，最后中心 ({:.1f}, {:.1f}, {:.1f})", stream_count,
                 clipmap.center().x, clipmap.center().y, clipmap.center().z);

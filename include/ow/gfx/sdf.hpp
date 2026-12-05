@@ -96,6 +96,17 @@ struct SdfDirtyRegion {
                                                     std::span<const SdfMeshInstance> instances,
                                                     std::uint32_t removed_index);
 
+// 在旧体积基础上构建新体积：要求分辨率相同、体素尺寸一致且
+// bounds_min 之差为体素尺寸的整数倍（全局体素网格对齐）。
+// 重叠区域的 pixels_/nearest_ 直接拷贝，只重算新区域；
+// reused_voxels 返回复用的体素数。对齐不满足时退化为全量构建。
+[[nodiscard]] SdfVolume buildSceneSdfWithReuse(const SdfVolume& previous,
+                                               std::span<const SdfMeshInstance> instances,
+                                               const glm::vec3& bounds_min,
+                                               const glm::vec3& bounds_max,
+                                               std::uint32_t resolution,
+                                               std::size_t* reused_voxels = nullptr);
+
 // 从场景收集 SDF 实例：所有可见实体中带 MeshComponent 的常驻网格。
 // 返回的 spans 指向 Mesh 的 CPU 副本，mesh_holder_ 持有网格保证生命周期。
 [[nodiscard]] std::vector<SdfMeshInstance> collectSceneSdfInstances(const scene::Scene& scene);

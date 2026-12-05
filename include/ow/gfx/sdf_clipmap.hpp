@@ -16,6 +16,7 @@
 #include <memory>
 #include <mutex>
 #include <span>
+#include <cstddef>
 
 #include <glm/glm.hpp>
 
@@ -53,7 +54,14 @@ public:
     // 阻塞等待在途重建并应用（测试/退出用）
     void wait();
 
+    struct RebuildStats {
+        std::size_t reused_voxels_ = 0;   // 重叠区域直接拷贝的体素
+        std::size_t rebuilt_voxels_ = 0;  // 实际重算的体素
+    };
+
     [[nodiscard]] const SdfVolume& volume() const noexcept { return *volume_; }
+    // 最近一次完成重建的体素复用统计
+    [[nodiscard]] const RebuildStats& lastRebuildStats() const noexcept { return stats_; }
     [[nodiscard]] bool hasVolume() const noexcept { return volume_ != nullptr; }
     [[nodiscard]] bool rebuilding() const noexcept { return building_.load(); }
     // 当前体积中心（无体积时返回原点）
@@ -61,7 +69,19 @@ public:
     [[nodiscard]] const Config& config() const noexcept { return config_; }
 
 private:
-    void submitBuild(const glm::vec3& center, std::span<const SdfMeshInstance> instances);
+    struct CompletedVolume {
+        std::shared_ptr<SdfVolume> volume_;
+        std::size_t signature_ = 0;
+        RebuildStats stats_;
+    };
+
+    // 体积包围盒最小吸附到全局体素网格（保证相邻重建的体素中心重合）
+    [[nodiscard]] glm::vec3 snapBoundsMin(const glm::vec3& bounds_min) const noexcept;
+    // 实例集合签名：内容/变换/网格指针变化时禁止复用旧体素
+    [[nodiscard]] static std::size_t instanceSignature(
+        std::span<const SdfMeshInstance> instances) noexcept;
+    void submitBuild(const glm::vec3& center, std::span<const SdfMeshInstance> instances,
+                     std::size_t signature, bool allow_reuse);
     bool applyCompleted();
 
     TaskScheduler& scheduler_;
@@ -69,9 +89,11 @@ private:
     TaskHandle handle_;
     std::shared_ptr<SdfVolume> volume_;
     std::mutex mutex_;
-    std::shared_ptr<SdfVolume> completed_;
+    std::shared_ptr<CompletedVolume> completed_;
     std::atomic<bool> ready_{false};
     std::atomic<bool> building_{false};
+    std::size_t volume_signature_ = 0;
+    RebuildStats stats_{};
 };
 
 } // namespace ow::gfx

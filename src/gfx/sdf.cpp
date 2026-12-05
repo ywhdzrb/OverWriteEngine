@@ -7,6 +7,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstring>
 #include <limits>
 #include <stdexcept>
 #include <string>
@@ -244,13 +245,15 @@ SdfVolume buildSceneSdf(std::span<const SdfMeshInstance> instances,
     volume.instance_count_ = static_cast<std::uint32_t>(instances.size());
 
     const glm::vec3 extent = bounds_max - bounds_min;
+    const glm::vec3 voxel = extent / static_cast<float>(resolution);
+    // 全局体素格点索引：对齐体积的同一世界格点计算逐位一致（重叠复用前提）
+    const glm::vec3 grid_origin = bounds_min / voxel;
     const float max_distance = glm::length(extent);
     for (std::uint32_t z = 0; z < resolution; ++z) {
         for (std::uint32_t y = 0; y < resolution; ++y) {
             for (std::uint32_t x = 0; x < resolution; ++x) {
                 const glm::vec3 p =
-                    bounds_min + (glm::vec3(x, y, z) + 0.5f) / static_cast<float>(resolution) *
-                                     extent;
+                    (grid_origin + glm::vec3(x, y, z) + 0.5f) * voxel;
                 const VoxelSample sample = sampleSceneVoxel(prepared, p, max_distance);
                 const std::size_t voxel =
                     (static_cast<std::size_t>(z) * resolution + y) * resolution + x;
@@ -275,6 +278,8 @@ SdfDirtyRegion recomputeDirtyVoxels(SdfVolume& volume,
                                     const std::vector<PreparedInstance>& prepared,
                                     const std::vector<std::uint8_t>& dirty) {
     const glm::vec3 extent = volume.bounds_max_ - volume.bounds_min_;
+    const glm::vec3 voxel_size = extent / static_cast<float>(volume.resolution_);
+    const glm::vec3 grid_origin = volume.bounds_min_ / voxel_size;
     const float max_distance = glm::length(extent);
     SdfDirtyRegion region;
     region.min_ = glm::uvec3(volume.resolution_);
@@ -290,8 +295,7 @@ SdfDirtyRegion recomputeDirtyVoxels(SdfVolume& volume,
                     continue;
                 }
                 const glm::vec3 p =
-                    volume.bounds_min_ +
-                    (glm::vec3(x, y, z) + 0.5f) / static_cast<float>(volume.resolution_) * extent;
+                    (grid_origin + glm::vec3(x, y, z) + 0.5f) * voxel_size;
                 const VoxelSample sample = sampleSceneVoxel(prepared, p, max_distance);
                 volume.pixels_[voxel * 4U] = sample.distance_;
                 volume.pixels_[voxel * 4U + 1U] = sample.albedo_.x;
@@ -334,6 +338,7 @@ SdfDirtyRegion updateSceneSdf(SdfVolume& volume, std::span<const SdfMeshInstance
     const glm::vec3 extent = volume.bounds_max_ - volume.bounds_min_;
     const float max_distance = glm::length(extent);
     const glm::vec3 voxel_size = extent / static_cast<float>(volume.resolution_);
+    const glm::vec3 grid_origin = volume.bounds_min_ / voxel_size;
 
     // 标记受影响体素：旧最近实例索引命中，或新包围盒可能成为最近
     std::vector<std::uint8_t> dirty(voxel_count, 0U);
@@ -347,9 +352,7 @@ SdfDirtyRegion updateSceneSdf(SdfVolume& volume, std::span<const SdfMeshInstance
                 bool affected = volume.nearest_[voxel] == instance_index;
                 if (!affected) {
                     const glm::vec3 p =
-                        volume.bounds_min_ +
-                        (glm::vec3(x, y, z) + 0.5f) / static_cast<float>(volume.resolution_) *
-                            extent;
+                        (grid_origin + glm::vec3(x, y, z) + 0.5f) * voxel_size;
                     const float lower_bound = pointAabbDistance(p, moved.min_, moved.max_);
                     // 存储距离是"其他实例"的最近距离（旧实例不是最近），
                     // 新实例若可能更近则必须重算
@@ -382,6 +385,7 @@ SdfDirtyRegion insertSceneSdfInstance(SdfVolume& volume,
 
     const glm::vec3 extent = volume.bounds_max_ - volume.bounds_min_;
     const glm::vec3 voxel_size = extent / static_cast<float>(volume.resolution_);
+    const glm::vec3 grid_origin = volume.bounds_min_ / voxel_size;
     std::vector<std::uint8_t> dirty(voxel_count, 0U);
     for (std::uint32_t z = 0; z < volume.resolution_; ++z) {
         for (std::uint32_t y = 0; y < volume.resolution_; ++y) {
@@ -396,8 +400,7 @@ SdfDirtyRegion insertSceneSdfInstance(SdfVolume& volume,
                     ++nearest;  // 原实例整体后移一位
                 }
                 const glm::vec3 p =
-                    volume.bounds_min_ +
-                    (glm::vec3(x, y, z) + 0.5f) / static_cast<float>(volume.resolution_) * extent;
+                    (grid_origin + glm::vec3(x, y, z) + 0.5f) * voxel_size;
                 const float lower_bound = pointAabbDistance(p, inserted.min_, inserted.max_);
                 if (lower_bound <= volume.pixels_[voxel * 4U] + voxel_size.x * 0.01f) {
                     dirty[voxel] = 1U;
@@ -436,6 +439,91 @@ SdfDirtyRegion removeSceneSdfInstance(SdfVolume& volume,
     }
     --volume.instance_count_;
     return recomputeDirtyVoxels(volume, prepared, dirty);
+}
+
+SdfVolume buildSceneSdfWithReuse(const SdfVolume& previous,
+                                 std::span<const SdfMeshInstance> instances,
+                                 const glm::vec3& bounds_min, const glm::vec3& bounds_max,
+                                 std::uint32_t resolution, std::size_t* reused_voxels) {
+    if (reused_voxels != nullptr) {
+        *reused_voxels = 0;
+    }
+    validateVolumeExtent(bounds_min, bounds_max, resolution);
+    const std::size_t voxel_count =
+        static_cast<std::size_t>(resolution) * resolution * resolution;
+    const glm::vec3 extent = bounds_max - bounds_min;
+    const glm::vec3 voxel = extent / static_cast<float>(resolution);
+
+    // 旧体积必须与新体积同一分辨率、同一体素尺寸且网格对齐，否则全量重建
+    bool reusable = previous.resolution_ == resolution &&
+                    previous.nearest_.size() == voxel_count &&
+                    previous.pixels_.size() == voxel_count * 4U;
+    if (reusable) {
+        const glm::vec3 previous_voxel =
+            (previous.bounds_max_ - previous.bounds_min_) / static_cast<float>(resolution);
+        reusable = glm::length(previous_voxel - voxel) < 1e-5f;
+    }
+    glm::ivec3 shift{0};
+    if (reusable) {
+        // 新体积相对旧体积的整数体素偏移：source = new + shift
+        const glm::vec3 offset_voxels = (bounds_min - previous.bounds_min_) / voxel;
+        const glm::vec3 rounded = glm::round(offset_voxels);
+        reusable = glm::length(offset_voxels - rounded) < 1e-3f;
+        shift = glm::ivec3(rounded);
+    }
+    if (!reusable) {
+        return buildSceneSdf(instances, bounds_min, bounds_max, resolution);
+    }
+
+    const std::vector<PreparedInstance> prepared = prepareSceneInstances(instances);
+    SdfVolume volume;
+    volume.resolution_ = resolution;
+    volume.bounds_min_ = bounds_min;
+    volume.bounds_max_ = bounds_max;
+    volume.pixels_.assign(voxel_count * 4U, 0.0f);
+    volume.nearest_.assign(voxel_count, 0xFFFFU);
+    volume.instance_count_ = static_cast<std::uint32_t>(instances.size());
+
+    const glm::vec3 grid_origin = bounds_min / voxel;
+    const float max_distance = glm::length(extent);
+    const int resolution_i = static_cast<int>(resolution);
+    std::size_t reused = 0;
+    for (std::uint32_t z = 0; z < resolution; ++z) {
+        for (std::uint32_t y = 0; y < resolution; ++y) {
+            for (std::uint32_t x = 0; x < resolution; ++x) {
+                const std::size_t voxel_index =
+                    (static_cast<std::size_t>(z) * resolution + y) * resolution + x;
+                const glm::ivec3 source{x + shift.x, y + shift.y, z + shift.z};
+                if (source.x >= 0 && source.x < resolution_i && source.y >= 0 &&
+                    source.y < resolution_i && source.z >= 0 && source.z < resolution_i) {
+                    const std::size_t source_index =
+                        (static_cast<std::size_t>(source.z) * resolution + source.y) *
+                            resolution +
+                        source.x;
+                    std::memcpy(&volume.pixels_[voxel_index * 4U],
+                                &previous.pixels_[source_index * 4U], 4U * sizeof(float));
+                    volume.nearest_[voxel_index] = previous.nearest_[source_index];
+                    ++reused;
+                    continue;
+                }
+                const glm::vec3 p =
+                    (grid_origin + glm::vec3(x, y, z) + 0.5f) * voxel;
+                const VoxelSample sample = sampleSceneVoxel(prepared, p, max_distance);
+                volume.pixels_[voxel_index * 4U] = sample.distance_;
+                volume.pixels_[voxel_index * 4U + 1U] = sample.albedo_.x;
+                volume.pixels_[voxel_index * 4U + 2U] = sample.albedo_.y;
+                volume.pixels_[voxel_index * 4U + 3U] = sample.albedo_.z;
+                volume.nearest_[voxel_index] =
+                    sample.instance_ == 0xFFFFFFFFu
+                        ? 0xFFFFU
+                        : static_cast<std::uint16_t>(sample.instance_);
+            }
+        }
+    }
+    if (reused_voxels != nullptr) {
+        *reused_voxels = reused;
+    }
+    return volume;
 }
 
 std::vector<SdfMeshInstance> collectSceneSdfInstances(const scene::Scene& scene) {

@@ -258,7 +258,7 @@ int main() {
             streamer.waitAll();
             streamer.update(camera, 12.0f, 12.0f, 20.0f);
         };
-        const glm::vec3 half_extent{kExtent * 0.5f};
+
 
         // ===== 位置 0：只加载中心分块 =====
         const glm::vec3 camera0{0.0f, 1.6f, 3.2f};
@@ -273,8 +273,6 @@ int main() {
         check(instances0.size() == 2, "SDF 实例=地面+中心盒子");
         check(std::abs(boxX(instances0)) < 0.01f, "中心盒子进入 SDF");
 
-        const auto reference0 = gfx::buildSceneSdf(instances0, camera0 - half_extent,
-                                                   camera0 + half_extent, kResolution);
         const auto update_start = std::chrono::steady_clock::now();
         const bool applied0 = clipmap.update(camera0, instances0);
         const double update_ms = std::chrono::duration<double, std::milli>(
@@ -283,6 +281,9 @@ int main() {
         check(!applied0 && clipmap.rebuilding(), "clipmap 后台重建已提交");
         check(update_ms < 10.0, "clipmap.update 不阻塞主线程");
         clipmap.wait();
+        const gfx::SdfVolume reference0 =
+            gfx::buildSceneSdf(instances0, clipmap.volume().bounds_min_,
+                               clipmap.volume().bounds_max_, kResolution);
         check(samePixels(clipmap.volume(), reference0), "常驻数据构建的 SDF 与全量重建逐位一致");
 
         // ===== 位置 15：两个分块同时常驻 =====
@@ -305,10 +306,11 @@ int main() {
         check(instances1.size() == 2, "卸载后 SDF 实例回到地面+单个盒子");
         check(std::abs(boxX(instances1) - 30.0f) < 0.01f, "右侧盒子进入 SDF，中心盒子移除");
 
-        const auto reference1 = gfx::buildSceneSdf(instances1, camera1 - half_extent,
-                                                   camera1 + half_extent, kResolution);
         (void)clipmap.update(camera1, instances1);
         clipmap.wait();
+        const gfx::SdfVolume reference1 =
+            gfx::buildSceneSdf(instances1, clipmap.volume().bounds_min_,
+                               clipmap.volume().bounds_max_, kResolution);
         check(samePixels(clipmap.volume(), reference1), "位置 30 的 SDF 与全量重建逐位一致");
         check(clipmap.volume().pixels_.size() ==
                   static_cast<std::size_t>(kResolution) * kResolution * kResolution * 4U,
