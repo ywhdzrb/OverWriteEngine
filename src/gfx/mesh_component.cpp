@@ -33,6 +33,10 @@ void toJson(const MeshComponent& component, scene::Json& json) {
             if (!submesh.material_name_.empty()) {
                 item["material"] = submesh.material_name_;
             }
+            if (!submesh.lod_asset_names_.empty()) {
+                item["lod_assets"] = submesh.lod_asset_names_;
+                item["lod_max_distances"] = submesh.lod_max_distances_;
+            }
             array.push_back(std::move(item));
         }
         json["submeshes"] = std::move(array);
@@ -56,6 +60,12 @@ void fromJson(MeshComponent& component, const scene::Json& json) {
             MeshComponent::SubMesh submesh;
             submesh.asset_name_ = item.value("asset", std::string{});
             submesh.material_name_ = item.value("material", std::string{});
+            if (item.contains("lod_assets")) {
+                submesh.lod_asset_names_ =
+                    item.at("lod_assets").get<std::vector<std::string>>();
+                submesh.lod_max_distances_ =
+                    item.at("lod_max_distances").get<std::vector<float>>();
+            }
             component.submeshes_.push_back(std::move(submesh));
         }
     }
@@ -97,6 +107,11 @@ void resolveEntityAssets(scene::Entity& entity, const asset::AssetManager& asset
         }
         if (!submesh.material_name_.empty()) {
             submesh.material_ = assets.find<Material>(submesh.material_name_);
+        }
+        submesh.lod_meshes_.clear();
+        submesh.lod_meshes_.reserve(submesh.lod_asset_names_.size());
+        for (const std::string& name : submesh.lod_asset_names_) {
+            submesh.lod_meshes_.push_back(assets.find<Mesh>(name));
         }
     }
     if (!component->submeshes_.empty()) {

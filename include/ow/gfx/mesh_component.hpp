@@ -30,6 +30,10 @@ struct MeshComponent final : scene::Component {
         std::shared_ptr<Material> material_;
         std::string asset_name_;
         std::string material_name_;
+        // 子网格级 LOD 链（与组件级语义一致：按距离从近到远）
+        std::vector<std::shared_ptr<Mesh>> lod_meshes_;
+        std::vector<float> lod_max_distances_;
+        std::vector<std::string> lod_asset_names_;
     };
     std::vector<SubMesh> submeshes_;
     std::shared_ptr<Mesh> mesh_;

@@ -481,6 +481,14 @@ if(BUILD_TESTING)
     target_compile_definitions(test_mrt PRIVATE
         OW_SHADER_DIR="${OW_SHADER_DIR}"
     )
+    add_executable(test_submesh_lod tests/test_submesh_lod.cpp)
+    target_link_libraries(test_submesh_lod PRIVATE ow_engine)
+    target_compile_options(test_submesh_lod PRIVATE ${OW_WARNINGS})
+    target_compile_definitions(test_submesh_lod PRIVATE
+        OW_SHADER_DIR="${OW_SHADER_DIR}"
+    )
+    ow_test(test_submesh_lod test_submesh_lod)
+
     add_executable(test_streamed_sdf tests/test_streamed_sdf.cpp)
     target_link_libraries(test_streamed_sdf PRIVATE ow_engine)
     target_compile_options(test_streamed_sdf PRIVATE ${OW_WARNINGS})
