@@ -31,6 +31,10 @@ namespace ow {
 class TaskScheduler;
 }
 
+namespace ow::rhi {
+class Device;
+}
+
 namespace ow::asset {
 class AssetManager;
 }
@@ -39,6 +43,8 @@ namespace ow::gfx {
 
 class Mesh;
 class Material;
+
+class StreamedMeshPool;
 
 class SceneStreamer {
 public:
@@ -72,6 +78,14 @@ public:
     // 最后一个引用释放即回收；prepare 在每次进入分块时自动重建资产。
     void addCell(const glm::vec3& center, float radius, std::string scene_file,
                  std::vector<std::string> owned_assets = {}, AssetPrepareFn prepare = {});
+
+    // 引擎侧图元资产生成：分块没有 prepare 回调时，后台按资产名
+    // "primitive:cube:<half>" 生成 CPU 网格，主线程经池分帧上传并注册。
+    // 材质仍由应用预注册（按分块场景里的 material 名）。
+    void setPrimitiveAssetSource(rhi::Device& device, StreamedMeshPool& pool) noexcept {
+        primitive_device_ = &device;
+        primitive_pool_ = &pool;
+    }
 
     // 每帧主线程资产上传/注册时间预算（毫秒，默认 2ms）。
     // 分块资产 step 在预算内推进，超出预算的部分留到下一帧。
@@ -138,6 +152,8 @@ private:
     std::vector<std::unique_ptr<Cell>> cells_;
     std::unique_ptr<asset::AsyncLoader> loader_;
     float asset_budget_ms_ = 2.0f;
+    rhi::Device* primitive_device_ = nullptr;
+    StreamedMeshPool* primitive_pool_ = nullptr;
     scene::Scene& scene_;
     asset::AssetManager& assets_;
 };

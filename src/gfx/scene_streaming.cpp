@@ -2,6 +2,9 @@
 
 #include "ow/gfx/scene_streaming.hpp"
 
+#include "ow/gfx/mesh.hpp"
+#include "ow/gfx/streamed_mesh_pool.hpp"
+
 #include <chrono>
 
 #include <algorithm>
@@ -19,6 +22,57 @@
 #include "ow/task.hpp"
 
 namespace ow::gfx {
+namespace {
+
+// "primitive:cube:<half>" → CPU 立方体数据（供引擎侧按资产名生成）
+bool generatePrimitiveCube(const std::string& name, std::vector<Vertex>& vertices,
+                           std::vector<std::uint32_t>& indices) {
+    constexpr std::string_view kPrefix = "primitive:cube:";
+    if (name.rfind(kPrefix, 0) != 0) {
+        return false;
+    }
+    float half = 0.5f;
+    try {
+        half = std::stof(name.substr(kPrefix.size()));
+    } catch (...) {
+        return false;
+    }
+    if (!(half > 0.0f)) {
+        return false;
+    }
+    const glm::vec3 white{1.0f};
+    vertices = {
+        {{-half, -half, half}, {0.0f, 0.0f, 1.0f}, {0.0f, 1.0f}, white},
+        {{half, -half, half}, {0.0f, 0.0f, 1.0f}, {1.0f, 1.0f}, white},
+        {{half, half, half}, {0.0f, 0.0f, 1.0f}, {1.0f, 0.0f}, white},
+        {{-half, half, half}, {0.0f, 0.0f, 1.0f}, {0.0f, 0.0f}, white},
+        {{half, -half, -half}, {0.0f, 0.0f, -1.0f}, {0.0f, 1.0f}, white},
+        {{-half, -half, -half}, {0.0f, 0.0f, -1.0f}, {1.0f, 1.0f}, white},
+        {{-half, half, -half}, {0.0f, 0.0f, -1.0f}, {1.0f, 0.0f}, white},
+        {{half, half, -half}, {0.0f, 0.0f, -1.0f}, {0.0f, 0.0f}, white},
+        {{half, -half, half}, {1.0f, 0.0f, 0.0f}, {0.0f, 1.0f}, white},
+        {{half, -half, -half}, {1.0f, 0.0f, 0.0f}, {1.0f, 1.0f}, white},
+        {{half, half, -half}, {1.0f, 0.0f, 0.0f}, {1.0f, 0.0f}, white},
+        {{half, half, half}, {1.0f, 0.0f, 0.0f}, {0.0f, 0.0f}, white},
+        {{-half, -half, -half}, {-1.0f, 0.0f, 0.0f}, {0.0f, 1.0f}, white},
+        {{-half, -half, half}, {-1.0f, 0.0f, 0.0f}, {1.0f, 1.0f}, white},
+        {{-half, half, half}, {-1.0f, 0.0f, 0.0f}, {1.0f, 0.0f}, white},
+        {{-half, half, -half}, {-1.0f, 0.0f, 0.0f}, {0.0f, 0.0f}, white},
+        {{-half, half, half}, {0.0f, 1.0f, 0.0f}, {0.0f, 1.0f}, white},
+        {{half, half, half}, {0.0f, 1.0f, 0.0f}, {1.0f, 1.0f}, white},
+        {{half, half, -half}, {0.0f, 1.0f, 0.0f}, {1.0f, 0.0f}, white},
+        {{-half, half, -half}, {0.0f, 1.0f, 0.0f}, {0.0f, 0.0f}, white},
+        {{-half, -half, -half}, {0.0f, -1.0f, 0.0f}, {0.0f, 1.0f}, white},
+        {{half, -half, -half}, {0.0f, -1.0f, 0.0f}, {1.0f, 1.0f}, white},
+        {{half, -half, half}, {0.0f, -1.0f, 0.0f}, {1.0f, 0.0f}, white},
+        {{-half, -half, half}, {0.0f, -1.0f, 0.0f}, {0.0f, 0.0f}, white},
+    };
+    indices = {0,  1,  2,  0,  2,  3,  4,  5,  6,  4,  6,  7,  8,  9,  10, 8,  10, 11,
+               12, 13, 14, 12, 14, 15, 16, 17, 18, 16, 18, 19, 20, 21, 22, 20, 22, 23};
+    return true;
+}
+
+} // namespace
 
 SceneStreamer::SceneStreamer(TaskScheduler& scheduler, scene::Scene& scene,
                              asset::AssetManager& assets)
@@ -196,14 +250,13 @@ void SceneStreamer::submitPrepare(std::size_t index) {
     auto prepared_assets = std::make_shared<std::function<bool(asset::AssetManager&)>>();
     const std::string path = cell->scene_file_;
     const AssetPrepareFn prepare = cell->prepare_;
+    rhi::Device* primitive_device = primitive_device_;
+    StreamedMeshPool* primitive_pool = primitive_pool_;
 
     // 后台：解析场景文件为实体模板（纯 CPU，不触碰 Scene/GPU），
-    // 并执行分块资产准备（同样纯 CPU，返回主线程注册闭包）
+    // 再执行分块资产准备（应用回调优先；否则引擎按图元资产名生成）
     loader_->submit(
-        [specs, path, prepare, prepared_assets] {
-            if (prepare) {
-                *prepared_assets = prepare();
-            }
+        [specs, path, prepare, prepared_assets, primitive_device, primitive_pool] {
             scene::Scene temp;
             scene::loadSceneFile(temp, path);
             temp.forEachEntity([&](life::Handle<scene::Entity>, const scene::Entity& entity) {
@@ -230,6 +283,73 @@ void SceneStreamer::submitPrepare(std::size_t index) {
                 });
                 specs->push_back(std::move(spec));
             });
+
+            if (prepare) {
+                *prepared_assets = prepare();
+            } else if (primitive_pool != nullptr && primitive_device != nullptr) {
+                // 引擎侧图元：扫描 mesh 组件的 asset 名并生成 CPU 数据
+                struct PrimitiveJob {
+                    std::string name_;
+                    std::shared_ptr<std::vector<Vertex>> vertices_;
+                    std::shared_ptr<std::vector<std::uint32_t>> indices_;
+                };
+                auto jobs = std::make_shared<std::vector<PrimitiveJob>>();
+                for (const MountSpec& spec : *specs) {
+                    for (const auto& [component_name, json_text] : spec.components_) {
+                        if (component_name != "mesh") {
+                            continue;
+                        }
+                        try {
+                            const scene::Json json = scene::Json::parse(json_text);
+                            const std::string asset = json.value("asset", std::string{});
+                            auto vertices = std::make_shared<std::vector<Vertex>>();
+                            auto indices = std::make_shared<std::vector<std::uint32_t>>();
+                            if (generatePrimitiveCube(asset, *vertices, *indices)) {
+                                jobs->push_back({asset, std::move(vertices), std::move(indices)});
+                            }
+                        } catch (...) {
+                            // 非 JSON 或非图元资产：忽略，挂载时按普通资产解析
+                        }
+                    }
+                }
+                if (!jobs->empty()) {
+                    struct State {
+                        std::size_t next_ = 0;
+                        std::shared_ptr<Mesh> mesh_;
+                    };
+                    auto state = std::make_shared<State>();
+                    *prepared_assets = [jobs, state, primitive_device, primitive_pool](
+                                           asset::AssetManager& assets) -> bool {
+                        while (state->next_ < jobs->size()) {
+                            const PrimitiveJob& job = (*jobs)[state->next_];
+                            if (assets.find<Mesh>(job.name_) != nullptr) {
+                                ++state->next_;
+                                state->mesh_.reset();
+                                continue;
+                            }
+                            if (state->mesh_ == nullptr) {
+                                state->mesh_ = Mesh::createStreamed(
+                                    *primitive_device, *primitive_pool,
+                                    static_cast<std::uint32_t>(job.vertices_->size()),
+                                    static_cast<std::uint32_t>(job.indices_->size()));
+                            }
+                            if (!state->mesh_->uploadVertexRange(0, *job.vertices_)) {
+                                return false;
+                            }
+                            if (!state->mesh_->uploadIndexRange(0, *job.indices_)) {
+                                return false;
+                            }
+                            state->mesh_->finalizeStreamed(
+                                static_cast<std::uint32_t>(job.vertices_->size()),
+                                static_cast<std::uint32_t>(job.indices_->size()));
+                            assets.add<Mesh>(job.name_, state->mesh_);
+                            ++state->next_;
+                            state->mesh_.reset();
+                        }
+                        return true;
+                    };
+                }
+            }
         },
         [this, index, specs, path, prepared_assets](std::exception_ptr error) {
             Cell& target = *cells_[index];

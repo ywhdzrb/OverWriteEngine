@@ -195,6 +195,18 @@ int main() {
             scene::saveSceneFile(cell_scene, cellPath(x));
         }
 
+        const std::string primitive_cell = std::string(kCellDir) + "/cell_primitive.json";
+        {
+            scene::Scene primitive_scene;
+            const auto primitive_entity = primitive_scene.createEntity();
+            primitive_scene.getEntity(primitive_entity)->transform().position_ =
+                {60.0f, 0.6f, 0.0f};
+            primitive_scene.getEntity(primitive_entity)
+                ->add<gfx::MeshComponent>(nullptr, nullptr, "primitive:cube:0.6",
+                                          "primitive_mat");
+            scene::saveSceneFile(primitive_scene, primitive_cell);
+        }
+
         gfx::Platform platform;
         gfx::Window window("OW 流送 SDF", 256, 256);
         const std::unique_ptr<rhi::Device> device = rhi::createVulkanDevice({
@@ -210,17 +222,24 @@ int main() {
         // 流式网格缓冲池：device-local 固定容量类，启动时预分配
         gfx::StreamedMeshPool streamed_pool(*device, {
                                                           .vertex_class_bytes_ = {1U << 20,
+                                                                                  8U << 20,
                                                                                   8U << 20},
-                                                          .index_class_bytes_ = {64U << 10},
+                                                          .index_class_bytes_ = {64U << 10,
+                                                                                 64U << 10,
+                                                                                 64U << 10,
+                                                                                 64U << 10},
                                                       });
 
         // ===== 资产与静态地面 =====
         const GeometryData plane = makePlane(200.0f);
         const GeometryData box = makeBox(0.6f);
         asset::AssetManager assets;
+        auto primitive_material = std::make_shared<gfx::Material>();
+        primitive_material->base_color_ = glm::vec3(0.9f, 0.15f, 0.1f);
+        assets.add<gfx::Material>("primitive_mat", primitive_material);
         std::array<std::weak_ptr<gfx::Mesh>, 3> cell_meshes;
         std::array<std::weak_ptr<gfx::Material>, 3> cell_materials;
-        check(assets.count() == 0, "进入分块前资产表为空");
+        check(assets.count() == 1, "进入分块前仅预注册的材质资产");
         // 分块资产准备：后台只拷贝 CPU 几何；返回的闭包在主线程创建 GPU
         // 资源并注册（SceneStreamer 在挂载前自动执行）
         const auto makePrepare = [&](std::size_t index, float x)
@@ -253,6 +272,7 @@ int main() {
 
         TaskScheduler scheduler(2);
         gfx::SceneStreamer streamer(scheduler, scene, assets);
+        streamer.setPrimitiveAssetSource(*device, streamed_pool);
         // 中心分块用 20 万顶点的大网格：后台准备 CPU 数据，主线程分帧上传
         const auto makeLargePrepare = [&](std::size_t index, float x)
             -> gfx::SceneStreamer::AssetPrepareFn {
@@ -320,6 +340,9 @@ int main() {
                              {cellMeshName(x), cellMatName(x)}, prepare);
             ++cell_index;
         }
+        // 无 prepare 回调：引擎侧按资产名生成图元网格
+        streamer.addCell({60.0f, 0.0f, 0.0f}, 8.0f, primitive_cell,
+                         {"primitive:cube:0.6"});
         gfx::SceneSdfClipmap clipmap(scheduler, {
                                                    .resolution_ = kResolution,
                                                    .extent_ = kExtent,
@@ -413,7 +436,7 @@ int main() {
         check(settle0.max_update_ms_ <= 0.5, "大网格：每个被测帧（含挂载）<= 0.5ms 预算");
         check(settle0.frames_ > 0 && settle0.total_update_ms_ / settle0.frames_ <= 0.5,
               "大网格：平均帧耗 <= 0.5ms 预算");
-        check(assets.count() == 2, "进入中心分块后自动注册网格/材质");
+        check(assets.count() == 3, "进入中心分块后自动注册网格/材质");
         check(!cell_meshes[1].expired(), "中心分块资产由准备回调创建");
         auto instances0 = gfx::collectSceneSdfInstances(scene);
         std::printf("[INFO] 位置 0：常驻分块=%zu 实体=%zu SDF 实例=%zu\n",
@@ -444,7 +467,7 @@ int main() {
         std::printf("[INFO] 位置 15：常驻分块=%zu SDF 实例=%zu\n",
                     streamer.stats().loaded_cells_, instances_mid.size());
         check(streamer.stats().loaded_cells_ == 2, "位置 15 两个分块同时常驻");
-        check(assets.count() == 4, "两个常驻分块各自自动注册资产");
+        check(assets.count() == 5, "两个常驻分块各自自动注册资产");
         check(instances_mid.size() == 3, "SDF 实例=地面+两个盒子");
 
         // ===== 位置 30：中心分块卸载，只保留右侧 =====
@@ -473,8 +496,8 @@ int main() {
         instances0.clear();
         instances_mid.clear();
         clipmap.wait();  // 等所有引用分块网格的异步构建结束
-        std::printf("[INFO] 中心卸载后资产=%zu（预期 2：仅右侧常驻）\n", assets.count());
-        check(assets.count() == 2, "中心分块卸载后资产数下降");
+        std::printf("[INFO] 中心卸载后资产=%zu（预期 3：材质+右侧常驻）\n", assets.count());
+        check(assets.count() == 3, "中心分块卸载后资产数下降");
         check(!assets.contains(cellMeshName(0.0f)) && !assets.contains(cellMatName(0.0f)),
               "中心分块资产已从 AssetManager 移除");
         check(cell_meshes[1].expired() && cell_materials[1].expired(),
@@ -588,19 +611,45 @@ int main() {
         instances1.clear();
         const SettleResult settle_final = settle(camera0, 1);
         check(settle_final.max_update_ms_ <= 0.5, "返回位置 0：每个被测帧 <= 0.5ms");
-        check(assets.count() == 2, "重新进入后资产自动重建");
+        check(assets.count() == 3, "重新进入后资产自动重建");
         check(!cell_meshes[1].expired(), "中心分块新资产已创建");
-        const std::vector<gfx::SdfMeshInstance> restored = gfx::collectSceneSdfInstances(scene);
+        auto restored = gfx::collectSceneSdfInstances(scene);
         check(std::abs(boxX(restored)) < 0.01f, "回到位置 0 后中心盒子重新驻留");
         (void)clipmap.update(camera0, restored);
         clipmap.wait();
         aoCheck(camera0, clipmap.volume(), 0.0f, "位置 0");
+        restored.clear();  // 释放中心分块网格的池化缓冲租约
         check(!assets.contains(cellMeshName(30.0f)) && !assets.contains(cellMatName(30.0f)),
               "右侧分块资产在离开后移除");
         check(cell_meshes[2].expired() && cell_materials[2].expired(),
               "右侧分块网格/材质在离开后释放");
         check(!cell_meshes[1].expired(), "中心分块重新加载后网格存活");
-        check(assets.count() == 2, "最终资产数=仅中心常驻");
+        check(assets.count() == 3, "最终资产数=材质+中心常驻");
+
+        // ===== 7. 引擎侧图元资产：无应用 prepare 回调 =====
+        {
+            const glm::vec3 primitive_camera{60.0f, 1.6f, 3.2f};
+            (void)settle(primitive_camera, 1);
+            const std::weak_ptr<gfx::Mesh> primitive_mesh =
+                assets.find<gfx::Mesh>("primitive:cube:0.6");
+            check(!primitive_mesh.expired(), "引擎按资产名生成图元网格");
+            auto primitive_instances = gfx::collectSceneSdfInstances(scene);
+            check(std::abs(boxX(primitive_instances) - 60.0f) < 0.01f,
+                  "图元分块进入 SDF");
+            primitive_instances.clear();
+
+            (void)settle({200.0f, 1.6f, 3.2f}, 0);
+            check(assets.find<gfx::Mesh>("primitive:cube:0.6") == nullptr,
+                  "图元资产随分块卸载移除");
+            check(primitive_mesh.expired(), "图元网格在卸载后释放");
+
+            (void)settle(primitive_camera, 1);
+            const auto regenerated = assets.find<gfx::Mesh>("primitive:cube:0.6");
+            check(regenerated != nullptr, "重新进入自动重建图元");
+            check(regenerated != nullptr && regenerated->indexCount() == 36,
+                  "重建图元网格索引完整");
+            (void)settle({200.0f, 1.6f, 3.2f}, 0);
+        }
 
         check(device->validationErrorCount() == 0, "无 Vulkan 验证错误");
         if (g_failures == 0) {
