@@ -67,29 +67,39 @@ int main() {
             return 0;
         }
 
-        // 8×8 个小三角形（每个覆盖一个 tile 的中心区域）
+        // 8×8 tile，每个 tile 内 32 个小三角形（共 2048，深度/位置抖动）
         constexpr int kGrid = 8;
+        constexpr int kPerTile = 32;
         std::vector<glm::vec4> positions;
-        positions.reserve(kGrid * kGrid * 3);
+        positions.reserve(kGrid * kGrid * kPerTile * 3);
         std::vector<std::uint32_t> indices;
-        indices.reserve(kGrid * kGrid * 3);
+        indices.reserve(kGrid * kGrid * kPerTile * 3);
         std::vector<glm::uvec4> triangles;
-        triangles.reserve(kGrid * kGrid);
+        triangles.reserve(kGrid * kGrid * kPerTile);
+        std::uint32_t seed = 0x12345678U;
+        const auto next_random = [&seed]() {
+            seed = seed * 1664525U + 1013904223U;
+            return static_cast<float>(seed >> 8) / 16777216.0f;
+        };
         for (int z = 0; z < kGrid; ++z) {
             for (int x = 0; x < kGrid; ++x) {
-                // 每个 tile 的 NDC 中心与半宽
-                const float cx = (static_cast<float>(x) + 0.5f) / kGrid * 2.0f - 1.0f;
-                const float cy = (static_cast<float>(z) + 0.5f) / kGrid * 2.0f - 1.0f;
-                const float half = 0.06f;
-                const std::uint32_t base = static_cast<std::uint32_t>(positions.size());
-                positions.push_back({cx - half, cy - half, 0.5f, 0.0f});
-                positions.push_back({cx + half, cy - half, 0.5f, 0.0f});
-                positions.push_back({cx, cy + half, 0.5f, 0.0f});
-                indices.push_back(base);
-                indices.push_back(base + 1);
-                indices.push_back(base + 2);
-                triangles.push_back({base, base + 1, base + 2,
-                                     base / 3u});
+                const float tile_cx = (static_cast<float>(x) + 0.5f) / kGrid * 2.0f - 1.0f;
+                const float tile_cy = (static_cast<float>(z) + 0.5f) / kGrid * 2.0f - 1.0f;
+                const float tile_half = 1.0f / kGrid;
+                for (int t = 0; t < kPerTile; ++t) {
+                    const float cx = tile_cx + (next_random() - 0.5f) * tile_half * 0.8f;
+                    const float cy = tile_cy + (next_random() - 0.5f) * tile_half * 0.8f;
+                    const float half = 0.02f + next_random() * 0.03f;
+                    const float depth = 0.1f + next_random() * 0.8f;
+                    const std::uint32_t base = static_cast<std::uint32_t>(positions.size());
+                    positions.push_back({cx - half, cy - half, depth, 0.0f});
+                    positions.push_back({cx + half, cy - half, depth, 0.0f});
+                    positions.push_back({cx, cy + half, depth, 0.0f});
+                    indices.push_back(base);
+                    indices.push_back(base + 1);
+                    indices.push_back(base + 2);
+                    triangles.push_back({base, base + 1, base + 2, base / 3u});
+                }
             }
         }
 
@@ -191,7 +201,8 @@ int main() {
         const double brute_median = brute_ms[brute_ms.size() / 2];
         std::printf("[INFO] tile 中位 %.3f ms，暴力中位 %.3f ms\n", tile_median, brute_median);
         check(tile_median > 0.0, "tile 光栅帧时有效");
-        check(tile_median <= brute_median * 1.5, "tile 批处理不慢于暴力路径（≤1.5x）");
+        check(tile_median < brute_median * 0.7,
+              "tile 批处理显著快于暴力路径（2048 三角形，<0.7x）");
 
         // 像素一致性
         const std::vector<std::byte> vertex_spirv = loadSpirv("fullscreen.vert.spv");

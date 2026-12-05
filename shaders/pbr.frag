@@ -49,18 +49,17 @@ vec3 sampleSceneSdfAlbedo(vec3 world_position) {
     return texture(sdf_texture, uv).gba;
 }
 
-// SDF GI：沿法线软光追，命中表面返回 albedo；继续第二次 march（近似多反弹）
-vec3 sdfIndirectLight(vec3 world_position, vec3 normal) {
+// 单方向 trace（含二次 march）
+vec3 sdfTraceOnce(vec3 origin, vec3 direction) {
     float t = 0.3;
     for (int i = 0; i < 8; ++i) {
-        const vec3 sample_point = world_position + normal * t;
+        const vec3 sample_point = origin + direction * t;
         const float d = sampleSceneSdf(sample_point);
         if (d < 0.15) {
             const vec3 hit_albedo = sampleSceneSdfAlbedo(sample_point);
-            // 第二次 march：从命中点继续，命中则混合两次反弹颜色
             float t2 = 0.3;
             for (int j = 0; j < 4; ++j) {
-                const vec3 second_point = sample_point + normal * t2;
+                const vec3 second_point = sample_point + direction * t2;
                 const float d2 = sampleSceneSdf(second_point);
                 if (d2 < 0.15) {
                     return hit_albedo * 0.6 + sampleSceneSdfAlbedo(second_point) * 0.4;
@@ -78,6 +77,22 @@ vec3 sdfIndirectLight(vec3 world_position, vec3 normal) {
         }
     }
     return vec3(0.0);
+}
+
+// SDF GI：多方向抖动（4 个绕法线的固定抖动方向）分别 trace 后平均，
+// 近似多次反弹的方向性采样
+vec3 sdfIndirectLight(vec3 world_position, vec3 normal) {
+    const vec3 tangent = normalize(abs(normal.y) < 0.9 ? cross(normal, vec3(0.0, 1.0, 0.0))
+                                                       : cross(normal, vec3(1.0, 0.0, 0.0)));
+    const vec3 bitangent = cross(normal, tangent);
+    vec3 sum = vec3(0.0);
+    for (int k = 0; k < 4; ++k) {
+        const float angle = 1.5708 * float(k) + 0.4;
+        const vec3 direction = normalize(normal + tangent * cos(angle) * 0.55 +
+                                         bitangent * sin(angle) * 0.55);
+        sum += sdfTraceOnce(world_position, direction);
+    }
+    return sum * 0.25;
 }
 
 // SDF 环境光遮蔽：沿法线逐步采样，表面附近距离越小遮蔽越强（Lumen 风格软光追的 AO 部分）

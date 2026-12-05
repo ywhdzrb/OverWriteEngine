@@ -17,30 +17,35 @@ void main() {
     const uvec2 tile_origin = uvec2(gl_WorkGroupID.xy) * 8u;
     if (gl_LocalInvocationIndex == 0u) {
         tile_triangle_count = 0u;
-        const uint cluster_count = visible_count;
-        for (uint cluster = 0; cluster < cluster_count; ++cluster) {
-            const uint base = cluster * 5u;
-            const uint index_count = commands[base + 0u];
-            const uint first_index = commands[base + 2u];
-            for (uint offset = 0; offset + 2u < index_count; offset += 3u) {
-                if (tile_triangle_count >= 128u) {
-                    break;
-                }
-                const vec2 a = positions[indices[first_index + offset]].xy;
-                const vec2 b = positions[indices[first_index + offset + 1u]].xy;
-                const vec2 c = positions[indices[first_index + offset + 2u]].xy;
-                const vec2 pa = (a * 0.5 + 0.5) * 64.0;
-                const vec2 pb = (b * 0.5 + 0.5) * 64.0;
-                const vec2 pc = (c * 0.5 + 0.5) * 64.0;
-                const vec2 tri_min = min(pa, min(pb, pc));
-                const vec2 tri_max = max(pa, max(pb, pc));
-                const vec2 tile_min = vec2(tile_origin);
-                const vec2 tile_max = vec2(tile_origin + 8u);
-                if (tri_max.x < tile_min.x || tri_min.x > tile_max.x ||
-                    tri_max.y < tile_min.y || tri_min.y > tile_max.y) {
-                    continue;
-                }
-                tile_triangles[tile_triangle_count++] = first_index + offset;
+    }
+    barrier();
+    // pre-pass：workgroup 内 64 线程并行分摊所有可见三角形的 tile AABB 测试
+    const uint cluster_count = visible_count;
+    for (uint cluster = 0; cluster < cluster_count; ++cluster) {
+        const uint base = cluster * 5u;
+        const uint index_count = commands[base + 0u];
+        const uint first_index = commands[base + 2u];
+        const uint triangle_count = index_count / 3u;
+        for (uint triangle = gl_LocalInvocationIndex; triangle < triangle_count;
+             triangle += 64u) {
+            const uint offset = triangle * 3u;
+            const vec2 a = positions[indices[first_index + offset]].xy;
+            const vec2 b = positions[indices[first_index + offset + 1u]].xy;
+            const vec2 c = positions[indices[first_index + offset + 2u]].xy;
+            const vec2 pa = (a * 0.5 + 0.5) * 64.0;
+            const vec2 pb = (b * 0.5 + 0.5) * 64.0;
+            const vec2 pc = (c * 0.5 + 0.5) * 64.0;
+            const vec2 tri_min = min(pa, min(pb, pc));
+            const vec2 tri_max = max(pa, max(pb, pc));
+            const vec2 tile_min = vec2(tile_origin);
+            const vec2 tile_max = vec2(tile_origin + 8u);
+            if (tri_max.x < tile_min.x || tri_min.x > tile_max.x ||
+                tri_max.y < tile_min.y || tri_min.y > tile_max.y) {
+                continue;
+            }
+            const uint slot = atomicAdd(tile_triangle_count, 1u);
+            if (slot < 128u) {
+                tile_triangles[slot] = first_index + offset;
             }
         }
     }
