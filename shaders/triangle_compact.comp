@@ -9,6 +9,7 @@ layout(set = 0, binding = 2) readonly buffer Commands { uint commands[]; };
 layout(set = 0, binding = 3) readonly buffer Counts { uint visible_count; };
 layout(set = 0, binding = 4) writeonly buffer Queue { uvec2 queue[]; };
 layout(set = 0, binding = 5) buffer QueueCount { uint queue_count; };
+layout(set = 0, binding = 6) buffer OverflowCount { uint overflow_count; };
 
 void main() {
     const uint thread = gl_GlobalInvocationID.x;
@@ -37,6 +38,8 @@ void main() {
             const uint slot = atomicAdd(queue_count, 1u);
             if (slot < 4096u) {
                 queue[slot] = uvec2(first, first / 3u);
+            } else {
+                atomicAdd(overflow_count, 1u);  // 队列溢出可观测（多批次处理待实现）
             }
         }
     }

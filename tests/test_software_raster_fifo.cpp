@@ -139,6 +139,12 @@ int main() {
         queue_count_desc.data_ = std::as_bytes(std::span(&zero, 1));
         queue_count_desc.dynamic_ = true;
         const auto queue_count_buffer = device->createBuffer(queue_count_desc);
+        std::uint32_t overflow_zero = 0;
+        rhi::BufferDesc overflow_desc{};
+        overflow_desc.usage_ = rhi::BufferUsage::Storage;
+        overflow_desc.data_ = std::as_bytes(std::span(&overflow_zero, 1));
+        overflow_desc.dynamic_ = true;
+        const auto overflow_buffer = device->createBuffer(overflow_desc);
 
         const auto make_visibility = [&]() {
             std::vector<std::uint32_t> zero_data(64 * 64 * 2, 0);
@@ -156,7 +162,7 @@ int main() {
         const std::vector<std::byte> compact_spirv = loadSpirv("triangle_compact.comp.spv");
         rhi::ComputePipelineDesc compact_desc{};
         compact_desc.computeShader_ = compact_spirv;
-        compact_desc.storage_buffer_count_ = 6;  // vertex/index/commands/count/queue/queue_count
+        compact_desc.storage_buffer_count_ = 7;  // + overflow_count
         const std::unique_ptr<rhi::Pipeline> compact_pipeline =
             device->createComputePipeline(compact_desc);
 
@@ -179,9 +185,11 @@ int main() {
                   brute_pipeline != nullptr,
               "compaction/FIFO/暴力光栅管线创建");
 
+
         const auto run_fifo = [&]() {
             const std::uint32_t reset = 0;
             queue_count_buffer->updateRange(std::as_bytes(std::span(&reset, 1)), 0);
+            overflow_buffer->updateRange(std::as_bytes(std::span(&reset, 1)), 0);
             device->beginFrame();
             rhi::CommandList& cmd = device->commandList();
             cmd.bindComputePipeline(*compact_pipeline);
@@ -191,6 +199,7 @@ int main() {
             cmd.bindComputeStorageBuffer(*count_buffer, 3);
             cmd.bindComputeStorageBuffer(*queue_buffer, 4);
             cmd.bindComputeStorageBuffer(*queue_count_buffer, 5);
+            cmd.bindComputeStorageBuffer(*overflow_buffer, 6);
             cmd.dispatch(1, 1, 1);
             cmd.computeBarrier();
             cmd.bindComputePipeline(*fifo_pipeline);
@@ -222,6 +231,9 @@ int main() {
         queue_count_buffer->readRange(std::as_writable_bytes(std::span(&queued, 1)), 0);
         std::printf("[INFO] compaction 队列=%u / 2048\n", queued);
         check(queued > 900 && queued < 1100, "compaction 剔除屏幕外三角形（约 1024 个）");
+        std::uint32_t overflow = 0;
+        overflow_buffer->readRange(std::as_writable_bytes(std::span(&overflow, 1)), 0);
+        check(overflow == 0, "无溢出场景下溢出计数为 0（溢出可观测，多批次处理未实现）");
 
         run_brute();
 
