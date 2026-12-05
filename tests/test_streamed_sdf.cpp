@@ -28,6 +28,7 @@
 #include "ow/gfx/material.hpp"
 #include "ow/gfx/mesh.hpp"
 #include "ow/gfx/mesh_component.hpp"
+#include "ow/gfx/mesh_loader.hpp"
 #include "ow/gfx/platform.hpp"
 #include "ow/gfx/renderer.hpp"
 #include "ow/gfx/scene_streaming.hpp"
@@ -168,6 +169,15 @@ struct StreamedUploadState {
     std::uint32_t index_offset_ = 0;
 };
 
+bool anyInstanceAt(const std::vector<ow::gfx::SdfMeshInstance>& instances, float x) {
+    for (const auto& instance : instances) {
+        if (std::abs(instance.transform_[3].x - x) < 0.01f) {
+            return true;
+        }
+    }
+    return false;
+}
+
 // 找到红色盒子的实例并返回其世界 X（没有则 NaN）
 float boxX(const std::vector<ow::gfx::SdfMeshInstance>& instances) {
     for (const auto& instance : instances) {
@@ -223,6 +233,21 @@ int main() {
                 ->add<gfx::MeshComponent>(nullptr, nullptr, file_mesh_path,
                                           "color:0.9,0.1,0.1");
             scene::saveSceneFile(file_scene, file_cell);
+        }
+
+        // 引擎侧文件材质/贴图：glTF 内嵌贴图 + 多 primitive 合并
+        const std::string textured_glb =
+            std::string(OW_ASSET_DIR) + "/models/TexturedBox.glb";
+        const std::string textured_cell = std::string(kCellDir) + "/cell_textured.json";
+        {
+            scene::Scene textured_scene;
+            const auto textured_entity = textured_scene.createEntity();
+            textured_scene.getEntity(textured_entity)->transform().position_ =
+                {120.0f, 0.6f, 0.0f};
+            textured_scene.getEntity(textured_entity)
+                ->add<gfx::MeshComponent>(nullptr, nullptr, textured_glb,
+                                          "textured_box_mat");
+            scene::saveSceneFile(textured_scene, textured_cell);
         }
 
         gfx::Platform platform;
@@ -364,6 +389,10 @@ int main() {
         // 无 prepare：引擎侧加载 OBJ 文件资产 + 生成材质
         streamer.addCell({90.0f, 0.0f, 0.0f}, 8.0f, file_cell,
                          {file_mesh_path, "color:0.9,0.1,0.1"});
+        streamer.addCell({120.0f, 0.0f, 0.0f}, 8.0f, textured_cell,
+                         {textured_glb, "textured_box_mat", "textured_box_mat.albedo",
+                          "textured_box_mat.normal", "textured_box_mat.orm",
+                          "textured_box_mat.occlusion", "textured_box_mat.emissive"});
         gfx::SceneSdfClipmap clipmap(scheduler, {
                                                    .resolution_ = kResolution,
                                                    .extent_ = kExtent,
@@ -698,6 +727,52 @@ int main() {
             check(reloaded != nullptr, "重新进入重新加载文件网格");
             check(reloaded != nullptr && reloaded->indexCount() == 3,
                   "重载文件网格索引正确");
+            (void)settle({200.0f, 1.6f, 3.2f}, 0);
+        }
+
+        // ===== 9. 引擎侧文件材质/贴图 + 多 primitive 合并 =====
+        {
+            const glm::vec3 textured_camera{120.0f, 1.6f, 3.2f};
+            (void)settle(textured_camera, 1);
+            const std::weak_ptr<gfx::Mesh> textured_mesh =
+                assets.find<gfx::Mesh>(textured_glb);
+            check(!textured_mesh.expired(), "引擎侧 glTF 文件网格加载");
+            const auto material = assets.find<gfx::Material>("textured_box_mat");
+            check(material != nullptr, "引擎侧文件材质生成");
+            check(material != nullptr && material->albedo_ != nullptr,
+                  "引擎侧文件贴图创建");
+            check(assets.find<gfx::Texture>("textured_box_mat.albedo") != nullptr,
+                  "文件贴图资产已注册");
+
+            std::size_t expected_indices = 0;
+            for (const gfx::SubMeshData& part : gfx::loadModelParts(textured_glb)) {
+                expected_indices += part.geometry_.indices_.size();
+            }
+            auto mesh_asset = assets.find<gfx::Mesh>(textured_glb);
+            check(mesh_asset != nullptr && mesh_asset->indexCount() == expected_indices,
+                  "多 primitive 合并索引数正确");
+            mesh_asset.reset();
+            auto textured_instances = gfx::collectSceneSdfInstances(scene);
+            check(anyInstanceAt(textured_instances, 120.0f), "文件材质网格进入 SDF");
+            textured_instances.clear();
+
+            (void)settle({200.0f, 1.6f, 3.2f}, 0);
+            check(assets.find<gfx::Mesh>(textured_glb) == nullptr,
+                  "文件材质网格随分块卸载移除");
+            check(textured_mesh.expired(), "文件材质网格卸载后释放");
+            check(assets.find<gfx::Material>("textured_box_mat") == nullptr,
+                  "文件材质随分块卸载移除");
+            check(assets.find<gfx::Texture>("textured_box_mat.albedo") == nullptr,
+                  "文件贴图随分块卸载移除");
+
+            (void)settle(textured_camera, 1);
+            const auto reloaded_mesh = assets.find<gfx::Mesh>(textured_glb);
+            const auto reloaded_material = assets.find<gfx::Material>("textured_box_mat");
+            check(reloaded_mesh != nullptr &&
+                      reloaded_mesh->indexCount() == expected_indices,
+                  "重新进入重载文件网格（多 primitive 合并）");
+            check(reloaded_material != nullptr && reloaded_material->albedo_ != nullptr,
+                  "重新进入重建文件材质/贴图");
             (void)settle({200.0f, 1.6f, 3.2f}, 0);
         }
 

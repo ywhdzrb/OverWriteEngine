@@ -5,6 +5,7 @@
 #include "ow/gfx/material.hpp"
 #include "ow/gfx/mesh.hpp"
 #include "ow/gfx/mesh_loader.hpp"
+#include "ow/gfx/texture.hpp"
 #include "ow/gfx/streamed_mesh_pool.hpp"
 
 #include <chrono>
@@ -20,6 +21,7 @@
 #include "ow/gfx/material.hpp"
 #include "ow/gfx/mesh.hpp"
 #include "ow/gfx/mesh_loader.hpp"
+#include "ow/gfx/texture.hpp"
 #include "ow/gfx/mesh_component.hpp"
 #include "ow/log.hpp"
 #include "ow/scene/serialize.hpp"
@@ -297,6 +299,7 @@ void SceneStreamer::submitPrepare(std::size_t index) {
                     std::string material_name_;
                     std::shared_ptr<std::vector<Vertex>> vertices_;
                     std::shared_ptr<std::vector<std::uint32_t>> indices_;
+                    std::shared_ptr<ModelMaterial> model_material_;  // 文件内嵌材质（可空）
                 };
                 const auto has_model_extension = [](const std::string& name) {
                     const auto ends = [&name](std::string_view suffix) {
@@ -322,13 +325,35 @@ void SceneStreamer::submitPrepare(std::size_t index) {
                                 jobs->push_back(
                                     {asset, material_name, std::move(vertices), std::move(indices)});
                             } else if (has_model_extension(asset)) {
-                                // 引擎侧文件资产：工作线程纯 CPU 解析 OBJ/glTF/GLB/FBX
-                                const MeshData data = loadMeshData(asset);
-                                if (!data.vertices_.empty() && !data.indices_.empty()) {
-                                    *vertices = data.vertices_;
-                                    *indices = data.indices_;
+                                // 引擎侧文件资产：工作线程纯 CPU 解析 OBJ/glTF/GLB/FBX，
+                                // 合并全部 primitive，并保留首个材质（含 CPU 贴图数据）
+                                const std::vector<SubMeshData> parts = loadModelParts(asset);
+                                std::vector<Vertex> merged_vertices;
+                                std::vector<std::uint32_t> merged_indices;
+                                for (const SubMeshData& part : parts) {
+                                    const auto base = static_cast<std::uint32_t>(
+                                        merged_vertices.size());
+                                    merged_vertices.insert(merged_vertices.end(),
+                                                           part.geometry_.vertices_.begin(),
+                                                           part.geometry_.vertices_.end());
+                                    for (const std::uint32_t index : part.geometry_.indices_) {
+                                        merged_indices.push_back(index + base);
+                                    }
+                                }
+                                if (!merged_vertices.empty() && !merged_indices.empty()) {
+                                    *vertices = std::move(merged_vertices);
+                                    *indices = std::move(merged_indices);
+                                    std::shared_ptr<ModelMaterial> model_material;
+                                    for (const SubMeshData& part : parts) {
+                                        if (!part.material_.name_.empty()) {
+                                            model_material = std::make_shared<ModelMaterial>(
+                                                part.material_);
+                                            break;
+                                        }
+                                    }
                                     jobs->push_back({asset, material_name,
-                                                     std::move(vertices), std::move(indices)});
+                                                     std::move(vertices), std::move(indices),
+                                                     std::move(model_material)});
                                 }
                             }
                         } catch (...) {
@@ -367,12 +392,49 @@ void SceneStreamer::submitPrepare(std::size_t index) {
                                 static_cast<std::uint32_t>(job.vertices_->size()),
                                 static_cast<std::uint32_t>(job.indices_->size()));
                             assets.add<Mesh>(job.name_, state->mesh_);
-                            // 引擎侧材质：material 名按 "color:R,G,B" 生成，缺省灰色
+                            // 引擎侧材质：优先文件内嵌材质/贴图；否则 color:R,G,B 约定
                             if (!job.material_name_.empty() &&
                                 assets.find<Material>(job.material_name_) == nullptr) {
                                 auto material = std::make_shared<Material>();
                                 material->base_color_ = glm::vec3(0.8f);
-                                if (job.material_name_.rfind("color:", 0) == 0) {
+                                if (job.model_material_ != nullptr) {
+                                    const ModelMaterial& source = *job.model_material_;
+                                    material->base_color_ = glm::vec3(source.base_color_);
+                                    material->metallic_ = source.metallic_;
+                                    material->roughness_ = source.roughness_;
+                                    material->alpha_cutoff_ = source.alpha_cutoff_;
+                                    material->double_sided_ = source.double_sided_;
+                                    const auto make_texture = [&](const std::shared_ptr<ModelImage>& image,
+                                                                  bool srgb) {
+                                        if (image == nullptr || image->pixels_.empty()) {
+                                            return std::shared_ptr<Texture>();
+                                        }
+                                        return Texture::create(*primitive_device, image->pixels_,
+                                                               image->width_, image->height_,
+                                                               srgb);
+                                    };
+                                    const auto register_texture = [&](const char* suffix,
+                                                                      std::shared_ptr<Texture> texture) {
+                                        if (texture == nullptr) {
+                                            return;
+                                        }
+                                        assets.add<Texture>(
+                                            job.material_name_ + suffix, texture);
+                                    };
+                                    material->albedo_ = make_texture(source.albedo_image_, true);
+                                    register_texture(".albedo", material->albedo_);
+                                    material->normal_ = make_texture(source.normal_image_, false);
+                                    register_texture(".normal", material->normal_);
+                                    material->metallic_roughness_ =
+                                        make_texture(source.metallic_roughness_image_, false);
+                                    register_texture(".orm", material->metallic_roughness_);
+                                    material->occlusion_ =
+                                        make_texture(source.occlusion_image_, false);
+                                    register_texture(".occlusion", material->occlusion_);
+                                    material->emissive_ =
+                                        make_texture(source.emissive_image_, true);
+                                    register_texture(".emissive", material->emissive_);
+                                } else if (job.material_name_.rfind("color:", 0) == 0) {
                                     float channels[3] = {0.8f, 0.8f, 0.8f};
                                     std::sscanf(job.material_name_.c_str() + 6, "%f,%f,%f",
                                                 &channels[0], &channels[1], &channels[2]);

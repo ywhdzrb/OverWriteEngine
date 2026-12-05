@@ -486,6 +486,7 @@ if(BUILD_TESTING)
     target_compile_options(test_streamed_sdf PRIVATE ${OW_WARNINGS})
     target_compile_definitions(test_streamed_sdf PRIVATE
         OW_SHADER_DIR="${OW_SHADER_DIR}"
+        OW_ASSET_DIR="${CMAKE_CURRENT_SOURCE_DIR}/examples/assets"
     )
     ow_test(test_streamed_sdf test_streamed_sdf)
 
