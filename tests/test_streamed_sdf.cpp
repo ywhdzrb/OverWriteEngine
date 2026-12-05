@@ -32,6 +32,7 @@
 #include "ow/gfx/scene_streaming.hpp"
 #include "ow/gfx/sdf.hpp"
 #include "ow/gfx/sdf_clipmap.hpp"
+#include "ow/gfx/streamed_mesh_pool.hpp"
 #include "ow/gfx/texture.hpp"
 #include "ow/gfx/window.hpp"
 #include "ow/rhi/rhi.hpp"
@@ -206,6 +207,13 @@ int main() {
             return 0;
         }
 
+        // 流式网格缓冲池：device-local 固定容量类，启动时预分配
+        gfx::StreamedMeshPool streamed_pool(*device, {
+                                                          .vertex_class_bytes_ = {1U << 20,
+                                                                                  8U << 20},
+                                                          .index_class_bytes_ = {64U << 10},
+                                                      });
+
         // ===== 资产与静态地面 =====
         const GeometryData plane = makePlane(200.0f);
         const GeometryData box = makeBox(0.6f);
@@ -257,7 +265,8 @@ int main() {
                            asset::AssetManager& registry) -> bool {
                     if (state->mesh_ == nullptr) {
                         state->mesh_ = gfx::Mesh::createStreamed(
-                            *device, static_cast<std::uint32_t>(vertices->size()),
+                            *device, streamed_pool,
+                            static_cast<std::uint32_t>(vertices->size()),
                             static_cast<std::uint32_t>(indices->size()));
                     }
                     if (state->vertex_offset_ < vertices->size()) {
@@ -345,7 +354,7 @@ int main() {
                     settle0.frames_, settle0.max_update_ms_,
                     settle0.frames_ > 0 ? settle0.total_update_ms_ / settle0.frames_ : 0.0);
         check(settle0.frames_ > 2, "大网格分帧上传（多帧完成）");
-        check(settle0.max_update_ms_ < 15.0, "单帧注册/上传时间有界（含一次容量分配）");
+        check(settle0.max_update_ms_ < 10.0, "单帧上传时间有界（池化复用；staging 提交开销仍在）");
         check(settle0.frames_ > 0 &&
                   settle0.total_update_ms_ / settle0.frames_ < 3.0,
               "上传期间平均帧耗受预算约束");

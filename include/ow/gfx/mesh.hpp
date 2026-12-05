@@ -17,6 +17,8 @@
 
 namespace ow::gfx {
 
+class StreamedMeshPool;
+
 // 顶点格式：位置 + 法线 + UV + 顶点色（与 object.vert 的输入布局一致）。
 // 顶点色作为材质基色的乘数：内置几何用它区分朝向，导入模型填白色。
 // 字段顺序即内存布局，改动必须同步 Renderer 的属性偏移。
@@ -79,6 +81,11 @@ public:
     [[nodiscard]] static std::shared_ptr<Mesh> createStreamed(rhi::Device& device,
                                                               std::uint32_t max_vertex_count,
                                                               std::uint32_t max_index_count);
+    // 池化 device-local 流式网格：容量取自缓冲池类，反复加载不重新分配
+    [[nodiscard]] static std::shared_ptr<Mesh> createStreamed(rhi::Device& device,
+                                                              StreamedMeshPool& pool,
+                                                              std::uint32_t max_vertex_count,
+                                                              std::uint32_t max_index_count);
     void uploadVertexRange(std::uint32_t offset, std::span<const Vertex> vertices);
     void uploadIndexRange(std::uint32_t offset, std::span<const std::uint32_t> indices);
     void finalizeStreamed(std::uint32_t vertex_count, std::uint32_t index_count);
@@ -103,10 +110,16 @@ public:
 
 private:
     struct StreamedTag {};
+    struct PooledTag {};
     Mesh(rhi::Device& device, std::uint32_t max_vertex_count, std::uint32_t max_index_count,
          StreamedTag);
+    Mesh(rhi::Device& device, std::shared_ptr<rhi::Buffer> vertex_buffer,
+         std::shared_ptr<rhi::Buffer> index_buffer, PooledTag);
     std::unique_ptr<rhi::Buffer> vertex_buffer_;
     std::unique_ptr<rhi::Buffer> index_buffer_;
+    std::shared_ptr<rhi::Buffer> pooled_vertex_buffer_;
+    std::shared_ptr<rhi::Buffer> pooled_index_buffer_;
+    rhi::Device* stream_device_ = nullptr;
     std::uint32_t index_count_ = 0;
     std::uint32_t vertex_count_ = 0;
     std::uint32_t vertex_capacity_ = 0;

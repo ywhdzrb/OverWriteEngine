@@ -282,23 +282,25 @@ public:
             return;
         }
 
-        // 静态缓冲：暂存上传 → 设备本地
+        // 静态缓冲：暂存上传 → 设备本地（数据为空时仅分配，供流式分块上传）
         RawBuffer staging{};
         try {
-            staging = createRawBuffer(context_, size_, VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
-                                      VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT |
-                                          VK_MEMORY_PROPERTY_HOST_COHERENT_BIT);
-            void* mapped = nullptr;
-            requireSuccess(vkMapMemory(context_.device(), staging.memory_, 0, size_, 0, &mapped),
-                           "暂存缓冲映射");
-            std::memcpy(mapped, desc.data_.data(), static_cast<std::size_t>(size_));
-            vkUnmapMemory(context_.device(), staging.memory_);
-
             const VkBufferUsageFlags target_usage =
                 usage | VK_BUFFER_USAGE_TRANSFER_DST_BIT;
             buffer_ = createRawBuffer(context_, size_, target_usage,
                                       VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
-            copyBufferOnce(context_, staging.buffer_, buffer_.buffer_, size_);
+            if (!desc.data_.empty()) {
+                staging = createRawBuffer(context_, size_, VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
+                                          VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT |
+                                              VK_MEMORY_PROPERTY_HOST_COHERENT_BIT);
+                void* mapped = nullptr;
+                requireSuccess(
+                    vkMapMemory(context_.device(), staging.memory_, 0, size_, 0, &mapped),
+                    "暂存缓冲映射");
+                std::memcpy(mapped, desc.data_.data(), static_cast<std::size_t>(size_));
+                vkUnmapMemory(context_.device(), staging.memory_);
+                copyBufferOnce(context_, staging.buffer_, buffer_.buffer_, size_);
+            }
         } catch (...) {
             destroy();
             destroyRawBuffer(context_, staging);
@@ -344,6 +346,8 @@ public:
     [[nodiscard]] std::uint32_t size() const noexcept override {
         return static_cast<std::uint32_t>(size_);
     }
+
+    [[nodiscard]] bool isDynamic() const noexcept { return mapped_ != nullptr; }
 
     [[nodiscard]] VkBuffer handle() const noexcept {
         return buffer_.buffer_;
@@ -2181,6 +2185,45 @@ public:
 
     [[nodiscard]] std::unique_ptr<Texture> createTexture(const TextureDesc& desc) override {
         return std::make_unique<VulkanTexture>(context_, descriptor_pool_, texture_layout_, desc);
+    }
+
+    void uploadBufferRange(Buffer& buffer, std::span<const std::byte> data,
+                           std::uint32_t offset) override {
+        auto& target = static_cast<VulkanBuffer&>(buffer);
+        if (data.empty()) {
+            return;
+        }
+        if (static_cast<std::uint64_t>(offset) + data.size() > target.size()) {
+            throw std::runtime_error("缓冲区间上传越界");
+        }
+        if (target.isDynamic()) {
+            target.updateRange(data, offset);
+            return;
+        }
+        // 设备本地缓冲：暂存 → 队列拷贝（一次性提交并等待，分块受上层预算约束）
+        RawBuffer staging = createRawBuffer(context_, data.size(),
+                                            VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
+                                            VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT |
+                                                VK_MEMORY_PROPERTY_HOST_COHERENT_BIT);
+        try {
+            void* mapped = nullptr;
+            requireSuccess(
+                vkMapMemory(context_.device(), staging.memory_, 0, data.size(), 0, &mapped),
+                "上传暂存映射");
+            std::memcpy(mapped, data.data(), data.size());
+            vkUnmapMemory(context_.device(), staging.memory_);
+            submitOnce(context_, [&](VkCommandBuffer commands) {
+                VkBufferCopy copy{};
+                copy.srcOffset = 0;
+                copy.dstOffset = offset;
+                copy.size = data.size();
+                vkCmdCopyBuffer(commands, staging.buffer_, target.handle(), 1, &copy);
+            });
+        } catch (...) {
+            destroyRawBuffer(context_, staging);
+            throw;
+        }
+        destroyRawBuffer(context_, staging);
     }
 
     void updateTexture(Texture& texture, std::span<const std::byte> data) override {

@@ -237,9 +237,17 @@ void SceneStreamer::submitPrepare(std::size_t index) {
             }
             target.specs_ = specs;
             target.pending_assets_ = std::move(*prepared_assets);
-            target.state_ = CellState::Preloaded;
-            OW_LOG_INFO("场景分块解析完成：{}（{} 实体，资产{}）", path, specs->size(),
-                        target.pending_assets_ ? "待上传" : "就绪");
+            if (target.want_mount_ && !target.pending_assets_) {
+                // 无资产准备：保持原有行为，解析完成立即挂载
+                mount(index, *specs);
+                target.specs_.reset();
+                target.state_ = CellState::Loaded;
+                OW_LOG_INFO("场景分块已挂载：{}（{} 实体）", path, target.entities_.size());
+            } else {
+                target.state_ = CellState::Preloaded;
+                OW_LOG_INFO("场景分块解析完成：{}（{} 实体，资产{}）", path, specs->size(),
+                            target.pending_assets_ ? "待上传" : "就绪");
+            }
         });
 }
 

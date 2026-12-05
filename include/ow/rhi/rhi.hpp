@@ -359,6 +359,11 @@ public:
     // 3D 纹理（volume）支持 Rgba32Float：返回全部层的原始字节。
     virtual void readTexture(Texture& texture, std::vector<std::byte>& out_pixels) = 0;
 
+    // 上传数据到缓冲的指定字节偏移。动态缓冲直接写映射内存；
+    // 设备本地缓冲经暂存缓冲 + 队列拷贝（内部等待完成，用于分帧流式上传）。
+    virtual void uploadBufferRange(Buffer& buffer, std::span<const std::byte> data,
+                                   std::uint32_t offset) = 0;
+
     // 覆盖纹理全部数据（当前用于场景 SDF 的 Rgba32Float volume）。
     // 内部等待 GPU 空闲；调用方保证已有帧的采样不再需要旧内容。
     virtual void updateTexture(Texture& texture, std::span<const std::byte> data) = 0;

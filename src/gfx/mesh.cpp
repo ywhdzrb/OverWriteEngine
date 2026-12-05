@@ -3,6 +3,8 @@
 
 #include "ow/gfx/mesh.hpp"
 
+#include "ow/gfx/streamed_mesh_pool.hpp"
+
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
@@ -247,11 +249,11 @@ std::shared_ptr<Mesh> Mesh::load(rhi::Device& device, std::string_view path) {
 }
 
 rhi::Buffer& Mesh::vertexBuffer() noexcept {
-    return *vertex_buffer_;
+    return pooled_vertex_buffer_ != nullptr ? *pooled_vertex_buffer_ : *vertex_buffer_;
 }
 
 rhi::Buffer& Mesh::indexBuffer() noexcept {
-    return *index_buffer_;
+    return pooled_index_buffer_ != nullptr ? *pooled_index_buffer_ : *index_buffer_;
 }
 
 std::uint32_t Mesh::indexCount() const noexcept {
@@ -309,6 +311,28 @@ Mesh::Mesh(rhi::Device& device, std::uint32_t max_vertex_count,
     cpu_indices_.resize(max_index_count);
 }
 
+Mesh::Mesh(rhi::Device& device, std::shared_ptr<rhi::Buffer> vertex_buffer,
+           std::shared_ptr<rhi::Buffer> index_buffer, PooledTag)
+    : pooled_vertex_buffer_(std::move(vertex_buffer)),
+      pooled_index_buffer_(std::move(index_buffer)), stream_device_(&device) {
+    vertex_capacity_ = pooled_vertex_buffer_->size() / static_cast<std::uint32_t>(sizeof(Vertex));
+    index_capacity_ = pooled_index_buffer_->size() / static_cast<std::uint32_t>(sizeof(std::uint32_t));
+    dynamic_ = true;
+    cpu_vertices_.resize(vertex_capacity_);
+    cpu_indices_.resize(index_capacity_);
+}
+
+std::shared_ptr<Mesh> Mesh::createStreamed(rhi::Device& device, StreamedMeshPool& pool,
+                                           std::uint32_t max_vertex_count,
+                                           std::uint32_t max_index_count) {
+    auto vertex = pool.acquire(rhi::BufferUsage::Vertex,
+                               max_vertex_count * static_cast<std::uint32_t>(sizeof(Vertex)));
+    auto index = pool.acquire(rhi::BufferUsage::Index,
+                              max_index_count * static_cast<std::uint32_t>(sizeof(std::uint32_t)));
+    return std::shared_ptr<Mesh>(
+        new Mesh(device, std::move(vertex), std::move(index), PooledTag{}));
+}
+
 std::shared_ptr<Mesh> Mesh::createStreamed(rhi::Device& device, std::uint32_t max_vertex_count,
                                            std::uint32_t max_index_count) {
     return std::shared_ptr<Mesh>(new Mesh(device, max_vertex_count, max_index_count,
@@ -319,8 +343,14 @@ void Mesh::uploadVertexRange(std::uint32_t offset, std::span<const Vertex> verti
     if (!dynamic_ || offset + vertices.size() > vertex_capacity_) {
         throw std::runtime_error("流式顶点上传越界或非动态网格");
     }
-    vertex_buffer_->updateRange(std::as_bytes(vertices),
-                                offset * static_cast<std::uint32_t>(sizeof(Vertex)));
+    if (pooled_vertex_buffer_ != nullptr) {
+        stream_device_->uploadBufferRange(
+            *pooled_vertex_buffer_, std::as_bytes(vertices),
+            offset * static_cast<std::uint32_t>(sizeof(Vertex)));
+    } else {
+        vertex_buffer_->updateRange(std::as_bytes(vertices),
+                                    offset * static_cast<std::uint32_t>(sizeof(Vertex)));
+    }
     std::copy(vertices.begin(), vertices.end(), cpu_vertices_.begin() + offset);
 }
 
@@ -328,8 +358,14 @@ void Mesh::uploadIndexRange(std::uint32_t offset, std::span<const std::uint32_t>
     if (!dynamic_ || offset + indices.size() > index_capacity_) {
         throw std::runtime_error("流式索引上传越界或非动态网格");
     }
-    index_buffer_->updateRange(std::as_bytes(indices),
-                               offset * static_cast<std::uint32_t>(sizeof(std::uint32_t)));
+    if (pooled_index_buffer_ != nullptr) {
+        stream_device_->uploadBufferRange(
+            *pooled_index_buffer_, std::as_bytes(indices),
+            offset * static_cast<std::uint32_t>(sizeof(std::uint32_t)));
+    } else {
+        index_buffer_->updateRange(std::as_bytes(indices),
+                                   offset * static_cast<std::uint32_t>(sizeof(std::uint32_t)));
+    }
     std::copy(indices.begin(), indices.end(), cpu_indices_.begin() + offset);
 }
 

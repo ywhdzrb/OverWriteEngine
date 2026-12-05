@@ -106,6 +106,7 @@ add_library(ow_engine STATIC
     src/gfx/mesh.cpp
     src/gfx/clusterized_mesh.cpp
     src/gfx/sdf.cpp
+    src/gfx/streamed_mesh_pool.cpp
     src/gfx/sdf_clipmap.cpp
     src/gfx/gi_pass.cpp
     src/gfx/gi_temporal.cpp
