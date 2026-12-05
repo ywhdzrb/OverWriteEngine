@@ -43,7 +43,8 @@ void main() {
             if (!inside) {
                 continue;
             }
-            const float depth = 0.5;
+            const float depth = w0 * positions[ia].z + w1 * positions[ib].z +
+                                w2 * positions[ic].z;
             if (depth < best_depth) {
                 best_depth = depth;
                 best_id = (first_index + offset) / 3u;  // 全局三角形索引

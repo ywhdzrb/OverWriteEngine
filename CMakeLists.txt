@@ -471,6 +471,14 @@ if(BUILD_TESTING)
     )
     add_test(NAME test_cluster_cull_gpu COMMAND test_cluster_cull_gpu)
 
+    add_executable(test_software_raster_depth tests/test_software_raster_depth.cpp)
+    target_link_libraries(test_software_raster_depth PRIVATE ow_engine)
+    target_compile_options(test_software_raster_depth PRIVATE ${OW_WARNINGS})
+    target_compile_definitions(test_software_raster_depth PRIVATE
+        OW_SHADER_DIR="${OW_SHADER_DIR}"
+    )
+    add_test(NAME test_software_raster_depth COMMAND test_software_raster_depth)
+
     add_executable(test_cluster_raster tests/test_cluster_raster.cpp)
     target_link_libraries(test_cluster_raster PRIVATE ow_engine)
     target_compile_options(test_cluster_raster PRIVATE ${OW_WARNINGS})

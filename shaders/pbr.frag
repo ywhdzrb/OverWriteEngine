@@ -49,20 +49,28 @@ vec3 sampleSceneSdfAlbedo(vec3 world_position) {
     return texture(sdf_texture, uv).gba;
 }
 
-// SDF GI：沿法线软光追，命中表面返回其 albedo（单次反弹近似）。
-// 未命中返回 0（环境光已由 irradiance 提供）。
+// SDF GI：沿法线软光追，命中表面返回 albedo；继续第二次 march（近似多反弹）
 vec3 sdfIndirectLight(vec3 world_position, vec3 normal) {
     float t = 0.3;
     for (int i = 0; i < 8; ++i) {
         const vec3 sample_point = world_position + normal * t;
         const float d = sampleSceneSdf(sample_point);
         if (d < 0.15) {
-            // 一次反弹：命中表面 albedo
             const vec3 hit_albedo = sampleSceneSdfAlbedo(sample_point);
-            // 近似二次反弹：命中点沿法线再采样一次（环境反弹贡献）
-            const vec3 second_bounce =
-                sampleSceneSdfAlbedo(sample_point + normal * 0.3) * 0.35;
-            return hit_albedo * 0.75 + second_bounce;
+            // 第二次 march：从命中点继续，命中则混合两次反弹颜色
+            float t2 = 0.3;
+            for (int j = 0; j < 4; ++j) {
+                const vec3 second_point = sample_point + normal * t2;
+                const float d2 = sampleSceneSdf(second_point);
+                if (d2 < 0.15) {
+                    return hit_albedo * 0.6 + sampleSceneSdfAlbedo(second_point) * 0.4;
+                }
+                t2 += max(d2, 0.2);
+                if (t2 > 3.0) {
+                    break;
+                }
+            }
+            return hit_albedo * 0.8;
         }
         t += max(d, 0.15);
         if (t > 4.0) {

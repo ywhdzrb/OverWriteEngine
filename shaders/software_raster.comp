@@ -39,7 +39,9 @@ void main() {
         if (!inside) {
             continue;
         }
-        const float depth = 0.5;  // 测试场景无深度重叠
+        // 深度插值：p = w0*a + w1*b + w2*c（w0 为顶点 a 的权重）
+        const float depth = w0 * positions[tri.x].z + w1 * positions[tri.y].z +
+                            w2 * positions[tri.z].z;
         if (depth < best_depth) {
             best_depth = depth;
             best_id = tri.w;
