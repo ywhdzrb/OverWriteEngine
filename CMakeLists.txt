@@ -709,9 +709,11 @@ if(BUILD_TESTING)
     ow_test(test_example_forest_demo ow_forest_demo --frames 60 --no-validation)
     ow_test(test_example_gi_demo ow_gi_demo --frames 240)
     ow_test(test_example_virtual_world ow_virtual_world_demo --frames 90)
+    ow_test(test_example_virtual_world_soak ow_virtual_world_demo --frames 240)
     set_tests_properties(test_example_first_person test_example_forest_demo
-        test_example_gi_demo test_example_virtual_world PROPERTIES
-        TIMEOUT 240
+        test_example_gi_demo test_example_virtual_world
+        test_example_virtual_world_soak PROPERTIES
+        TIMEOUT 300
         PASS_REGULAR_EXPRESSION "关闭|closed|退出"
     )
 

@@ -50,9 +50,10 @@ public:
     // 显式世界空间 GI 缓存（探针烘焙/离屏查询）：
     // 从当前 result + 深度重建世界位置，把可见像素 GI 写入 resolution^3 世界网格。
     // 未覆盖体素保留旧值，因此表面离开屏幕后缓存仍可查询。
+    // pixel_stride > 1 时按步长采样屏幕像素，降低显式烘焙的 CPU 开销。
     void captureWorldGi(rhi::Texture& depth, const glm::vec3& bounds_min,
                         const glm::vec3& bounds_size, const glm::mat4& view_projection,
-                        std::uint32_t resolution = 32);
+                        std::uint32_t resolution = 32, std::uint32_t pixel_stride = 1);
     void clearWorldGi();
     [[nodiscard]] glm::vec3 worldGi(const glm::vec3& world_position) const;
     [[nodiscard]] bool hasWorldGi() const noexcept { return !world_gi_.empty(); }

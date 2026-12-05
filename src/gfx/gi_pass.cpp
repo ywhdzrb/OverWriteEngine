@@ -110,10 +110,11 @@ void GiPass::clearWorldGi() {
 
 void GiPass::captureWorldGi(rhi::Texture& depth, const glm::vec3& bounds_min,
                             const glm::vec3& bounds_size, const glm::mat4& view_projection,
-                            std::uint32_t resolution) {
+                            std::uint32_t resolution, std::uint32_t pixel_stride) {
     if (resolution < 2) {
         throw std::invalid_argument("GI 世界缓存分辨率至少为 2");
     }
+    pixel_stride = std::max(pixel_stride, 1U);
     const rhi::Extent2D depth_extent = depth.size();
     if (depth_extent.width_ != extent_.width_ || depth_extent.height_ != extent_.height_) {
         throw std::runtime_error("GiPass：世界缓存深度尺寸与 GI 目标不一致");
@@ -138,8 +139,8 @@ void GiPass::captureWorldGi(rhi::Texture& depth, const glm::vec3& bounds_min,
     }
     const glm::mat4 inv_view_projection = glm::inverse(view_projection);
     const int resolution_i = static_cast<int>(resolution);
-    for (std::uint32_t y = 0; y < extent_.height_; ++y) {
-        for (std::uint32_t x = 0; x < extent_.width_; ++x) {
+    for (std::uint32_t y = 0; y < extent_.height_; y += pixel_stride) {
+        for (std::uint32_t x = 0; x < extent_.width_; x += pixel_stride) {
             const std::size_t index = static_cast<std::size_t>(y) * extent_.width_ + x;
             float depth_value = 0.0f;
             std::memcpy(&depth_value, depth_bytes.data() + index * sizeof(float),

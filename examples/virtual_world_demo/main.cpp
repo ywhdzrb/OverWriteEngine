@@ -217,6 +217,41 @@ void generateCellFiles() {
                              "cell_swing", 6040U);
             }
 
+            // 多个分块携带不同形状/关节变体（稳定 ID 以 7xxx 开头）
+            const auto add_variant =
+                [&](const glm::vec3& offset, const glm::vec3& scale, const char* asset,
+                    const char* material, std::uint64_t id) {
+                    const auto variant = cell.createEntity();
+                    cell.getEntity(variant)->transform().position_ = center + offset;
+                    cell.getEntity(variant)->transform().scale_ = scale;
+                    auto& component = cell.getEntity(variant)->add<ow::gfx::MeshComponent>(
+                        nullptr, nullptr, asset, material);
+                    component.sdf_instance_id_ = id;
+                };
+            if (x == 3 && z == 2) {
+                add_variant({4.0f, 3.0f, 0.0f}, {1.0f, 1.0f, 1.0f}, "sphere",
+                            "cell_sphere", 7001U);
+                add_variant({-4.0f, 4.0f, 0.0f}, {0.5f, 0.5f, 0.5f}, "cube",
+                            "cell_slider", 7002U);
+            } else if (x == 2 && z == 3) {
+                add_variant({4.0f, 3.0f, 0.0f}, {0.7f, 1.9f, 0.7f}, "sphere",
+                            "cell_capsule", 7101U);
+                add_variant({-4.0f, 4.0f, 0.0f}, {0.5f, 0.5f, 0.5f}, "cube",
+                            "cell_sixdof", 7102U);
+            } else if (x == 1 && z == 2) {
+                add_variant({4.0f, 3.0f, 0.0f}, {0.8f, 0.8f, 0.8f}, "cube",
+                            "cell_hull", 7201U);
+                add_variant({-4.0f, 4.0f, 0.0f}, {0.4f, 0.8f, 0.4f}, "cube",
+                            "cell_swing", 7202U);
+            } else if (x == 2 && z == 1) {
+                add_variant({4.0f, 3.0f, 0.0f}, {1.6f, 0.6f, 0.6f}, "cube",
+                            "cell_compound", 7301U);
+                add_variant({-8.0f, 4.0f, 4.0f}, {0.6f, 0.6f, 0.6f}, "cube",
+                            "cell_distance_a", 7302U);
+                add_variant({-8.0f, 6.0f, 4.0f}, {0.6f, 0.6f, 0.6f}, "cube",
+                            "cell_distance_b", 7303U);
+            }
+
             ow::scene::saveSceneFile(cell, cellPath(x, z));
         }
     }
@@ -484,7 +519,8 @@ int main(int argc, char** argv) {
                     continue;
                 }
                 for (auto& b : streamed_physics) {
-                    if (b.kind_ != "cell_distance_b" || b.joint_ != 0 || !b.present_) {
+                    if (b.kind_ != "cell_distance_b" || b.joint_ != 0 || !b.present_ ||
+                        b.sdf_id_ / 100U != a.sdf_id_ / 100U) {
                         continue;
                     }
                     physics::JointDesc joint_desc{};
@@ -623,6 +659,8 @@ int main(int argc, char** argv) {
         int sdf_applies = 0;
         int dynamic_sdf_updates = 0;
         int gi_frames = 0;
+        int world_gi_captures = 0;
+        double world_cache_max_ms = 0.0;
         int frame = 0;
         bool gi_enabled = true;
         const auto start_time = std::chrono::steady_clock::now();
@@ -754,6 +792,23 @@ int main(int argc, char** argv) {
             post_process.composite(commands, *color_target);
             device->endSwapchainPass();
             device->endFrame();
+
+            // 每 30 帧烘焙一次世界 GI 缓存并交给材质采样（显式探针烘焙）
+            if (frame % 60 == 0 && gi_pass.frameIndex() > 0 && clipmap.hasVolume()) {
+                const auto cache_start = std::chrono::steady_clock::now();
+                device->waitIdle();
+                gi_pass.captureWorldGi(*depth_target, sdf_bounds_min, sdf_bounds_size,
+                                       camera.projectionMatrix() * camera.viewMatrix(), 32,
+                                       4);
+                renderer.setWorldGi(gi_pass.worldGiTexture(), sdf_bounds_min,
+                                    sdf_bounds_size);
+                world_cache_max_ms = std::max(
+                    world_cache_max_ms,
+                    std::chrono::duration<double, std::milli>(
+                        std::chrono::steady_clock::now() - cache_start)
+                        .count());
+                ++world_gi_captures;
+            }
 
             ++frame;
             if (options.frames > 0 && frame >= options.frames) {
@@ -1008,17 +1063,25 @@ int main(int argc, char** argv) {
 
             // 固定相机、关闭 GI（时间累积会让两帧不同），只比较 cluster 绘制路径
             // 确保中央 showcase 分块驻留，并让形状/关节在物理下落地
-            const auto find_showcase = [&](const char* kind) -> const StreamedPhysics* {
+            const auto find_showcase = [&](std::uint64_t id) -> const StreamedPhysics* {
                 for (const StreamedPhysics& entry : streamed_physics) {
-                    if (entry.kind_ == kind && entry.body_.valid()) {
+                    if (entry.sdf_id_ == id && entry.body_.valid()) {
                         return &entry;
                     }
                 }
                 return nullptr;
             };
-            camera.setPosition({0.0f, 1.6f, 0.0f});
-            camera.setTarget({0.0f, 1.6f, -1.0f});
-            for (int i = 0; i < 40 && find_showcase("cell_sphere") == nullptr; ++i) {
+            // 站在中心与 (4,4) 变体分块之间，保证至少两个变体分块驻留
+            camera.setPosition({15.0f, 1.6f, 15.0f});
+            camera.setTarget({0.0f, 1.6f, 0.0f});
+            for (int i = 0; i < 40 && find_showcase(6001U) == nullptr; ++i) {
+                streamer.update(camera.position(), kLoadRadius, kUnloadRadius);
+                streamer.waitAll();
+                streamer.update(camera.position(), kLoadRadius, kUnloadRadius);
+                scan_streamed_physics();
+            }
+            // 多跑几帧让相邻变体分块也完成挂载
+            for (int i = 0; i < 10; ++i) {
                 streamer.update(camera.position(), kLoadRadius, kUnloadRadius);
                 streamer.waitAll();
                 streamer.update(camera.position(), kLoadRadius, kUnloadRadius);
@@ -1118,31 +1181,45 @@ int main(int argc, char** argv) {
                         "SDF 应用 %d 次，GI %d 帧，cluster 化实体 %zu\n",
                         max_loaded_cells, first_cell_frame, first_sdf_frame, sdf_applies,
                         gi_frames, clusterized_entities);
+            std::printf("[INFO] 世界 GI 缓存：烘焙 %d 次，最大 %.2f ms\n",
+                        world_gi_captures, world_cache_max_ms);
 
             check(frame == options.frames, "帧循环按指定帧数完成");
             check(first_cell_frame >= 1, "首次分块加载延迟到帧循环（未在启动时阻塞）");
             check(first_sdf_frame >= 1, "首次 SDF 延迟到帧循环内完成");
             check(max_loaded_cells > 1, "流送加载多个分块");
             check(sdf_applies > 0, "SDF clipmap 体积应用到渲染器");
+            check(world_gi_captures > 0, "世界 GI 缓存已逐帧烘焙");
+            check(world_cache_max_ms < 150.0, "世界 GI 烘焙帧耗时 < 150ms");
             check(gi_frames > 0, "GI pass 运行");
             check(clusterized_entities > 0, "流送网格构建了 cluster");
-            const auto find_streamed = [&](const char* kind) -> const StreamedPhysics* {
+            const auto find_streamed = [&](std::uint64_t id) -> const StreamedPhysics* {
                 for (const StreamedPhysics& entry : streamed_physics) {
-                    if (entry.kind_ == kind && entry.body_.valid()) {
+                    if (entry.sdf_id_ == id && entry.body_.valid()) {
                         return &entry;
                     }
                 }
                 return nullptr;
             };
-            const StreamedPhysics* s_sphere = find_streamed("cell_sphere");
-            const StreamedPhysics* s_capsule = find_streamed("cell_capsule");
-            const StreamedPhysics* s_hull = find_streamed("cell_hull");
-            const StreamedPhysics* s_compound = find_streamed("cell_compound");
-            const StreamedPhysics* s_distance_a = find_streamed("cell_distance_a");
-            const StreamedPhysics* s_distance_b = find_streamed("cell_distance_b");
-            const StreamedPhysics* s_slider = find_streamed("cell_slider");
-            const StreamedPhysics* s_sixdof = find_streamed("cell_sixdof");
-            const StreamedPhysics* s_swing = find_streamed("cell_swing");
+            const StreamedPhysics* s_sphere = find_streamed(6001U);
+            const StreamedPhysics* s_capsule = find_streamed(6002U);
+            const StreamedPhysics* s_hull = find_streamed(6003U);
+            const StreamedPhysics* s_compound = find_streamed(6004U);
+            const StreamedPhysics* s_distance_a = find_streamed(6010U);
+            const StreamedPhysics* s_distance_b = find_streamed(6011U);
+            const StreamedPhysics* s_slider = find_streamed(6020U);
+            const StreamedPhysics* s_sixdof = find_streamed(6030U);
+            const StreamedPhysics* s_swing = find_streamed(6040U);
+            std::vector<std::uint64_t> variant_groups;
+            for (const StreamedPhysics& entry : streamed_physics) {
+                if (entry.sdf_id_ >= 6000U) {
+                    variant_groups.push_back(entry.sdf_id_ / 100U);
+                }
+            }
+            std::sort(variant_groups.begin(), variant_groups.end());
+            variant_groups.erase(std::unique(variant_groups.begin(), variant_groups.end()),
+                                 variant_groups.end());
+            check(variant_groups.size() >= 2U, "多分块 Jolt 形状/关节变体驻留");
             const bool showcase_loaded = s_sphere != nullptr && s_capsule != nullptr &&
                                          s_hull != nullptr && s_compound != nullptr &&
                                          s_distance_a != nullptr && s_distance_b != nullptr &&
