@@ -54,7 +54,12 @@ vec3 sdfIndirectLight(vec3 world_position, vec3 normal) {
         const vec3 sample_point = world_position + normal * t;
         const float d = sampleSceneSdf(sample_point);
         if (d < 0.15) {
-            return sampleSceneSdfAlbedo(sample_point);
+            // 一次反弹：命中表面 albedo
+            const vec3 hit_albedo = sampleSceneSdfAlbedo(sample_point);
+            // 近似二次反弹：命中点沿法线再采样一次（环境反弹贡献）
+            const vec3 second_bounce =
+                sampleSceneSdfAlbedo(sample_point + normal * 0.3) * 0.35;
+            return hit_albedo * 0.75 + second_bounce;
         }
         t += max(d, 0.15);
         if (t > 4.0) {
