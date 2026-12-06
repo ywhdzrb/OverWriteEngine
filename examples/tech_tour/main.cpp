@@ -476,6 +476,7 @@ int run(const Options& options) {
     }
     float yaw = 3.14159265f;
     float pitch = -0.08f;
+    float current_fov = 70.0f;
     bool gpu_culling = true;
     bool gi_enabled = true;
     bool world_gi_enabled = true;
@@ -533,8 +534,8 @@ int run(const Options& options) {
             world_gi_enabled = !world_gi_enabled;
         }
         if (relative_mouse) {
-            yaw += input.mouseDelta().x * 0.0024f;
-            pitch -= input.mouseDelta().y * 0.0024f;
+            yaw += input.mouseDelta().x * 0.0032f;
+            pitch -= input.mouseDelta().y * 0.0032f;
             pitch = std::clamp(pitch, -1.45f, 1.45f);
         }
 
@@ -576,7 +577,7 @@ int run(const Options& options) {
             }
         }
         const bool sprint = input.keyDown(input::Key::LeftShift);
-        const float speed = sprint ? 9.0f : 4.2f;
+        const float speed = sprint ? 12.0f : 6.0f;
         if (glm::length(move) > 0.0f) {
             move = glm::normalize(move) * speed;
         }
@@ -603,6 +604,10 @@ int run(const Options& options) {
         }
 
         const glm::vec3 eye = character->position() + glm::vec3(0.0f, 1.55f, 0.0f);
+        // 冲刺时轻微拉大 FOV，增强速度感
+        const float target_fov = (sprint && glm::length(move) > 0.0f) ? 76.0f : 70.0f;
+        current_fov += (target_fov - current_fov) * std::min(1.0f, delta_seconds * 8.0f);
+        camera.setPerspective(current_fov, 0.1f, 250.0f);
         camera.setPosition(eye);
         camera.setTarget(eye + forward);
 
@@ -725,6 +730,7 @@ int run(const Options& options) {
             }
         };
         const float walked = glm::length(character->position() - spawn_position);
+        std::printf("[INFO] 自测前进距离 %.2f 米（120 帧 / 2 秒）\n", walked);
         check(walked > 4.0f, "第一人称角色前进超过 4 米");
         std::size_t grounded = 0;
         for (const PhysicsLink& link : physics_links) {
