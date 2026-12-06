@@ -186,29 +186,42 @@ int main() {
             run_brute();
         }
 
-        // 计时（各 20 次取中位，waitIdle 含 GPU 时间）
+        // 计时（各 20 次，奇偶交替顺序；用逐对比值的中位抵抗单次时钟抖动）
         std::vector<double> tile_ms;
         std::vector<double> brute_ms;
+        std::vector<double> ratios;
+        const auto measure = [](auto&& fn) {
+            const auto start = std::chrono::steady_clock::now();
+            fn();
+            return std::chrono::duration<double, std::milli>(
+                       std::chrono::steady_clock::now() - start)
+                .count();
+        };
         for (int i = 0; i < 20; ++i) {
-            const auto t0 = std::chrono::steady_clock::now();
-            run_tile();
-            tile_ms.push_back(std::chrono::duration<double, std::milli>(
-                                  std::chrono::steady_clock::now() - t0)
-                                  .count());
-            const auto t1 = std::chrono::steady_clock::now();
-            run_brute();
-            brute_ms.push_back(std::chrono::duration<double, std::milli>(
-                                   std::chrono::steady_clock::now() - t1)
-                                   .count());
+            double tile = 0.0;
+            double brute = 0.0;
+            if (i % 2 == 0) {
+                tile = measure(run_tile);
+                brute = measure(run_brute);
+            } else {
+                brute = measure(run_brute);
+                tile = measure(run_tile);
+            }
+            tile_ms.push_back(tile);
+            brute_ms.push_back(brute);
+            ratios.push_back(tile / std::max(brute, 1e-6));
         }
         std::sort(tile_ms.begin(), tile_ms.end());
         std::sort(brute_ms.begin(), brute_ms.end());
+        std::sort(ratios.begin(), ratios.end());
         const double tile_median = tile_ms[tile_ms.size() / 2];
         const double brute_median = brute_ms[brute_ms.size() / 2];
-        std::printf("[INFO] tile 中位 %.3f ms，暴力中位 %.3f ms\n", tile_median, brute_median);
+        const double ratio_median = ratios[ratios.size() / 2];
+        std::printf("[INFO] tile 中位 %.3f ms，暴力中位 %.3f ms，比值中位 %.3f\n", tile_median,
+                    brute_median, ratio_median);
         check(tile_median > 0.0, "tile 光栅帧时有效");
-        check(tile_median < brute_median * 0.7,
-              "tile 批处理显著快于暴力路径（2048 三角形，<0.7x）");
+        check(ratio_median < 0.6,
+              "tile 批处理显著快于暴力路径（2048 三角形，逐对比值中位 <0.6x）");
 
         // 像素一致性
         const std::vector<std::byte> vertex_spirv = loadSpirv("fullscreen.vert.spv");
