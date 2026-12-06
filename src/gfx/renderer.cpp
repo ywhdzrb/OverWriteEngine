@@ -1598,8 +1598,11 @@ void Renderer::uploadFrameUniforms(const Camera& camera) {
     uniforms.cascade_splits_ = cascade_splits_;
     uniforms.sdf_bounds_min_ = glm::vec4(sdf_bounds_min_, 0.0f);
     uniforms.sdf_bounds_size_ = glm::vec4(sdf_bounds_size_, 0.0f);
-    // 有累积 GI 纹理时关闭每像素 SDF 间接光，避免与屏幕空间 GI 重复计能
-    uniforms.gi_params_ = glm::vec4(gi_texture_ != nullptr ? 0.0f : 1.0f, 0.0f, 0.0f, 0.0f);
+    // 有累积 GI 纹理时关闭每像素 SDF 间接光，避免与屏幕空间 GI 重复计能；
+    // y = 场景 SDF 是否可用（供 PBR 的 SDF 镜面反射使用，1x1 回退纹理时为 0）
+    uniforms.gi_params_ = glm::vec4(gi_texture_ != nullptr ? 0.0f : 1.0f,
+                                    sdf_texture_ != default_sdf_texture_ ? 1.0f : 0.0f,
+                                    0.0f, 0.0f);
     uniforms.world_gi_bounds_min_ = glm::vec4(world_gi_bounds_min_, 0.0f);
     uniforms.world_gi_bounds_size_ = glm::vec4(world_gi_bounds_size_, 0.0f);
     uniforms.point_light_count_ = glm::vec4(static_cast<float>(point_light_count_), 0.0f, 0.0f,

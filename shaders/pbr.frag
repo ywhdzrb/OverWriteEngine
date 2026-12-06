@@ -146,6 +146,38 @@ float sdfAmbientOcclusion(vec3 world_position, vec3 normal) {
     return clamp(1.0 - 2.5 * occlusion, 0.0, 1.0);
 }
 
+// SDF 镜面反射：沿反射方向短步进，命中后取表面 albedo 按环境光近似着色。
+// 屏幕外物体也能反射；只在真实场景 SDF 下调用（gi_params.y），
+// 1x1 回退纹理不会进入这里。
+bool sdfSpecularReflection(vec3 origin, vec3 direction, out vec3 color) {
+    const vec3 extent = frame.sdf_bounds_size.xyz;
+    const ivec3 resolution = textureSize(sdf_texture, 0);
+    const float voxel_size = max(extent.x / float(max(resolution.x, 1)), 1e-3);
+    const float hit_threshold = max(0.08, 0.75 * voxel_size);
+    const float max_distance = length(extent) * 0.75;
+    float t = hit_threshold;
+    for (int i = 0; i < 20; ++i) {
+        const vec3 sample_position = origin + direction * t;
+        const vec3 uv = (sample_position - frame.sdf_bounds_min.xyz) / extent;
+        if (any(lessThan(uv, vec3(0.0))) || any(greaterThan(uv, vec3(1.0)))) {
+            return false;
+        }
+        const vec4 sample_value = texture(sdf_texture, uv);
+        if (sample_value.r < hit_threshold) {
+            // SDF 只存单色 albedo，没有材质光照信息；用环境 + 太阳近似
+            const vec3 approximate_light =
+                frame.ambient_color.rgb + frame.sun_color.rgb * frame.sun_direction.w * 0.35;
+            color = sample_value.gba * approximate_light * 0.7;
+            return true;
+        }
+        t += clamp(sample_value.r, 0.1, 0.8);
+        if (t > max_distance) {
+            break;
+        }
+    }
+    return false;
+}
+
 layout(set = 7, binding = 0) uniform samplerCube probe_radiance;
 
 layout(push_constant) uniform PushConstants {
@@ -412,6 +444,18 @@ void main() {
         }
     }
     const vec3 sdf_indirect = sdfIndirectLight(in_world_position, normal);
+    // 场景 SDF 镜面反射：没有显式 cube 探针时补上场景物体（含屏幕外），
+    // 按粗糙度只在较光滑/金属表面启用，避免每像素 20 步的开销
+    if (frame.gi_params.y > 0.5 && pc.params2.w >= -0.5 && pc.params2.y > 0.01) {
+        const float sharpness = 1.0 - smoothstep(0.1, 0.45, roughness);
+        if (sharpness > 0.01 && (metallic > 0.05 || roughness < 0.3)) {
+            vec3 hit_color;
+            if (sdfSpecularReflection(in_world_position + normal * 0.05, reflection,
+                                      hit_color)) {
+                environment = mix(environment, hit_color, sharpness);
+            }
+        }
+    }
     // 屏幕空间累积 GI（默认黑纹理 = 0；设置后替代逐像素 SDF 间接光）
     const vec3 accumulated_gi =
         texture(gi_texture, gl_FragCoord.xy / vec2(textureSize(gi_texture, 0))).rgb;

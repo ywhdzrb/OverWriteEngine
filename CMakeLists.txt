@@ -538,6 +538,14 @@ if(BUILD_TESTING)
     )
     ow_test(test_sdf_gi test_sdf_gi)
 
+    add_executable(test_sdf_reflection tests/test_sdf_reflection.cpp)
+    target_link_libraries(test_sdf_reflection PRIVATE ow_engine)
+    target_compile_options(test_sdf_reflection PRIVATE ${OW_WARNINGS})
+    target_compile_definitions(test_sdf_reflection PRIVATE
+        OW_SHADER_DIR="${OW_SHADER_DIR}"
+    )
+    ow_test(test_sdf_reflection test_sdf_reflection)
+
     add_executable(test_physics_shapes_joints tests/test_physics_shapes_joints.cpp)
     target_link_libraries(test_physics_shapes_joints PRIVATE ow_engine)
     target_compile_options(test_physics_shapes_joints PRIVATE ${OW_WARNINGS})
