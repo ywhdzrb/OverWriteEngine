@@ -35,6 +35,10 @@ public:
     [[nodiscard]] float size() const noexcept {
         return size_;
     }
+    // 行主序高度采样（physics::createTerrainBody 等桥接使用）
+    [[nodiscard]] std::span<const float> heights() const noexcept {
+        return heights_;
+    }
 
     // 分块构建 LOD 网格：chunk_count² 块，每块 chunk_resolution 个格子；
     // lod_steps 是各 LOD 的采样步长（1,2,4,...），网格带向下裙边掩盖接缝。

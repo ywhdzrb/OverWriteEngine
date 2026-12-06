@@ -291,6 +291,11 @@ auto placements = ow::gfx::scatterVegetation(terrain, config);
 接缝；植被用抖动网格均匀撒点，可按坡度/高度过滤，同种子结果确定。
 demo 见 `examples/terrain_demo`。
 
+地形碰撞：`#include <ow/physics/terrain_collision.hpp>` 后调用
+`ow::physics::createTerrainBody(world, terrain)`，把整张高度图创建为 Jolt 静态
+HeightField；刚体放在 `(-size/2, 0, -size/2)`，碰撞世界范围与 Terrain 对齐
+（至少 3×3 采样）。高度图修改后需销毁并重建刚体。
+
 ## 着色器库
 
 头文件：`ow/gfx/shader.hpp`

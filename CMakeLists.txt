@@ -139,6 +139,7 @@ add_library(ow_engine STATIC
     src/net/codec.cpp
     src/net/snapshot_buffer.cpp
     src/net/socket.cpp
+    src/physics/terrain_collision.cpp
     src/gfx/environment.cpp
     src/gfx/post_process.cpp
     src/gfx/mesh_batcher.cpp
@@ -609,6 +610,11 @@ if(BUILD_TESTING)
         OW_SHADER_DIR="${OW_SHADER_DIR}"
     )
     ow_test(test_transparent_sort test_transparent_sort)
+
+    add_executable(test_terrain_collision tests/test_terrain_collision.cpp)
+    target_link_libraries(test_terrain_collision PRIVATE ow_engine)
+    target_compile_options(test_terrain_collision PRIVATE ${OW_WARNINGS})
+    ow_test(test_terrain_collision test_terrain_collision)
 
     add_executable(test_physics_shapes_joints tests/test_physics_shapes_joints.cpp)
     target_link_libraries(test_physics_shapes_joints PRIVATE ow_engine)

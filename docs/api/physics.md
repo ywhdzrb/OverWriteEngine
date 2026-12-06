@@ -71,3 +71,16 @@ auto id = world.createJoint(joint);
 `Character` 是 `CharacterVirtual`，不是刚体：`setVelocity(水平速度)`、`requestJump(speed)`、`update(dt)`、`velocity()`、`position()`、`onGround()`。角色与刚体各自更新，不参与刚体碰撞响应。
 
 `World::step` 单帧最多补 8 个固定步，防止卡顿后死亡螺旋。
+
+## 地形碰撞
+
+`#include <ow/physics/terrain_collision.hpp>`：
+
+```cpp
+ow::physics::World world;
+auto terrain_body = ow::physics::createTerrainBody(world, terrain);
+```
+
+把 `gfx::Terrain` 的整张高度图创建为静态 Jolt HeightField；刚体放在
+`(-size/2, 0, -size/2)`，与 Terrain 世界坐标对齐；至少需要 3×3 采样。
+高度图修改后销毁并重建刚体。角色/球体等动态体可直接与它碰撞。

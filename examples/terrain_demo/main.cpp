@@ -10,6 +10,8 @@
 #include <ow/gfx/terrain.hpp>
 #include <ow/gfx/window.hpp>
 #include <ow/log.hpp>
+#include <ow/physics/terrain_collision.hpp>
+#include <ow/physics/world.hpp>
 #include <ow/rhi/rhi.hpp>
 #include <ow/rhi/vulkan.hpp>
 #include <ow/scene/scene.hpp>
@@ -269,11 +271,53 @@ int main(int argc, char** argv) {
     renderer.setAmbient({0.18f, 0.2f, 0.24f});
     renderer.setShadowDistance(160.0f);
 
+    // 地形碰撞：HeightField 静态刚体 + 几个落地球演示
+    ow::physics::WorldDesc physics_desc{};
+    physics_desc.create_ground_plane_ = false;
+    ow::physics::World physics_world(physics_desc);
+    const ow::physics::BodyId terrain_body =
+        ow::physics::createTerrainBody(physics_world, terrain);
+    if (!terrain_body.valid()) {
+        OW_LOG_WARN("地形 HeightField 创建失败，跳过物理演示");
+    }
+    struct FallingBall {
+        ow::physics::BodyId body_;
+        ow::life::Handle<ow::scene::Entity> entity_;
+    };
+    std::vector<FallingBall> balls;
+    if (terrain_body.valid()) {
+        const auto ball_mesh = ow::gfx::Mesh::createSphere(*device, 0.8f, 16, 12);
+        auto ball_material = std::make_shared<ow::gfx::Material>();
+        ball_material->shading_ = ow::gfx::ShadingModel::Pbr;
+        ball_material->base_color_ = {0.55f, 0.65f, 0.85f};
+        ball_material->metallic_ = 0.7f;
+        ball_material->roughness_ = 0.2f;
+        for (int i = 0; i < 4; ++i) {
+            const float bx = -12.0f + static_cast<float>(i) * 8.0f;
+            const float bz = 4.0f - static_cast<float>(i) * 3.0f;
+            ow::physics::BodyDesc ball{};
+            ball.shape_.type_ = ow::physics::ShapeType::Sphere;
+            ball.shape_.radius_ = 0.8f;
+            ball.position_ = {bx, terrain.heightAt(bx, bz) + 10.0f, bz};
+            const auto body = physics_world.createBody(ball);
+            if (!body.valid()) {
+                continue;
+            }
+            const auto entity = scene.createEntity();
+            auto* node = scene.getEntity(entity);
+            node->transform().position_ = ball.position_;
+            node->add<ow::gfx::MeshComponent>(ball_mesh, ball_material, "falling_ball",
+                                              "ball");
+            balls.push_back({body, entity});
+        }
+    }
+
     ow::gfx::Camera camera;
     camera.setPerspective(55.0f, 0.1f, 700.0f);
     camera.setAspectRatio(1280.0f / 720.0f);
 
     const auto start_time = std::chrono::steady_clock::now();
+    float last_seconds = 0.0f;
     int frame = 0;
     while (!window.closeRequested()) {
         ow::gfx::WindowEvent event;
@@ -288,6 +332,14 @@ int main(int argc, char** argv) {
         }
         const float seconds =
             std::chrono::duration<float>(std::chrono::steady_clock::now() - start_time).count();
+        const float dt = std::clamp(seconds - last_seconds, 0.0f, 0.1f);
+        last_seconds = seconds;
+        physics_world.step(dt);
+        for (const FallingBall& ball : balls) {
+            if (auto* entity = scene.getEntity(ball.entity_)) {
+                entity->transform().position_ = physics_world.bodyPosition(ball.body_);
+            }
+        }
         const float angle = seconds * 0.035f;
         camera.setPosition({std::cos(angle) * 100.0f, 34.0f, std::sin(angle) * 100.0f});
         camera.setTarget({0.0f, 4.0f, 0.0f});
