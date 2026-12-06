@@ -243,9 +243,13 @@ void GiPass::render(rhi::CommandList& commands, rhi::Texture& depth, rhi::Textur
     uniforms.sdf_bounds_min_ = glm::vec4(sdf_bounds_min, 0.0f);
     uniforms.sdf_bounds_size_ = glm::vec4(sdf_bounds_size, 0.0f);
     uniforms.camera_position_ = glm::vec4(camera_position, 1.0f);
-    // 首帧直接采用当前帧；之后 1/n 收敛，最低保留 8% 当前帧权重以适缓动场景
+    // 首帧直接采用当前帧；之后 1/n 收敛。最低当前帧权重随运动量变化：
+    // 静止 0.02（约 50 帧历史，压住每帧随机采样的闪烁），
+    // 快速移动 0.65（快速丢弃错位历史，避免重投影拖影/果冻）
+    const float min_weight = 0.006f + frame_motion_ * 0.5f;
     const float current_weight =
-        has_previous_ ? std::max(1.0f / static_cast<float>(frame_index_ + 1U), 0.08f) : 1.0f;
+        has_previous_ ? std::max(1.0f / static_cast<float>(frame_index_ + 1U), min_weight)
+                      : 1.0f;
     uniforms.params_ = glm::vec4(static_cast<float>(frame_index_) * 0.6180339f, intensity_,
                                  reprojection_enabled_ ? 1.0f : 0.0f, current_weight);
     // y = 最大追踪距离：由 SDF 包围盒决定，避免大场景炉膛被固定 3.5m 截断

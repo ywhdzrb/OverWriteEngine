@@ -46,6 +46,11 @@ public:
     }
     // 清空时间累积（相机瞬移、场景切换后调用）
     void resetHistory() noexcept;
+    // 运动量 0..1：静止时加强历史累积抑制噪声，快速移动时降低历史权重
+    // 避免重投影拖影（果冻）。默认 0.095 保持原 8% 当前权重行为。
+    void setFrameMotion(float motion) noexcept {
+        frame_motion_ = motion < 0.0f ? 0.0f : (motion > 1.0f ? 1.0f : motion);
+    }
 
     // 世界空间 GI 缓存：render() 内由 GPU compute 从当前屏幕 GI + 深度
     // 逐帧写入 3D 纹理；未覆盖体素保留旧值（离屏表面不清零）。
@@ -116,6 +121,8 @@ private:
     glm::mat4 previous_view_projection_{1.0f};
     bool has_previous_ = false;
     std::uint32_t frame_index_ = 0;
+    // 0 = 静止（0.02 当前权重），1 = 快速移动（0.65）；默认等价原 0.08
+    float frame_motion_ = 0.095f;
     // 世界空间 GI 缓存：GPU compute 逐帧写入（每帧槽一张 3D 纹理）
     std::unique_ptr<rhi::Pipeline> world_voxel_pipeline_;
     std::unique_ptr<rhi::Pipeline> world_store_pipeline_;

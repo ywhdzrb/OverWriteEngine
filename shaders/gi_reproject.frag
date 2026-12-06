@@ -46,6 +46,12 @@ void main() {
             prev_uv = prev_clip.xy / prev_clip.w * 0.5 + 0.5;
             valid_history = all(greaterThanEqual(prev_uv, vec2(0.0))) &&
                             all(lessThanEqual(prev_uv, vec2(1.0)));
+            // 深度拒绝：重投影 UV 处的当前帧深度与当前像素差异过大，说明
+            // 历史样本来自不同表面（遮挡变化/快速视角移动），丢弃避免拖影
+            if (valid_history) {
+                const float prev_depth = texture(depth_texture, prev_uv).r;
+                valid_history = abs(prev_depth - depth) <= 0.02 * depth + 0.0015;
+            }
         }
     } else {
         // 关闭重投影：历史按当前 UV 采样（对照基线，仍使用历史内容）

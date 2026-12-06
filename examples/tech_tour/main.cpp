@@ -477,6 +477,7 @@ int run(const Options& options) {
     float yaw = 3.14159265f;
     float pitch = -0.08f;
     float current_fov = 70.0f;
+    glm::vec3 previous_forward{0.0f, 0.0f, -1.0f};
     bool gpu_culling = true;
     bool gi_enabled = true;
     bool world_gi_enabled = true;
@@ -610,6 +611,15 @@ int run(const Options& options) {
         camera.setPerspective(current_fov, 0.1f, 250.0f);
         camera.setPosition(eye);
         camera.setTarget(eye + forward);
+        {
+            // GI 时间累积的自适应运动量：角速度 + 移动速度
+            const float angle = glm::degrees(
+                std::acos(std::clamp(glm::dot(forward, previous_forward), -1.0f, 1.0f)));
+            const float speed_now = glm::length(character->velocity());
+            gi_pass.setFrameMotion(
+                std::clamp(angle * 0.12f + speed_now * 0.08f, 0.0f, 1.0f));
+            previous_forward = forward;
+        }
 
         // SDF 动态更新（物理体每帧移动）
         if (clipmap.update(eye, scene, dynamic_ids)) {
