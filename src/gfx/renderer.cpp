@@ -324,6 +324,7 @@ void Renderer::appendCachedItem(const scene::Entity& entity,
                               static_cast<float>(key.z_)) +
                     0.5f) * grid_cell_size_;
     cell.handles_.push_back(handle);
+    cell.max_radius_ = std::max(cell.max_radius_, coarse_radius);
     CachedItem& item = collect_cache_.back();
     item.cell_x_ = key.x_;
     item.cell_y_ = key.y_;
@@ -349,6 +350,15 @@ void Renderer::removeFromStaticGrid(const glm::vec3& position,
             break;
         }
     }
+    // 重建单元扩张半径（删除低频，直接扫描剩余实体）
+    float max_radius = 0.0f;
+    for (const life::Handle<scene::Entity> remaining : handles) {
+        const auto index_it = collect_cache_index_.find(remaining);
+        if (index_it != collect_cache_index_.end()) {
+            max_radius = std::max(max_radius, collect_cache_[index_it->second].coarse_radius_);
+        }
+    }
+    cell_it->second.max_radius_ = max_radius;
 }
 
 void Renderer::removeCachedItem(life::Handle<scene::Entity> handle) {
@@ -416,6 +426,7 @@ void Renderer::updateDynamicGrid() {
                                   static_cast<float>(key.z_)) +
                         0.5f) * grid_cell_size_;
         cell.handles_.push_back(handle);
+        cell.max_radius_ = std::max(cell.max_radius_, item.coarse_radius_);
         item.cell_x_ = key.x_;
         item.cell_y_ = key.y_;
         item.cell_z_ = key.z_;
@@ -468,6 +479,15 @@ bool Renderer::refreshCachedItem(CachedItem& item) {
                   glm::length(glm::vec3(item.model_[2]))});
     item.world_radius_ = local_radius * world_scale;
     item.coarse_radius_ = (local_radius + glm::length(local_center)) * world_scale;
+    // 网格替换后单元扩张半径要跟上（只增不减，保守处理）
+    if (item.gridded_) {
+        const GridKey key{item.cell_x_, item.cell_y_, item.cell_z_};
+        const auto cell_it = static_grid_.find(key);
+        if (cell_it != static_grid_.end()) {
+            cell_it->second.max_radius_ =
+                std::max(cell_it->second.max_radius_, item.coarse_radius_);
+        }
+    }
     return true;
 }
 

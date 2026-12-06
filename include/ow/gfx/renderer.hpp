@@ -596,6 +596,9 @@ private:
     };
     struct GridCell {
         glm::vec3 center_{0.0f};
+        // 单元内实体的最大粗剔除半径：单元球必须扩张，否则大网格在视锥边缘
+        // 会被单元外接球错误剔除
+        float max_radius_ = 0.0f;
         std::vector<life::Handle<scene::Entity>> handles_;
     };
     std::unordered_map<GridKey, GridCell, GridKeyHash> static_grid_;
