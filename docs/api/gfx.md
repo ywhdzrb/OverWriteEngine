@@ -238,6 +238,30 @@ post_process.draw(commands, resolved);  // 用累积结果做后处理/呈现
 限制：没有运动矢量，快速运动物体和遮挡边缘会有轻微拖影；`reset()` 由调用方
 在相机 cut 时触发。offscreen_demo 已接入。
 
+## SSR
+
+头文件：`ow/gfx/ssr.hpp`
+
+前向管线没有当前帧颜色，SSR 落后一帧：用上一帧 TAA 输出/场景深度和上一帧
+相机 VP 做世界空间 ray march，输出 RGB + alpha 命中掩码；PBR 按屏幕 UV 采样。
+
+```cpp
+ow::gfx::SsrPass ssr(*device, OW_SHADER_DIR, extent);
+
+// 每帧场景渲染前
+taa.beginFrame(camera);  // 先确定本帧 jitter
+auto& reflection = ssr.resolve(commands, taa.result(), *scene_depth);
+renderer.setSsrTexture(&reflection);
+ssr.setCurrentView(camera);  // 记录本帧 VP，供下一帧 SSR 使用
+
+// 场景 pass + taa.resolve(...)
+```
+
+限制：反射来自上一帧，相机移动时有轻微错位；只有屏幕内命中的数据，
+miss 时 alpha=0 回退 IBL/SDF 反射；仅 PBR 材质采样；显式 cube 探针优先。
+`resolve()` 用上一帧 VP 采样上一帧颜色/深度，之后必须用本帧相机调用
+`setCurrentView()` 记录下一帧 VP。offscreen_demo 已接入。
+
 ## 着色器库
 
 头文件：`ow/gfx/shader.hpp`

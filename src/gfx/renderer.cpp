@@ -132,6 +132,9 @@ Renderer::Renderer(rhi::Device& device, std::string_view shader_dir,
     orm_texture_ = Texture::createSolid(device, glm::vec4{1.0f}, /*srgb=*/false);
     black_texture_ = Texture::createSolid(device, glm::vec4{0.0f, 0.0f, 0.0f, 1.0f},
                                          /*srgb=*/false);
+    // SSR 缺失时的 1x1 透明纹理（alpha=0 表示没有反射命中）
+    ssr_fallback_ = Texture::createSolid(device, glm::vec4{0.0f, 0.0f, 0.0f, 0.0f},
+                                         /*srgb=*/false);
     {
         // 无世界 GI 缓存时的 1x1x1 零体积
         const std::array<float, 4> zero{0.0f, 0.0f, 0.0f, 1.0f};
@@ -1018,6 +1021,7 @@ RendererStats Renderer::render(rhi::CommandList& commands, rhi::Extent2D extent,
     }
     particle_system_ = nullptr;
     particle_texture_ = nullptr;
+    ssr_texture_ = nullptr;
 
     last_stats_ = stats;
     return stats;
@@ -1026,6 +1030,10 @@ RendererStats Renderer::render(rhi::CommandList& commands, rhi::Extent2D extent,
 void Renderer::setParticles(const ParticleSystem& system, Texture* texture) {
     particle_system_ = &system;
     particle_texture_ = texture;
+}
+
+void Renderer::setSsrTexture(rhi::Texture* texture) {
+    ssr_texture_ = texture;
 }
 
 void Renderer::setInstancingEnabled(bool enabled) noexcept {
@@ -1827,6 +1835,10 @@ void Renderer::bindMaterialTextures(rhi::CommandList& commands, const Material& 
             ? prefiltered_environment_texture_->rhiTexture()
             : black_texture_->rhiTexture(),
         rhi::TextureSlot::PrefilteredEnvironment);
+    // 屏幕空间反射（上一帧，RGB + alpha 命中掩码）；无 SSR 时透明纹理
+    commands.bindTexture(ssr_texture_ != nullptr ? *ssr_texture_
+                                                 : ssr_fallback_->rhiTexture(),
+                         rhi::TextureSlot::Ssr);
     if (shadow_ready_ && shadow_target_ != nullptr) {
         commands.bindTexture(*shadow_target_, rhi::TextureSlot::Shadow);
     } else {

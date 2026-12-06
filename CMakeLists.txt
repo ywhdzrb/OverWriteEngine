@@ -134,6 +134,7 @@ add_library(ow_engine STATIC
     src/gfx/image_decode.cpp
     src/gfx/particles.cpp
     src/gfx/taa.cpp
+    src/gfx/ssr.cpp
     src/gfx/environment.cpp
     src/gfx/post_process.cpp
     src/gfx/mesh_batcher.cpp
@@ -235,7 +236,7 @@ foreach(shader_file shaders/object.vert shaders/object.frag shaders/skinned.vert
         shaders/gi_screen.frag shaders/gi_reproject.frag
         shaders/gi_world_voxel.comp shaders/gi_world_store.comp
         shaders/prefilter_cube.frag shaders/bc7_preview.frag shaders/billboard.vert
-        shaders/particle.vert shaders/particle.frag shaders/taa.frag)
+        shaders/particle.vert shaders/particle.frag shaders/taa.frag shaders/ssr.frag)
     get_filename_component(shader_name ${shader_file} NAME)
     set(spirv_file ${OW_SHADER_DIR}/${shader_name}.spv)
     add_custom_command(
@@ -569,6 +570,14 @@ if(BUILD_TESTING)
         OW_SHADER_DIR="${OW_SHADER_DIR}"
     )
     ow_test(test_taa test_taa)
+
+    add_executable(test_ssr tests/test_ssr.cpp)
+    target_link_libraries(test_ssr PRIVATE ow_engine)
+    target_compile_options(test_ssr PRIVATE ${OW_WARNINGS})
+    target_compile_definitions(test_ssr PRIVATE
+        OW_SHADER_DIR="${OW_SHADER_DIR}"
+    )
+    ow_test(test_ssr test_ssr)
 
     add_executable(test_physics_shapes_joints tests/test_physics_shapes_joints.cpp)
     target_link_libraries(test_physics_shapes_joints PRIVATE ow_engine)

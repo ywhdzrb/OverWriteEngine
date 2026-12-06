@@ -47,6 +47,8 @@ layout(set = 15, binding = 0) uniform sampler2D gi_texture;
 layout(set = 16, binding = 0) uniform sampler3D world_gi_texture;
 layout(set = 17, binding = 0) uniform sampler2D emissive_factor_texture;
 layout(set = 18, binding = 0) uniform sampler2D prefiltered_environment_texture;
+// set19：屏幕空间反射（RGB=上一帧反射色，A=命中掩码）
+layout(set = 19, binding = 0) uniform sampler2D ssr_texture;
 // set8/9/10：地形 splat 三层（与 object.frag 的槽位一致；非地形材质绑白纹理）
 layout(set = 8, binding = 0) uniform sampler2D layer1_texture;
 layout(set = 9, binding = 0) uniform sampler2D layer2_texture;
@@ -486,6 +488,16 @@ void main() {
                 environment = mix(environment, hit_color, sharpness);
             }
         }
+    }
+    // 屏幕空间反射（上一帧，alpha=命中掩码）：比 SDF 反射更贴近当前画面细节；
+    // 显式 cube 探针优先，没有命中时保留 IBL/SDF 结果。
+    // 粗糙表面用 IBL 预过滤结果，避免把镜面反射贴到粗糙材质上。
+    if (pc.params2.w >= -0.5) {
+        const vec2 ssr_uv = gl_FragCoord.xy / vec2(textureSize(ssr_texture, 0));
+        const vec4 ssr = texture(ssr_texture, ssr_uv);
+        const float ssr_strength = 1.0 - smoothstep(0.08, 0.55, roughness);
+        environment = mix(environment, ssr.rgb,
+                          clamp(ssr.a, 0.0, 1.0) * ssr_strength);
     }
     // 屏幕空间累积 GI（默认黑纹理 = 0；设置后替代逐像素 SDF 间接光）
     const vec3 accumulated_gi =

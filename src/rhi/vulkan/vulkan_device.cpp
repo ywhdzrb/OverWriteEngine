@@ -1351,15 +1351,15 @@ public:
 
             // set0 = 帧 UBO；set1..13 = 材质/环境/阴影/探针/splat/自发光/AO/SDF 纹理槽位；
             // set14 = pass 级 UBO（GI 等独立通道）；set15/16 = GI；
-            // set17 = 自发光颜色因子；set18 = GGX 预过滤环境
-            const VkDescriptorSetLayout layouts[19] = {
+            // set17 = 自发光颜色因子；set18 = GGX 预过滤环境；set19 = SSR
+            const VkDescriptorSetLayout layouts[20] = {
                 set0_layout, set1_layout, set1_layout, set1_layout, set1_layout,
                 set1_layout, set1_layout, set1_layout, set1_layout, set1_layout,
                 set1_layout, set1_layout, set1_layout, set1_layout, pass_layout,
-                set1_layout, set1_layout, set1_layout, set1_layout};
+                set1_layout, set1_layout, set1_layout, set1_layout, set1_layout};
             VkPipelineLayoutCreateInfo layout_info{};
             layout_info.sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO;
-            layout_info.setLayoutCount = 19;
+            layout_info.setLayoutCount = 20;
             layout_info.pSetLayouts = layouts;
             if (desc.pushConstantSize_ > 0) {
                 layout_info.pushConstantRangeCount = 1;

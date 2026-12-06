@@ -99,6 +99,7 @@ enum class TextureSlot : std::uint32_t {
     WorldGi = 15,   // set16：世界空间 GI 缓存（sampler3D）
     EmissiveFactor = 16,  // set17：自发光颜色因子（1x1 HDR，sampler2D）
     PrefilteredEnvironment = 17,  // set18：GGX 预过滤环境反射图集（sampler2D）
+    Ssr = 18,  // set19：屏幕空间反射（RGB=反射色，A=命中掩码）
 };
 
 // 清屏色（线性空间；sRGB 交换链显示时由后端编码）

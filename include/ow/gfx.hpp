@@ -30,6 +30,7 @@
 #include "ow/gfx/shadow_cascade.hpp"
 #include "ow/gfx/skinned_mesh.hpp"
 #include "ow/gfx/skinned_model.hpp"
+#include "ow/gfx/ssr.hpp"
 #include "ow/gfx/streamed_mesh_pool.hpp"
 #include "ow/gfx/taa.hpp"
 #include "ow/gfx/texture.hpp"

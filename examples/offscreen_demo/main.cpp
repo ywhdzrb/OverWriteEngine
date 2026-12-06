@@ -13,6 +13,7 @@
 #include <ow/gfx/mesh_loader.hpp>
 #include <ow/gfx/platform.hpp>
 #include <ow/gfx/renderer.hpp>
+#include <ow/gfx/ssr.hpp>
 #include <ow/gfx/taa.hpp>
 #include <ow/gfx/texture.hpp>
 #include <ow/gfx/window.hpp>
@@ -111,9 +112,12 @@ int main(int argc, char** argv) {
 
     auto ground_material = std::make_shared<ow::gfx::Material>();
     ground_material->albedo_ = tiles_texture;
-    ground_material->specular_ = 0.1f;
-    ground_material->shininess_ = 24.0f;
     ground_material->uv_scale_ = {10.0f, 10.0f};
+    // 地面用 PBR 金属，SSR 才能看到立方体/球的反射
+    ground_material->shading_ = ow::gfx::ShadingModel::Pbr;
+    ground_material->metallic_ = 1.0f;
+    ground_material->roughness_ = 0.16f;
+    ground_material->reflectivity_ = 1.0f;
 
     auto brick_material = std::make_shared<ow::gfx::Material>();
     brick_material->albedo_ = brick_texture;
@@ -122,9 +126,11 @@ int main(int argc, char** argv) {
 
     auto metal_material = std::make_shared<ow::gfx::Material>();
     metal_material->albedo_ = metal_texture;
+    metal_material->shading_ = ow::gfx::ShadingModel::Pbr;
     metal_material->base_color_ = {0.85f, 0.9f, 1.0f};
-    metal_material->specular_ = 1.1f;
-    metal_material->shininess_ = 96.0f;
+    metal_material->metallic_ = 1.0f;
+    metal_material->roughness_ = 0.08f;
+    metal_material->reflectivity_ = 1.0f;
 
     auto glass_material = std::make_shared<ow::gfx::Material>();
     glass_material->base_color_ = {0.35f, 0.72f, 0.95f};
@@ -188,6 +194,9 @@ int main(int argc, char** argv) {
     ow::gfx::FullscreenPass post_process(*device, OW_SHADER_DIR, "post");
     // TAA：场景颜色/深度先渲染到离屏目标，再 resolve 到历史缓冲
     ow::gfx::TaaPass taa(*device, OW_SHADER_DIR, target_extent, device->swapchainFormat());
+    // SSR：采样上一帧 TAA 输出/场景深度，PBR 材质按屏幕 UV 取反射
+    ow::gfx::SsrPass ssr(*device, OW_SHADER_DIR, target_extent,
+                         ow::rhi::RenderTargetFormat::Rgba16Float);
 
     ow::input::Input input;
     ow::plugin::Context plugin_context{};
@@ -267,6 +276,7 @@ int main(int argc, char** argv) {
             scene_depth = device->createRenderTarget(
                 targetDesc(target_extent, ow::rhi::RenderTargetFormat::Depth32Float));
             taa.resize(target_extent);
+            ssr.resize(target_extent);
         }
 
         // 1. 场景离屏 pass
@@ -278,6 +288,11 @@ int main(int argc, char** argv) {
         scene_pass.clear_color_enabled_ = true;
         scene_pass.clear_color_ = {.red_ = 0.05f, .green_ = 0.06f, .blue_ = 0.08f, .alpha_ = 1.0f};
         taa.beginFrame(camera);
+        // SSR 使用上一帧颜色/深度（taa.result 在 resolve 前仍是上一帧），
+        // 记录当前相机 VP 供下一帧使用；首帧自动走透明占位。
+        ow::rhi::RenderTarget& reflection = ssr.resolve(commands, taa.result(), *scene_depth);
+        renderer.setSsrTexture(&reflection);
+        ssr.setCurrentView(camera);
         renderer.prepareClusterCulling(commands, scene, camera);
         commands.beginPass(scene_pass);
         (void)renderer.render(commands, extent, scene, camera);

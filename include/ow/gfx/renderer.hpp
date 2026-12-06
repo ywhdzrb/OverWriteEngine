@@ -82,6 +82,9 @@ public:
     // 指针只在本次 render 内使用，render 结束自动清空。
     void setParticles(const ParticleSystem& system, Texture* texture = nullptr);
 
+    // 本帧屏幕空间反射纹理（RGB + alpha 命中掩码）；指针只在本次 render 内使用。
+    void setSsrTexture(rhi::Texture* texture);
+
     // CSM 覆盖距离（世界单位）：级联 splits 与相机 far 解耦，far 之外不投影。
     // 默认 80；降低提高近处阴影分辨率，提高扩大覆盖范围。
     void setShadowDistance(float distance);
@@ -471,6 +474,8 @@ private:
     std::vector<std::unique_ptr<rhi::Buffer>> frame_uniforms_;
     std::shared_ptr<Texture> white_texture_;
     std::shared_ptr<Texture> black_texture_;
+    std::shared_ptr<Texture> ssr_fallback_;
+    rhi::Texture* ssr_texture_ = nullptr;
     std::shared_ptr<Texture> world_gi_texture_;
     std::shared_ptr<Texture> world_gi_fallback_;
     glm::vec3 world_gi_bounds_min_{0.0f};
