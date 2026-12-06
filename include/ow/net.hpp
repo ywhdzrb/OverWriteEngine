@@ -4,6 +4,7 @@
 #pragma once
 
 #include "ow/net/codec.hpp"
+#include "ow/net/delta.hpp"
 #include "ow/net/prediction.hpp"
 #include "ow/net/lag_compensation.hpp"
 #include "ow/net/reliable.hpp"

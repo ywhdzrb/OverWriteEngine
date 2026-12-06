@@ -141,6 +141,7 @@ add_library(ow_engine STATIC
     src/net/socket.cpp
     src/net/reliable.cpp
     src/net/lag_compensation.cpp
+    src/net/delta.cpp
     src/physics/terrain_collision.cpp
     src/gfx/environment.cpp
     src/gfx/post_process.cpp
@@ -624,6 +625,11 @@ if(BUILD_TESTING)
     target_link_libraries(test_lag_compensation PRIVATE ow_engine)
     target_compile_options(test_lag_compensation PRIVATE ${OW_WARNINGS})
     ow_test(test_lag_compensation test_lag_compensation)
+
+    add_executable(test_delta tests/test_delta.cpp)
+    target_link_libraries(test_delta PRIVATE ow_engine)
+    target_compile_options(test_delta PRIVATE ${OW_WARNINGS})
+    ow_test(test_delta test_delta)
 
     add_executable(test_transparent_sort tests/test_transparent_sort.cpp)
     target_link_libraries(test_transparent_sort PRIVATE ow_engine)

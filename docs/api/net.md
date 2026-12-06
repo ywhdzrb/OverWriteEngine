@@ -39,6 +39,31 @@ ow::net::InputSequenceGate gate;
 gate.accept(input.sequence_);  // 只接受更大的 sequence，重复/乱序返回 false
 ```
 
+## 快照增量
+
+头文件：`ow/net/delta.hpp`
+
+以某个基线快照做差分，只传变化字段和删除的实体：
+
+```cpp
+auto delta = ow::net::makeSnapshotDelta(baseline, current);
+auto bytes = ow::net::encodeSnapshotDelta(delta);
+auto decoded = ow::net::decodeSnapshotDelta(bytes);
+if (decoded) {
+    auto full = ow::net::applySnapshotDelta(baseline, *decoded);
+}
+```
+
+`changed_` 用位置/旋转/缩放字段掩码；基线中不存在且带全部字段的实体是出生，
+基线有而当前没有的进 `removed_`（销毁）。应用结果的顺序是基线顺序 + 出生追加，
+未置位字段保持基线值（`makeSnapshotDelta` 输出的 `EntityDelta` 只保证掩码字段有效）。
+`applySnapshotDelta` 要求 `base.tick_ == delta.base_tick_`；重复/重叠 ID、缺字段的出生、
+删除不存在的实体、非有限浮点都返回 `nullopt`。字段比较是 IEEE 数值相等：`+0.0/-0.0`
+视为未变化，`q` 与 `-q` 视为旋转变化；未变化的 `+Inf` 会保留在基线里。delta 层不归一化
+四元数（与全量 codec 不同），编码/解码保留子正规数与符号。编码为 28B 头 + 变长实体，
+`changed_`/`removed_` 各自上限 1488，组合后超过 65507B 抛异常；没有实体所有权或
+显式出生/销毁事件。
+
 ## 客户端插值
 
 ```cpp
@@ -153,13 +178,15 @@ auto messages = channel.receive(*packet);  // 本次按序可交付的消息
 
 ## 限制
 
-- 可靠消息通道只覆盖小消息，没有拥塞控制、加密或鉴权；快照仍走不可靠的全量 UDP。
+- 可靠消息通道只覆盖小消息，没有拥塞控制、加密或鉴权；快照走不可靠 UDP，
+  可用 `SnapshotDelta` 增量压缩减小体积。
 - 有基础客户端预测/权威回滚重放（`PredictionBuffer`，pending 默认上限 256）和
   服务器端延迟补偿回溯（`LagCompensation`，按 RTT+插值延迟采样历史快照）；只回溯
   变换，没有内置命中盒/骨骼命中，命中判定由应用完成。可靠消息通道 `ReliableChannel`
   提供 ack/重传/选择确认/按序投递（累计 ack + 32 位窗口，payload ≤1024B），
   但无拥塞控制和加密。
-- 没有实体出生/销毁、所有权、增量/差分压缩；快照是全量。
+- 出生/销毁用增量里的实体出现/消失隐式表达，没有显式事件、优先级或实体所有权；
+  增量编码单包仍受 65507B 限制（1488 个全字段出生需要回退全量/分片）。
 - 实体数上限 1488（一包不超过 IPv4 UDP 65507 字节）；更大的世界需要分片/可靠传输。
 - sequence 与 tick 都是 32 位不回绕；长时间会话需要上层复位/清空快照缓冲。
 - `SnapshotBuffer` 容量小于 2 时按 2 处理；`sample()` 是全量采样路径。

@@ -14,7 +14,7 @@
 | [动画与蒙皮](anim.md) | 骨骼、剪辑、动画器、状态机、蒙皮模型 |
 | [物理](physics.md) | Jolt 包装：刚体、约束、查询、角色 |
 | [音频与脚本](audio-script.md) | miniaudio、Lua 绑定 |
-| [网络](net.md) | 快照/输入编解码、客户端插值、预测回滚、服务器延迟补偿、可靠消息通道、UDP socket |
+| [网络](net.md) | 快照/输入编解码、快照增量、客户端插值、预测回滚、服务器延迟补偿、可靠消息通道、UDP socket |
 | [工具与插件](tooling.md) | ImGui 调试层、编辑器辅助、插件系统 |
 
 ## 通用约定
@@ -37,7 +37,7 @@
 | `ow::physics` | `ow/physics/` | Jolt 封装的刚体世界 |
 | `ow::audio` | `ow/audio/` | 音频设备与声音 |
 | `ow::script` | `ow/script/` | Lua 脚本引擎 |
-| `ow::net` | `ow/net/` | 快照/输入编解码、插值缓冲、预测回滚、延迟补偿、可靠消息、UDP socket |
+| `ow::net` | `ow/net/` | 快照/输入编解码、增量压缩、插值缓冲、预测回滚、延迟补偿、可靠消息、UDP socket |
 | `ow::debug` | `ow/debug/` | ImGui 叠加层 |
 | `ow::editor` | `ow/editor/` | 编辑器辅助（gizmo 数学、多选、撤销栈） |
 | `ow::plugin` | `ow/plugin/` | 插件注册与生命周期 |
