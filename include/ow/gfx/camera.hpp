@@ -31,6 +31,11 @@ public:
     // 未绑定窗口（或窗口尺寸暂不可用）时使用的宽高比，默认 16:9
     void setAspectRatio(float aspect) noexcept;
 
+    // 亚像素抖动（NDC 偏移）：TAA 每帧设置，投影矩阵叠加该偏移；
+    // 非 TAA 场景保持 0。
+    void setJitter(const glm::vec2& ndc_offset) noexcept;
+    [[nodiscard]] glm::vec2 jitter() const noexcept;
+
     [[nodiscard]] glm::mat4 viewMatrix() const noexcept;
     [[nodiscard]] glm::mat4 projectionMatrix() const noexcept;
     [[nodiscard]] float aspectRatio() const noexcept;
@@ -48,6 +53,7 @@ private:
     float fov_y_degrees_ = 60.0f;
     float near_plane_ = 0.1f;
     float far_plane_ = 1000.0f;
+    glm::vec2 jitter_{0.0f};
     float fallback_aspect_ = 16.0f / 9.0f;
     const Window* window_ = nullptr;
 };

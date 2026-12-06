@@ -216,6 +216,28 @@ QEM 减面，法线和 UV 参与误差度量，边界默认锁定。纯 CPU、�
 `TaskScheduler` 的后台线程调用。百万级资产用 `tools/lodgen.cpp` 离线生成，
 流程见 [资产管线](../asset_pipeline.md)。
 
+## TAA
+
+头文件：`ow/gfx/taa.hpp`
+
+场景先渲染到离屏颜色/深度（`endPass` 后可采样），再用 `TaaPass` 做时间累积：
+
+```cpp
+ow::gfx::TaaPass taa(*device, OW_SHADER_DIR, extent, device->swapchainFormat());
+
+taa.beginFrame(camera);                 // Halton 亚像素抖动写入相机投影
+renderer.render(commands, extent, scene, camera);
+const auto& resolved = taa.resolve(commands, *scene_color, *scene_depth, camera);
+post_process.draw(commands, resolved);  // 用累积结果做后处理/呈现
+```
+
+`resolve()` 用当前/上一帧 VP 重投影历史颜色，深度拒绝 + 4 邻域钳制；首帧和
+`reset()` 后当前颜色直接输出。相机瞬移/场景切换调用 `reset()`，窗口尺寸变化
+调用 `resize()`。相机抖动会作用于场景渲染与剔除，天空/远平面不进入历史。
+
+限制：没有运动矢量，快速运动物体和遮挡边缘会有轻微拖影；`reset()` 由调用方
+在相机 cut 时触发。offscreen_demo 已接入。
+
 ## 着色器库
 
 头文件：`ow/gfx/shader.hpp`

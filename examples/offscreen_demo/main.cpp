@@ -13,6 +13,7 @@
 #include <ow/gfx/mesh_loader.hpp>
 #include <ow/gfx/platform.hpp>
 #include <ow/gfx/renderer.hpp>
+#include <ow/gfx/taa.hpp>
 #include <ow/gfx/texture.hpp>
 #include <ow/gfx/window.hpp>
 #include <ow/input.hpp>
@@ -185,6 +186,8 @@ int main(int argc, char** argv) {
     auto scene_depth = device->createRenderTarget(
         targetDesc(target_extent, ow::rhi::RenderTargetFormat::Depth32Float));
     ow::gfx::FullscreenPass post_process(*device, OW_SHADER_DIR, "post");
+    // TAA：场景颜色/深度先渲染到离屏目标，再 resolve 到历史缓冲
+    ow::gfx::TaaPass taa(*device, OW_SHADER_DIR, target_extent, device->swapchainFormat());
 
     ow::input::Input input;
     ow::plugin::Context plugin_context{};
@@ -252,6 +255,10 @@ int main(int argc, char** argv) {
 
         // 窗口尺寸变化时重建离屏目标（示例简化：帧间等待空闲）
         const ow::rhi::Extent2D extent = device->extent();
+        if (extent.width_ == 0 || extent.height_ == 0) {
+            device->endFrame();
+            continue;
+        }
         if (extent.width_ != target_extent.width_ || extent.height_ != target_extent.height_) {
             device->waitIdle();
             target_extent = extent;
@@ -259,6 +266,7 @@ int main(int argc, char** argv) {
                 targetDesc(target_extent, device->swapchainFormat()));
             scene_depth = device->createRenderTarget(
                 targetDesc(target_extent, ow::rhi::RenderTargetFormat::Depth32Float));
+            taa.resize(target_extent);
         }
 
         // 1. 场景离屏 pass
@@ -269,14 +277,17 @@ int main(int argc, char** argv) {
         scene_pass.depth_target_ = scene_depth.get();
         scene_pass.clear_color_enabled_ = true;
         scene_pass.clear_color_ = {.red_ = 0.05f, .green_ = 0.06f, .blue_ = 0.08f, .alpha_ = 1.0f};
+        taa.beginFrame(camera);
         renderer.prepareClusterCulling(commands, scene, camera);
         commands.beginPass(scene_pass);
         (void)renderer.render(commands, extent, scene, camera);
         commands.endPass();
+        // 场景颜色/深度此时已转为可采样布局；resolve 输出累积结果
+        ow::rhi::RenderTarget& resolved = taa.resolve(commands, *scene_color, *scene_depth, camera);
 
         // 2. 交换链 pass：全屏合成
         device->beginSwapchainPass();
-        post_process.draw(commands, *scene_color);
+        post_process.draw(commands, resolved);
         if (overlay) {
             overlay->beginFrame();
             const float elapsed = std::chrono::duration<float>(now - fps_window).count();

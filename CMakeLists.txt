@@ -133,6 +133,7 @@ add_library(ow_engine STATIC
     src/gfx/texture.cpp
     src/gfx/image_decode.cpp
     src/gfx/particles.cpp
+    src/gfx/taa.cpp
     src/gfx/environment.cpp
     src/gfx/post_process.cpp
     src/gfx/mesh_batcher.cpp
@@ -234,7 +235,7 @@ foreach(shader_file shaders/object.vert shaders/object.frag shaders/skinned.vert
         shaders/gi_screen.frag shaders/gi_reproject.frag
         shaders/gi_world_voxel.comp shaders/gi_world_store.comp
         shaders/prefilter_cube.frag shaders/bc7_preview.frag shaders/billboard.vert
-        shaders/particle.vert shaders/particle.frag)
+        shaders/particle.vert shaders/particle.frag shaders/taa.frag)
     get_filename_component(shader_name ${shader_file} NAME)
     set(spirv_file ${OW_SHADER_DIR}/${shader_name}.spv)
     add_custom_command(
@@ -561,6 +562,14 @@ if(BUILD_TESTING)
     )
     ow_test(test_particle_render test_particle_render)
 
+    add_executable(test_taa tests/test_taa.cpp)
+    target_link_libraries(test_taa PRIVATE ow_engine)
+    target_compile_options(test_taa PRIVATE ${OW_WARNINGS})
+    target_compile_definitions(test_taa PRIVATE
+        OW_SHADER_DIR="${OW_SHADER_DIR}"
+    )
+    ow_test(test_taa test_taa)
+
     add_executable(test_physics_shapes_joints tests/test_physics_shapes_joints.cpp)
     target_link_libraries(test_physics_shapes_joints PRIVATE ow_engine)
     target_compile_options(test_physics_shapes_joints PRIVATE ${OW_WARNINGS})
@@ -815,10 +824,11 @@ if(BUILD_TESTING)
     ow_test(test_example_virtual_world_soak ow_virtual_world_demo --frames 240)
     ow_test(test_example_virtual_world_long_soak ow_virtual_world_demo --frames 2000)
     ow_test(test_example_tech_tour ow_tech_tour --frames 120)
+    ow_test(test_example_offscreen ow_offscreen --frames 60)
     set_tests_properties(test_example_first_person test_example_forest_demo
         test_example_gi_demo test_example_virtual_world
         test_example_virtual_world_soak test_example_virtual_world_long_soak
-        test_example_tech_tour
+        test_example_tech_tour test_example_offscreen
         PROPERTIES
         TIMEOUT 900
         PASS_REGULAR_EXPRESSION "关闭|closed|退出"

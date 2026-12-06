@@ -45,7 +45,18 @@ glm::mat4 Camera::projectionMatrix() const noexcept {
     // 翻转 Y 项，画面才正立；同时把投影后顶点的绕序翻正，
     // 与管线 frontFace=CCW 的背面剔除设置匹配。
     projection[1][1] *= -1.0f;
+    // TAA 亚像素抖动：在 NDC 上平移投影（Y 已翻转，抖动也按屏幕向下为正）
+    projection[2][0] += jitter_.x;
+    projection[2][1] += jitter_.y;
     return projection;
+}
+
+void Camera::setJitter(const glm::vec2& ndc_offset) noexcept {
+    jitter_ = ndc_offset;
+}
+
+glm::vec2 Camera::jitter() const noexcept {
+    return jitter_;
 }
 
 float Camera::aspectRatio() const noexcept {
