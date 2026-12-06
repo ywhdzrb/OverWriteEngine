@@ -246,7 +246,9 @@ void GiPass::render(rhi::CommandList& commands, rhi::Texture& depth, rhi::Textur
     // 首帧直接采用当前帧；之后 1/n 收敛。最低当前帧权重随运动量变化：
     // 静止 0.02（约 50 帧历史，压住每帧随机采样的闪烁），
     // 快速移动 0.65（快速丢弃错位历史，避免重投影拖影/果冻）
-    const float min_weight = 0.006f + frame_motion_ * 0.5f;
+    // 快速移动时几乎完全丢弃历史：重投影/世界 GI 的滞后在运动中会呈现
+    // 为沿运动方向的拖影（果冻），运动时宁可接受噪声也不能拖
+    const float min_weight = 0.006f + frame_motion_ * 0.894f;
     const float current_weight =
         has_previous_ ? std::max(1.0f / static_cast<float>(frame_index_ + 1U), min_weight)
                       : 1.0f;

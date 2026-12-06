@@ -175,7 +175,7 @@ mat3 cotangentFrame(vec3 normal, vec3 position, vec2 uv) {
 }
 
 
-float shadowFactor(vec3 world_position) {
+float shadowFactor(vec3 world_position, vec3 normal) {
     if (frame.shadow_params.x < 0.5) {
         return 1.0;
     }
@@ -191,7 +191,10 @@ float shadowFactor(vec3 world_position) {
     if (view_distance > frame.cascade_splits.z) {
         cascade = 3;
     }
-    vec4 light = frame.light_view_projection[cascade] * vec4(world_position, 1.0);
+    // 沿法线偏移采样点：曲面（球/圆柱）斜对光源时，单纯深度 bias
+    // 会在表面留下大块自阴影 acne，随视角滑动看起来像光影闪烁/果冻
+    const vec3 sample_position = world_position + normal * 0.045;
+    vec4 light = frame.light_view_projection[cascade] * vec4(sample_position, 1.0);
     vec3 proj = light.xyz / light.w;
     // xy 是 NDC -1..1（图集空间），z 是 Vulkan 深度 0..1（不能再缩放）
     proj.xy = proj.xy * 0.5 + 0.5;
@@ -278,7 +281,7 @@ void main() {
     vec3 diffuse_weight = (vec3(1.0) - fresnel) * (1.0 - metallic);
     vec3 sun = frame.sun_color.rgb * frame.sun_direction.w;
     vec3 direct = (diffuse_weight * albedo / PI + specular) * sun * ndotl;
-    direct *= shadowFactor(in_world_position);
+    direct *= shadowFactor(in_world_position, normal);
 
     // IBL：cube 探针（params2.w>0.5，set7）或全局 equirect 环境
     vec3 reflection = reflect(-view_dir, normal);

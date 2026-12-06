@@ -140,7 +140,7 @@ int run(const Options& options) {
                                   .create_ground_plane_ = true});
 
     gfx::Renderer renderer(*device, OW_SHADER_DIR, device->swapchainFormat());
-    renderer.setSunColor({1.0f, 0.95f, 0.88f}, 3.4f);
+    renderer.setSunColor({1.0f, 0.95f, 0.88f}, 2.4f);
     renderer.setSunDirection(glm::normalize(glm::vec3(0.55f, -0.75f, 0.4f)));
     renderer.setAmbient({0.14f, 0.15f, 0.19f});
     renderer.setShadowDistance(70.0f);
@@ -168,14 +168,15 @@ int run(const Options& options) {
     // 地面用 Lambert：PBR 的 SDF AO 在贴地大平面上会把环境项压到 0，
     // 近处地面只剩阴影中的直射光，视觉上接近全黑
     ground_material->shading_ = gfx::ShadingModel::Lambert;
-    const auto metal_material = make_material({0.82f, 0.78f, 0.68f}, 1.0f, 0.12f);
-    const auto copper_material = make_material({0.78f, 0.34f, 0.16f}, 1.0f, 0.32f);
+    const auto metal_material = make_material({0.82f, 0.78f, 0.68f}, 0.0f, 0.7f);
+    const auto copper_material = make_material({0.78f, 0.34f, 0.16f}, 0.2f, 0.55f);
     const auto teal_material = make_material({0.12f, 0.55f, 0.65f}, 0.7f, 0.25f);
     const auto wood_material = make_material({0.42f, 0.26f, 0.12f}, 0.0f, 0.7f);
     const auto rough_material = make_material({0.55f, 0.52f, 0.48f}, 0.0f, 0.95f);
-    const auto glass_material = make_material({0.55f, 0.72f, 0.85f}, 0.1f, 0.08f);
+    const auto glass_material = make_material({0.55f, 0.72f, 0.85f}, 0.0f, 0.35f);
     glass_material->alpha_ = 0.35f;
     glass_material->double_sided_ = true;
+    glass_material->roughness_ = 0.2f;
     const auto glow_red = make_material({0.5f, 0.05f, 0.04f}, 0.0f, 0.5f,
                                         {4.5f, 0.35f, 0.22f});
     const auto glow_cyan = make_material({0.04f, 0.45f, 0.5f}, 0.0f, 0.5f,
@@ -462,7 +463,7 @@ int run(const Options& options) {
             draw->AddText({24.0f, display.y - 66.0f}, IM_COL32(190, 200, 215, 205),
                           "WASD 移动  Shift 冲刺  Space 跳跃  鼠标视角  F1 面板  ESC 退出");
             draw->AddText({24.0f, display.y - 40.0f}, IM_COL32(160, 175, 195, 185),
-                          "1 GPU剔除  2 屏幕GI  3 世界GI");
+                          "1 GPU剔除  2 屏幕GI  3 世界GI  T 自动旋转");
         });
     } catch (const std::exception& error) {
         OW_LOG_WARN("覆盖层不可用：{}", error.what());
@@ -474,13 +475,15 @@ int run(const Options& options) {
         window.setRelativeMouseMode(true);
         relative_mouse = true;
     }
-    float yaw = 3.14159265f;
+    // 运行时出生朝向材质球区（+Z）；自测朝塔（-Z）避免撞到展示物
+    float yaw = options.frames_ > 0 ? 3.14159265f : 0.0f;
     float pitch = -0.08f;
     float current_fov = 70.0f;
     glm::vec3 previous_forward{0.0f, 0.0f, -1.0f};
     bool gpu_culling = true;
     bool gi_enabled = true;
     bool world_gi_enabled = true;
+    bool auto_rotate = false;
     gfx::RendererStats last_stats{};
     float last_frame_ms = 0.0f;
     int frame = 0;
@@ -591,6 +594,9 @@ int run(const Options& options) {
 
         if (options.frames_ > 0) {
             yaw += delta_seconds * 0.25f;
+        }
+        if (auto_rotate) {
+            yaw += delta_seconds * 3.0f;
         }
 
         // 物理步进 + 同步动态实体

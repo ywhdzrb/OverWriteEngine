@@ -133,7 +133,7 @@ vec2 directionToEquirectUV(vec3 direction) {
                 acos(clamp(direction.y, -1.0, 1.0)) * 0.31830988618);
 }
 
-float shadowFactor(vec3 world_position) {
+float shadowFactor(vec3 world_position, vec3 normal) {
     if (frame.shadow_params.x < 0.5) {
         return 1.0;
     }
@@ -149,7 +149,10 @@ float shadowFactor(vec3 world_position) {
     if (view_distance > frame.cascade_splits.z) {
         cascade = 3;
     }
-    vec4 light = frame.light_view_projection[cascade] * vec4(world_position, 1.0);
+    // 沿法线偏移采样点：曲面（球/圆柱）斜对光源时，单纯深度 bias
+    // 会在表面留下大块自阴影 acne，随视角滑动看起来像光影闪烁/果冻
+    const vec3 sample_position = world_position + normal * 0.045;
+    vec4 light = frame.light_view_projection[cascade] * vec4(sample_position, 1.0);
     vec3 proj = light.xyz / light.w;
     // xy 是 NDC -1..1（图集空间），z 是 Vulkan 深度 0..1（不能再缩放）
     proj.xy = proj.xy * 0.5 + 0.5;
@@ -250,7 +253,7 @@ void main() {
     float specular = pow(max(dot(normal, half_vector), 0.0), max(pc.params0.y, 1.0)) *
                      pc.params0.x * ndotl;
 
-    float shadow = shadowFactor(in_world_position);
+    const float shadow = shadowFactor(in_world_position, normalize(in_normal));
     vec3 color = ambient + (diffuse + frame.sun_color.rgb * specular) * shadow;
     // 自发光：直接叠加，不受光照/阴影影响（黑纹理 = 无自发光）
     const vec3 emissive = texture(emissive_texture, in_uv * pc.params0.zw).rgb;
