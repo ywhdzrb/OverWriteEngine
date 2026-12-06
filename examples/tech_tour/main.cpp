@@ -168,8 +168,12 @@ int run(const Options& options) {
     // 地面用 Lambert：PBR 的 SDF AO 在贴地大平面上会把环境项压到 0，
     // 近处地面只剩阴影中的直射光，视觉上接近全黑
     ground_material->shading_ = gfx::ShadingModel::Lambert;
+    // 展示球用 Lambert：无环境探针时 PBR 金属的镜面项会反射默认黑色环境，
+    // 球面出现随视角滑动的黑块（视觉上的“光影果冻”）
     const auto metal_material = make_material({0.82f, 0.78f, 0.68f}, 0.0f, 0.7f);
-    const auto copper_material = make_material({0.78f, 0.34f, 0.16f}, 0.2f, 0.55f);
+    const auto copper_material = make_material({0.78f, 0.34f, 0.16f}, 0.0f, 0.7f);
+    metal_material->shading_ = gfx::ShadingModel::Lambert;
+    copper_material->shading_ = gfx::ShadingModel::Lambert;
     const auto teal_material = make_material({0.12f, 0.55f, 0.65f}, 0.7f, 0.25f);
     const auto wood_material = make_material({0.42f, 0.26f, 0.12f}, 0.0f, 0.7f);
     const auto rough_material = make_material({0.55f, 0.52f, 0.48f}, 0.0f, 0.95f);
@@ -177,6 +181,7 @@ int run(const Options& options) {
     glass_material->alpha_ = 0.35f;
     glass_material->double_sided_ = true;
     glass_material->roughness_ = 0.2f;
+    glass_material->shading_ = gfx::ShadingModel::Lambert;
     const auto glow_red = make_material({0.5f, 0.05f, 0.04f}, 0.0f, 0.5f,
                                         {4.5f, 0.35f, 0.22f});
     const auto glow_cyan = make_material({0.04f, 0.45f, 0.5f}, 0.0f, 0.5f,

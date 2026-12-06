@@ -31,5 +31,9 @@ void main() {
         ivec3(int(index % uint(resolution)),
               int((index / uint(resolution)) % uint(resolution)),
               int(index / (uint(resolution) * uint(resolution))));
-    imageStore(world_gi, voxel, vec4(gi, 1.0));
+    // 时间平滑：屏幕 GI 每帧有随机采样噪声，直接覆盖会让远处地面
+    // 采样到的体素亮度逐帧跳变；与旧值混合压住闪烁
+    const vec4 previous = imageLoad(world_gi, voxel);
+    const vec3 smoothed = mix(previous.rgb, gi, 0.12);
+    imageStore(world_gi, voxel, vec4(smoothed, 1.0));
 }
