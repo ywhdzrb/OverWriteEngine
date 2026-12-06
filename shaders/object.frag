@@ -244,10 +244,11 @@ void main() {
     // 屏幕 GI 越弱（远处/遮挡边缘），越依赖平滑后的世界缓存；
     // 二选一会在远处屏幕 GI 噪声和世界体素之间来回切换，形成亮度跳变
     const float gi_luma = dot(accumulated_gi, vec3(0.3333));
-    // 远处屏幕 GI 很弱且每帧采样质量差：完全交给平滑后的世界缓存；
-    // 只有近处屏幕 GI 足够强时才切回，避免远处在地面光斑上反复跳
-    const float gi_weight = smoothstep(0.05, 0.2, gi_luma);
-    const vec3 cached_gi = mix(world_gi, accumulated_gi, gi_weight);
+    // 世界缓存有三帧延迟，移动时不同帧槽的体素内容不一致，远处地面
+    // 会来回切换亮度。只在屏幕 GI 几乎为 0（真正屏外）时才用世界缓存，
+    // 地面远处交给屏幕 GI，屏外补光强度减半避免切换突变
+    const float gi_weight = smoothstep(0.0005, 0.002, gi_luma);
+    const vec3 cached_gi = mix(world_gi * 0.5, accumulated_gi, gi_weight);
     vec3 ambient = albedo *
                    (frame.ambient_color.rgb + irradiance * 0.55 +
                     sdf_indirect * frame.ambient_color.rgb * 0.6 * frame.gi_params.x +
