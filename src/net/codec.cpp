@@ -13,7 +13,7 @@ namespace {
 
 constexpr std::uint32_t kSnapshotMagic = 0x4F57534EU;  // "OWSN"
 constexpr std::uint32_t kInputMagic = 0x4F57494EU;     // "OWIN"
-constexpr std::uint16_t kVersion = 1;
+constexpr std::uint16_t kVersion = 2;
 
 void writeU16(std::vector<std::byte>& out, std::uint16_t value) {
     out.push_back(static_cast<std::byte>(value & 0xFFU));
@@ -72,11 +72,12 @@ std::vector<std::byte> encodeSnapshot(const WorldSnapshot& snapshot) {
         }
     }
     std::vector<std::byte> out;
-    out.reserve(16U + count * 44U);
+    out.reserve(20U + count * 44U);
     writeU32(out, kSnapshotMagic);
     writeU16(out, kVersion);
     writeU16(out, 0);
     writeU32(out, snapshot.tick_);
+    writeU32(out, snapshot.acknowledged_input_);
     writeU32(out, static_cast<std::uint32_t>(count));
     for (std::size_t i = 0; i < count; ++i) {
         const EntityState& entity = snapshot.entities_[i];
@@ -96,24 +97,25 @@ std::vector<std::byte> encodeSnapshot(const WorldSnapshot& snapshot) {
 }
 
 std::optional<WorldSnapshot> decodeSnapshot(std::span<const std::byte> data) {
-    if (data.size() < 16U || readU32(data, 0) != kSnapshotMagic ||
+    if (data.size() < 20U || readU32(data, 0) != kSnapshotMagic ||
         readU16(data, 4) != kVersion) {
         return std::nullopt;
     }
-    const std::uint32_t count = readU32(data, 12);
+    const std::uint32_t count = readU32(data, 16);
     if (count > kMaxSnapshotEntities) {
         return std::nullopt;
     }
-    const std::size_t expected = 16U + static_cast<std::size_t>(count) * 44U;
+    const std::size_t expected = 20U + static_cast<std::size_t>(count) * 44U;
     if (data.size() != expected) {
         return std::nullopt;
     }
     WorldSnapshot snapshot;
     snapshot.tick_ = readU32(data, 8);
+    snapshot.acknowledged_input_ = readU32(data, 12);
     snapshot.entities_.reserve(count);
     std::unordered_set<std::uint32_t> ids;
     ids.reserve(count);
-    std::size_t offset = 16U;
+    std::size_t offset = 20U;
     for (std::uint32_t i = 0; i < count; ++i) {
         EntityState entity;
         entity.id_ = readU32(data, offset);

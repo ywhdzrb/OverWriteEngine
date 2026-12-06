@@ -603,6 +603,11 @@ if(BUILD_TESTING)
     target_compile_options(test_net PRIVATE ${OW_WARNINGS})
     ow_test(test_net test_net)
 
+    add_executable(test_prediction tests/test_prediction.cpp)
+    target_link_libraries(test_prediction PRIVATE ow_engine)
+    target_compile_options(test_prediction PRIVATE ${OW_WARNINGS})
+    ow_test(test_prediction test_prediction)
+
     add_executable(test_transparent_sort tests/test_transparent_sort.cpp)
     target_link_libraries(test_transparent_sort PRIVATE ow_engine)
     target_compile_options(test_transparent_sort PRIVATE ${OW_WARNINGS})

@@ -43,17 +43,19 @@ int main() {
     {
         WorldSnapshot snapshot;
         snapshot.tick_ = 42;
+        snapshot.acknowledged_input_ = 33;
         snapshot.entities_ = {makeEntity(7, 1.5f, 2.0f, -3.0f),
                               makeEntity(9, -1.0f, 0.25f, 8.0f)};
         snapshot.entities_[0].rotation_ =
             glm::angleAxis(glm::radians(90.0f), glm::vec3(0.0f, 1.0f, 0.0f));
         snapshot.entities_[1].scale_ = {2.0f, 3.0f, 4.0f};
         const std::vector<std::byte> encoded = encodeSnapshot(snapshot);
-        check(encoded.size() == 16U + 2U * 44U, "快照编码长度");
+        check(encoded.size() == 20U + 2U * 44U, "快照编码长度");
         const auto decoded = decodeSnapshot(encoded);
         check(decoded.has_value(), "快照解码");
         if (decoded) {
             check(decoded->tick_ == 42, "快照 tick");
+            check(decoded->acknowledged_input_ == 33, "快照输入 ack");
             check(decoded->entities_.size() == 2, "快照实体数");
             if (decoded->entities_.size() == 2) {
                 check(approx(decoded->entities_[0].position_.x, 1.5f, 1e-5f) &&
@@ -72,12 +74,12 @@ int main() {
         bad[0] = std::byte{0};
         check(!decodeSnapshot(bad).has_value(), "坏 magic 拒绝");
         std::vector<std::byte> too_many = encoded;
-        // count 字段在 offset 12，写 kMaxSnapshotEntities+1
+        // count 字段在 offset 16，写 kMaxSnapshotEntities+1
         const std::uint32_t overflow = kMaxSnapshotEntities + 1U;
-        too_many[12] = static_cast<std::byte>(overflow & 0xFFU);
-        too_many[13] = static_cast<std::byte>((overflow >> 8U) & 0xFFU);
-        too_many[14] = static_cast<std::byte>((overflow >> 16U) & 0xFFU);
-        too_many[15] = static_cast<std::byte>((overflow >> 24U) & 0xFFU);
+        too_many[16] = static_cast<std::byte>(overflow & 0xFFU);
+        too_many[17] = static_cast<std::byte>((overflow >> 8U) & 0xFFU);
+        too_many[18] = static_cast<std::byte>((overflow >> 16U) & 0xFFU);
+        too_many[19] = static_cast<std::byte>((overflow >> 24U) & 0xFFU);
         check(!decodeSnapshot(too_many).has_value(), "超量快照拒绝");
 
         WorldSnapshot oversize;
@@ -150,9 +152,11 @@ int main() {
         SnapshotBuffer buffer(4);
         WorldSnapshot first;
         first.tick_ = 0;
+        first.acknowledged_input_ = 3;
         first.entities_ = {makeEntity(1, 0.0f)};
         WorldSnapshot second;
         second.tick_ = 10;
+        second.acknowledged_input_ = 7;
         second.entities_ = {makeEntity(1, 10.0f)};
         second.entities_[0].rotation_ =
             glm::angleAxis(glm::radians(90.0f), glm::vec3(0.0f, 1.0f, 0.0f));
@@ -161,6 +165,7 @@ int main() {
         buffer.push(second);  // 重复
         buffer.push(first);   // 旧包
         check(buffer.size() == 2 && buffer.latestTick() == 10, "缓冲去重/旧包");
+        check(buffer.latestAcknowledgedInput() == 7, "缓冲最新输入 ack");
 
         const auto middle = buffer.sampleEntity(1, 5);
         check(middle.has_value(), "中点存在");
@@ -187,6 +192,7 @@ int main() {
         if (sampled) {
             check(approx(sampled->entities_[0].position_.x, 5.0f, 2e-4f),
                   "整帧插值");
+            check(sampled->acknowledged_input_ == 7, "整帧采样保留输入 ack");
         }
 
         // 容量淘汰

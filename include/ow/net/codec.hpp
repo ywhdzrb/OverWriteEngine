@@ -11,7 +11,7 @@
 
 namespace ow::net {
 
-inline constexpr std::uint32_t kMaxSnapshotEntities = 1488;  // 16 + 1488*44 <= 65507
+inline constexpr std::uint32_t kMaxSnapshotEntities = 1488;  // 20 + 1488*44 <= 65507
 
 [[nodiscard]] std::vector<std::byte> encodeSnapshot(const WorldSnapshot& snapshot);
 [[nodiscard]] std::optional<WorldSnapshot> decodeSnapshot(std::span<const std::byte> data);

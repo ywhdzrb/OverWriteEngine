@@ -18,9 +18,11 @@ struct EntityState {
     glm::vec3 scale_{1.0f};
 };
 
-// 服务器在某个 tick 的快照。
+// 服务器在某个 tick 的快照；acknowledged_input_ 是服务器已处理的最新输入 sequence，
+// 客户端用它做预测回滚/重放。
 struct WorldSnapshot {
     std::uint32_t tick_ = 0;
+    std::uint32_t acknowledged_input_ = 0;
     std::vector<EntityState> entities_;
 };
 

@@ -27,6 +27,7 @@ public:
     [[nodiscard]] std::optional<WorldSnapshot> sample(std::uint32_t tick) const;
 
     [[nodiscard]] std::uint32_t latestTick() const noexcept;
+    [[nodiscard]] std::uint32_t latestAcknowledgedInput() const noexcept;
     [[nodiscard]] std::size_t size() const noexcept;
     void clear() noexcept;
 

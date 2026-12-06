@@ -106,6 +106,7 @@ std::optional<WorldSnapshot> SnapshotBuffer::sample(std::uint32_t tick) const {
     }
     WorldSnapshot result;
     result.tick_ = tick;
+    result.acknowledged_input_ = b->acknowledged_input_;
     if (a == b) {
         result.entities_ = a->entities_;
         return result;
@@ -138,6 +139,10 @@ std::optional<WorldSnapshot> SnapshotBuffer::sample(std::uint32_t tick) const {
 
 std::uint32_t SnapshotBuffer::latestTick() const noexcept {
     return snapshots_.empty() ? 0U : snapshots_.back().tick_;
+}
+
+std::uint32_t SnapshotBuffer::latestAcknowledgedInput() const noexcept {
+    return snapshots_.empty() ? 0U : snapshots_.back().acknowledged_input_;
 }
 
 std::size_t SnapshotBuffer::size() const noexcept {

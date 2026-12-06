@@ -14,7 +14,7 @@
 | [动画与蒙皮](anim.md) | 骨骼、剪辑、动画器、状态机、蒙皮模型 |
 | [物理](physics.md) | Jolt 包装：刚体、约束、查询、角色 |
 | [音频与脚本](audio-script.md) | miniaudio、Lua 绑定 |
-| [网络](net.md) | 快照/输入编解码、客户端插值、UDP socket |
+| [网络](net.md) | 快照/输入编解码、客户端插值、预测回滚、UDP socket |
 | [工具与插件](tooling.md) | ImGui 调试层、编辑器辅助、插件系统 |
 
 ## 通用约定
