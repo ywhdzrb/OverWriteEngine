@@ -1063,6 +1063,11 @@ if(BUILD_TESTING)
     target_compile_options(test_physics_multi_world PRIVATE ${OW_WARNINGS})
     ow_test(test_physics_multi_world test_physics_multi_world)
 
+    add_executable(test_terrain_import tests/test_terrain_import.cpp)
+    target_link_libraries(test_terrain_import PRIVATE ow_engine)
+    target_compile_options(test_terrain_import PRIVATE ${OW_WARNINGS})
+    ow_test(test_terrain_import test_terrain_import)
+
     add_executable(test_physics_extensions tests/test_physics_extensions.cpp)
     target_link_libraries(test_physics_extensions PRIVATE
         ow_engine ow_plugin_physics ow_plugin_joints ow_plugin_sensor ow_plugin_character)

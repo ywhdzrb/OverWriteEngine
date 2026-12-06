@@ -291,6 +291,28 @@ auto placements = ow::gfx::scatterVegetation(terrain, config);
 接缝；植被用抖动网格均匀撒点，可按坡度/高度过滤，同种子结果确定。
 demo 见 `examples/terrain_demo`。
 
+高度图资产导入与运行时编辑：
+
+```cpp
+ow::gfx::HeightmapImportOptions import;
+import.world_size_ = 512.0f;
+import.height_scale_ = 60.0f;   // 采样值 * scale + offset
+import.height_offset_ = 0.0f;
+import.max_resolution_ = 1024;  // 输出分辨率上限
+auto terrain = ow::gfx::loadTerrainHeightmap("assets/heightmap.exr", import);
+
+// 世界坐标圆形笔刷：半径 8m 内 smoothstep 衰减，falloff_power 调边缘硬度
+terrain.applyBrush(10.0f, -4.0f, 8.0f, 0.5f);
+terrain.setHeight(ix, iz, height);
+```
+
+PNG/JPG/TGA 只有 8-bit 精度，EXR 保留半浮点；R 通道作为高度。自动分辨率取
+`min(宽, 高, max_resolution_)` 并双线性重采样，非正方形图像拉伸到正方形；
+`invert_` 先取 `1-r`，`flip_z_` 翻转图像行方向。每次修改递增 `revision()`，
+调用方据此重建分块网格和 `physics::createTerrainBody` 刚体。导入/采样可在后台线程
+并发调用；`setHeight`/`applyBrush` 修改内部状态，非线程安全。EXR 中的 NaN/Inf
+像素会原样进入高度数组，导入前应清理。
+
 地形碰撞：`#include <ow/physics/terrain_collision.hpp>` 后调用
 `ow::physics::createTerrainBody(world, terrain)`，把整张高度图创建为 Jolt 静态
 HeightField；刚体放在 `(-size/2, 0, -size/2)`，碰撞世界范围与 Terrain 对齐

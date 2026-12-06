@@ -21,9 +21,10 @@
   粒子是 CPU 模拟 + 实例化 billboard，
   alpha 混合、不排序、没有软粒子/碰撞。TAA 只有抖动/重投影、没有运动矢量，
   快速运动物体和遮挡边缘会轻微拖影，相机瞬移需要调用 reset()。地形是
-  CPU 高度图分块 + 裙边 LOD，静态 HeightField 碰撞由
-  `physics::createTerrainBody` 提供；没有地形编辑器/高度图资产导入，
-  高度修改后需要重建刚体；植被撒点是纯 CPU 抖动网格，没有 ecotone/密度曲线/GPU 草
+  CPU 高度图分块 + 裙边 LOD，支持 EXR（半浮点）/8-bit 图像导入、单点与圆形笔刷
+  编辑、revision 变更计数；静态 HeightField 碰撞由
+  `physics::createTerrainBody` 提供；修改高度后需要重建分块网格和刚体（当前整张重建，
+  没有分块局部重建/笔刷叠加缓存），植被撒点是纯 CPU 抖动网格，没有 ecotone/密度曲线/GPU 草
 - 网络：快照/输入编解码、插值缓冲、基础客户端预测/回滚重放（pending 默认
   上限 256）、服务器端延迟补偿回溯（`LagCompensation`，按 RTT+插值延迟回溯并插值
   快照变换，只回溯变换，命中盒/命中判定由应用提供）、可靠消息通道（累计 ack +

@@ -1,10 +1,15 @@
-// 高度图地形实现：双线性采样、中心差分法线、分块 LOD + 裙边、抖动网格植被撒点。
+// 高度图地形实现：双线性采样、中心差分法线、分块 LOD + 裙边、高度图导入、
+// 运行时笔刷编辑、抖动网格植被撒点。
 #include "ow/gfx/terrain.hpp"
 
 #include <algorithm>
 #include <cmath>
+#include <limits>
 #include <stdexcept>
+#include <string>
 #include <utility>
+
+#include "ow/gfx/image_decode.hpp"
 
 namespace ow::gfx {
 namespace {
@@ -63,6 +68,88 @@ glm::vec3 Terrain::normalAt(float x, float z) const noexcept {
     const float hd = heightAt(x, z - step);
     const float hu = heightAt(x, z + step);
     return glm::normalize(glm::vec3(hl - hr, 2.0f * step, hd - hu));
+}
+
+void Terrain::setHeight(std::uint32_t ix, std::uint32_t iz, float height) noexcept {
+    if (ix >= resolution_ || iz >= resolution_ || !std::isfinite(height)) {
+        return;
+    }
+    const std::size_t index = static_cast<std::size_t>(iz) * resolution_ + ix;
+    if (heights_[index] == height) {
+        return;
+    }
+    heights_[index] = height;
+    ++revision_;
+}
+
+void Terrain::applyBrush(float center_x, float center_z, float radius, float delta,
+                         float falloff_power) noexcept {
+    if (resolution_ < 2U || size_ <= 0.0f || radius <= 0.0f || delta == 0.0f ||
+        !std::isfinite(center_x) || !std::isfinite(center_z) ||
+        !std::isfinite(radius) || !std::isfinite(delta)) {
+        return;
+    }
+    // 世界坐标 → 采样索引空间（0..resolution-1）
+    const float half = size_ * 0.5f;
+    const float to_index = static_cast<float>(resolution_ - 1U) / size_;
+    const float fx = (center_x + half) * to_index;
+    const float fz = (center_z + half) * to_index;
+    if (!std::isfinite(fx) || !std::isfinite(fz)) {
+        return;
+    }
+    float fr = radius * to_index;
+    if (!(fr > 0.0f)) {
+        return;
+    }
+    if (std::isinf(fr)) {
+        // 半径大到溢出时按“覆盖全图”处理，权重归一化后趋近 1
+        fr = std::numeric_limits<float>::max();
+    }
+    const float max_index = static_cast<float>(resolution_ - 1U);
+    // 圆与地形索引范围不相交：直接返回，避免把远处笔刷夹到边缘
+    if (fx + fr < 0.0f || fx - fr > max_index || fz + fr < 0.0f ||
+        fz - fr > max_index) {
+        return;
+    }
+    const float power =
+        std::isfinite(falloff_power) ? std::max(falloff_power, 0.0f) : 1.0f;
+    // 先在地形范围内夹取，再转 int，避免超大半径的 float→int 越界 UB
+    const int x0 = static_cast<int>(std::clamp(std::floor(fx - fr), 0.0f, max_index));
+    const int x1 = static_cast<int>(std::clamp(std::ceil(fx + fr), 0.0f, max_index));
+    const int z0 = static_cast<int>(std::clamp(std::floor(fz - fr), 0.0f, max_index));
+    const int z1 = static_cast<int>(std::clamp(std::ceil(fz + fr), 0.0f, max_index));
+    if (x0 > x1 || z0 > z1) {
+        return;
+    }
+
+    bool changed = false;
+    const float radius_squared = fr * fr;
+    for (int iz = z0; iz <= z1; ++iz) {
+        const float dz = static_cast<float>(iz) - fz;
+        for (int ix = x0; ix <= x1; ++ix) {
+            const float dx = static_cast<float>(ix) - fx;
+            const float distance_squared = dx * dx + dz * dz;
+            if (distance_squared > radius_squared) {
+                continue;
+            }
+            // smoothstep 衰减：中心权重 1，边缘 0
+            const float normalized = std::sqrt(distance_squared) / fr;
+            float weight = 1.0f - std::clamp(normalized, 0.0f, 1.0f);
+            weight = weight * weight * (3.0f - 2.0f * weight);
+            if (weight == 0.0f) {
+                continue;
+            }
+            if (power != 1.0f) {
+                weight = std::pow(weight, power);
+            }
+            heights_[static_cast<std::size_t>(iz) * resolution_ +
+                    static_cast<std::size_t>(ix)] += delta * weight;
+            changed = true;
+        }
+    }
+    if (changed) {
+        ++revision_;
+    }
 }
 
 std::vector<TerrainChunkLods> Terrain::buildChunks(
@@ -182,6 +269,68 @@ std::vector<TerrainChunkLods> Terrain::buildChunks(
         }
     }
     return chunks;
+}
+
+namespace {
+
+// 图像 R 通道双线性采样，坐标已归一化到 [0,1]
+float sampleHeightmapR(const ModelImage& image, float u, float v) noexcept {
+    const float fx = std::clamp(u, 0.0f, 1.0f) * static_cast<float>(image.width_ - 1U);
+    const float fy = std::clamp(v, 0.0f, 1.0f) * static_cast<float>(image.height_ - 1U);
+    const auto x0 = static_cast<std::uint32_t>(fx);
+    const auto y0 = static_cast<std::uint32_t>(fy);
+    const std::uint32_t x1 = std::min(x0 + 1U, image.width_ - 1U);
+    const std::uint32_t y1 = std::min(y0 + 1U, image.height_ - 1U);
+    const float tx = fx - static_cast<float>(x0);
+    const float ty = fy - static_cast<float>(y0);
+    const float r00 = imagePixelFloat(image, x0, y0)[0];
+    const float r10 = imagePixelFloat(image, x1, y0)[0];
+    const float r01 = imagePixelFloat(image, x0, y1)[0];
+    const float r11 = imagePixelFloat(image, x1, y1)[0];
+    return (r00 * (1.0f - tx) + r10 * tx) * (1.0f - ty) +
+           (r01 * (1.0f - tx) + r11 * tx) * ty;
+}
+
+} // namespace
+
+Terrain loadTerrainHeightmap(std::string_view path,
+                             const HeightmapImportOptions& options) {
+    if (!std::isfinite(options.world_size_) || options.world_size_ <= 0.0f ||
+        !std::isfinite(options.height_scale_) || !std::isfinite(options.height_offset_)) {
+        throw std::invalid_argument("地形高度图导入参数非法");
+    }
+    const std::shared_ptr<ModelImage> image = loadImageFile(path);
+    if (image == nullptr) {
+        throw std::runtime_error("高度图解码失败: " + std::string(path));
+    }
+    if (image->width_ < 2U || image->height_ < 2U) {
+        throw std::runtime_error("高度图至少需要 2x2");
+    }
+
+    const std::uint32_t cap = std::max(options.max_resolution_, 2U);
+    std::uint32_t resolution = options.resolution_;
+    if (resolution == 0U) {
+        resolution = std::min({image->width_, image->height_, cap});
+    } else {
+        resolution = std::min(std::max(resolution, 2U), cap);
+    }
+
+    std::vector<float> heights(static_cast<std::size_t>(resolution) * resolution);
+    const float inverse = 1.0f / static_cast<float>(resolution - 1U);
+    for (std::uint32_t iz = 0; iz < resolution; ++iz) {
+        const float v = static_cast<float>(iz) * inverse;
+        const float source_v = options.flip_z_ ? 1.0f - v : v;
+        for (std::uint32_t ix = 0; ix < resolution; ++ix) {
+            const float u = static_cast<float>(ix) * inverse;
+            float value = sampleHeightmapR(*image, u, source_v);
+            if (options.invert_) {
+                value = 1.0f - value;
+            }
+            heights[static_cast<std::size_t>(iz) * resolution + ix] =
+                value * options.height_scale_ + options.height_offset_;
+        }
+    }
+    return Terrain(resolution, options.world_size_, std::move(heights));
 }
 
 std::vector<VegetationPlacement> scatterVegetation(
