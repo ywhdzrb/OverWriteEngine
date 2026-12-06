@@ -1,4 +1,4 @@
-// 物理世界自检：刚体落地、查询、约束、角色控制器、单例约束。
+// 物理世界自检：刚体落地、查询、约束、角色控制器、多 World 共存。
 // 纯 CPU（Jolt 物理），不依赖窗口/GPU。
 // 运行方式：ctest --test-dir build --output-on-failure
 
@@ -6,7 +6,6 @@
 
 #include <cmath>
 #include <cstdio>
-#include <stdexcept>
 
 namespace {
 
@@ -26,16 +25,11 @@ bool near(float value, float expected, float tolerance = 0.1f) {
 } // namespace
 
 int main() {
-    // 1. 单例约束：同一进程不允许两个 World
+    // 1. 多 World 共存（详细隔离/并发覆盖见 test_physics_multi_world）
     {
-        ow::physics::World first;
-        bool threw = false;
-        try {
-            ow::physics::World second;
-        } catch (const std::runtime_error&) {
-            threw = true;
-        }
-        check(threw, "第二个 World 构造被拒绝");
+        ow::physics::World first({.create_ground_plane_ = false, .job_threads_ = 0});
+        ow::physics::World second({.create_ground_plane_ = false, .job_threads_ = 0});
+        check(first.bodyCount() == 0 && second.bodyCount() == 0, "两个 World 同时存在");
     }
 
     ow::physics::World world;

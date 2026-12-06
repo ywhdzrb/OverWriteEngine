@@ -4,7 +4,9 @@
 
 头文件：`ow/physics/world.hpp`
 
-Jolt 封装。公共头不出现 Jolt 类型，同一进程只允许一个 `World`。
+Jolt 封装。公共头不出现 Jolt 类型。支持多个相互独立的 `World`（每个拥有自己的
+PhysicsSystem/JobSystem，刚体、约束、角色完全隔离）；Jolt 全局分配器/Factory/类型注册
+按引用计数只初始化一次。
 
 ```cpp
 ow::physics::WorldDesc desc;
@@ -71,6 +73,28 @@ auto id = world.createJoint(joint);
 `Character` 是 `CharacterVirtual`，不是刚体：`setVelocity(水平速度)`、`requestJump(speed)`、`update(dt)`、`velocity()`、`position()`、`onGround()`。角色与刚体各自更新，不参与刚体碰撞响应。
 
 `World::step` 单帧最多补 8 个固定步，防止卡顿后死亡螺旋。
+
+## 多个 World
+
+同一进程可创建多个相互独立的 `World`（主世界、编辑器预览、服务器分片等）：
+
+```cpp
+ow::physics::WorldDesc preview_desc;
+preview_desc.job_threads_ = 0;  // 预览世界不建 worker 线程
+ow::physics::World preview(preview_desc);
+```
+
+- 每个 `World` 有独立 PhysicsSystem / TempAllocator / JobSystem；刚体、约束、角色和
+  查询完全隔离，`BodyId` 只在创建它的 `World` 内有效。
+- `BodyId` 带 World 标签与存活校验：跨 `World` 或已销毁的句柄传给刚体/约束 API 都是
+  安全无操作，不会误删/误改另一个 `World` 的数据。
+- Jolt 全局分配器 / Factory / 类型注册按引用计数初始化，最后一个 `World` 析构时释放；
+  多个线程可并发创建/销毁 `World`。
+- 单个 `World` 的公开接口仍限主线程（同一时刻只给一个线程）；不同 `World` 可以各自
+  从不同线程并发 `step`。
+- `job_threads_`：`-1` 自动（`hardware_concurrency-1`，至少 1），`0` 不建 worker 线程
+  （在调用线程执行），`n > 0` 固定 n。多 World 时建议显式设置，避免线程数按 World 叠加。
+- `Character` 仍必须先于创建它的 `World` 销毁。
 
 ## 地形碰撞
 

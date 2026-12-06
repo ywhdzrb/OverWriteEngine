@@ -69,7 +69,8 @@
 例外与并发设施：
 
 - `TaskScheduler` 提供后台 worker，供异步资产加载、SDF 构建、流送解析使用。
-- Jolt 物理内部有自己的 JobSystem，`World` 公开接口仍限主线程。
+- Jolt 物理内部有自己的 JobSystem，单个 `World` 的公开接口仍限主线程；不同 `World`
+  之间没有共享可变状态，可分别从不同线程并发 step。
 - `life::Pool`、`scene::Scene`、`AssetManager` 都不是线程安全的。
 - 后台任务不得触碰 `rhi::Device`、场景、资产表；这些只能在完成回调（主线程）里操作。
 
@@ -81,7 +82,7 @@
 2. `gfx::Platform` 先于窗口和后端创建，最后销毁。
 3. `gfx::Window` 晚于 `Platform` 创建，早于 `Platform` 销毁。
 4. `debug::DebugOverlay` 晚于 `Device` 和 `Window` 创建，早于两者销毁。
-5. `physics::World` 进程内只能有一个（Jolt 全局单例）；`Character` 必须先于 `World` 销毁。
+5. 支持多个 `physics::World` 共存；`Character` 必须先于创建它的 `World` 销毁。
 6. `SceneStreamer`、`AsyncLoader` 析构会等在途任务，其引用的场景/资产表必须活得更久。
 
 ### 一帧的典型顺序

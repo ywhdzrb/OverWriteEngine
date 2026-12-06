@@ -1,11 +1,14 @@
 // 物理世界实现：Jolt Physics 封装（刚体/约束/查询/角色）。
-// Jolt 的 Factory 与类型注册是全局单例，因此同一进程只允许一个 World。
+// Jolt 的全局分配器 / Factory / 类型注册是进程级单例，用引用计数让多个 World
+// 共享一次初始化；每个 World 的 PhysicsSystem 与 JobSystem 相互独立。
 
 #include "ow/physics/world.hpp"
 
 #include <algorithm>
+#include <atomic>
 #include <cmath>
 #include <format>
+#include <mutex>
 #include <stdexcept>
 #include <thread>
 #include <unordered_map>
@@ -54,8 +57,61 @@
 namespace ow::physics {
 namespace {
 
-// Jolt 全局注册只允许一次；World 单例约束靠这个计数
-int g_world_count = 0;
+// Jolt 全局注册（分配器 / Factory / 类型）按引用计数初始化：第一个 World 注册，
+// 最后一个析构时注销。锁同时保护注册状态，避免多线程并发创建/销毁 World 时
+// 与 RegisterTypes/UnregisterTypes 竞争。
+std::mutex g_jolt_mutex;
+int g_jolt_users = 0;
+
+void acquireJolt() {
+    std::lock_guard<std::mutex> lock(g_jolt_mutex);
+    if (g_jolt_users > 0) {
+        ++g_jolt_users;
+        return;
+    }
+    JPH::RegisterDefaultAllocator();
+    JPH::Factory::sInstance = new JPH::Factory();
+    try {
+        JPH::RegisterTypes();
+    } catch (...) {
+        delete JPH::Factory::sInstance;
+        JPH::Factory::sInstance = nullptr;
+        throw;
+    }
+    g_jolt_users = 1;
+}
+
+void releaseJolt() noexcept {
+    std::lock_guard<std::mutex> lock(g_jolt_mutex);
+    if (g_jolt_users == 0) {
+        return;
+    }
+    --g_jolt_users;
+    if (g_jolt_users == 0) {
+        JPH::UnregisterTypes();
+        delete JPH::Factory::sInstance;
+        JPH::Factory::sInstance = nullptr;
+    }
+}
+
+// JobSystem 线程数：负数自动，0 不建 worker（在调用线程执行），上限 64 防止误配。
+int resolveJobThreads(int requested) {
+    if (requested < 0) {
+        const unsigned hardware = std::thread::hardware_concurrency();
+        return static_cast<int>(hardware > 1U ? hardware - 1U : 1U);
+    }
+    return std::min(requested, 64);
+}
+
+// BodyId 的 World 标签：进程内单调递增（0 保留给未绑定句柄）。
+std::uint32_t nextWorldTag() {
+    static std::atomic<std::uint32_t> next{1};
+    std::uint32_t tag = next.fetch_add(1, std::memory_order_relaxed);
+    if (tag == 0) {
+        tag = next.fetch_add(1, std::memory_order_relaxed);
+    }
+    return tag;
+}
 
 namespace layers {
 constexpr JPH::ObjectLayer NON_MOVING = 0;
@@ -260,7 +316,8 @@ struct World::Impl {
         : desc_(desc),
           temp_allocator_(16 * 1024 * 1024),
           job_system_(JPH::cMaxPhysicsJobs, JPH::cMaxPhysicsBarriers,
-                      static_cast<int>(std::max(1U, std::thread::hardware_concurrency() - 1U))) {
+                      resolveJobThreads(desc.job_threads_)) {
+        world_tag_ = nextWorldTag();
         physics_.Init(1024, 0, 1024, 1024, broadphase_layers_, object_vs_broadphase_,
                       object_vs_object_);
         physics_.SetGravity(toJolt(desc.gravity_));
@@ -327,6 +384,7 @@ struct World::Impl {
     }
 
     WorldDesc desc_;
+    std::uint32_t world_tag_ = 0;
     BroadPhaseLayerInterfaceImpl broadphase_layers_;
     ObjectVsBroadPhaseLayerFilterImpl object_vs_broadphase_;
     ObjectLayerPairFilterImpl object_vs_object_;
@@ -354,22 +412,11 @@ struct Character::Impl {
 };
 
 World::World(const WorldDesc& desc) {
-    if (g_world_count > 0) {
-        throw std::runtime_error("同一进程只允许一个 ow::physics::World（Jolt 全局单例）");
-    }
-    ++g_world_count;
+    acquireJolt();
     try {
-        JPH::RegisterDefaultAllocator();
-        JPH::Factory::sInstance = new JPH::Factory();
-        JPH::RegisterTypes();
         impl_ = std::make_unique<Impl>(desc);
     } catch (...) {
-        if (JPH::Factory::sInstance != nullptr) {
-            JPH::UnregisterTypes();
-            delete JPH::Factory::sInstance;
-            JPH::Factory::sInstance = nullptr;
-        }
-        --g_world_count;
+        releaseJolt();
         throw;
     }
 }
@@ -379,14 +426,16 @@ World::~World() {
         impl_->shutdown();
         impl_.reset();
     }
-    JPH::UnregisterTypes();
-    delete JPH::Factory::sInstance;
-    JPH::Factory::sInstance = nullptr;
-    --g_world_count;
+    releaseJolt();
 }
 
 void World::step(float delta_seconds) {
     impl_->step(delta_seconds);
+}
+
+bool World::ownsBody(BodyId body) const noexcept {
+    return body.valid() && body.world_ == impl_->world_tag_ &&
+           impl_->body_users_.find(body.value_) != impl_->body_users_.end();
 }
 
 BodyId World::createBody(const BodyDesc& desc, std::uint64_t user_data) {
@@ -407,14 +456,14 @@ BodyId World::createBody(const BodyDesc& desc, std::uint64_t user_data) {
         throw std::runtime_error("物理刚体创建失败（可能超出 maxBodies）");
     }
 
-    const BodyId handle{body.GetIndexAndSequenceNumber()};
+    const BodyId handle{body.GetIndexAndSequenceNumber(), impl_->world_tag_};
     impl_->user_bodies_[user_data] = body;
     impl_->body_users_[body.GetIndexAndSequenceNumber()] = user_data;
     return handle;
 }
 
 void World::destroyBody(BodyId body) {
-    if (!body.valid()) {
+    if (!ownsBody(body)) {
         return;
     }
     const JPH::BodyID id(body.value_);
@@ -458,11 +507,11 @@ BodyId World::findBody(std::uint64_t user_data) const {
     if (it == impl_->user_bodies_.end()) {
         return {};
     }
-    return BodyId{it->second.GetIndexAndSequenceNumber()};
+    return BodyId{it->second.GetIndexAndSequenceNumber(), impl_->world_tag_};
 }
 
 glm::vec3 World::bodyPosition(BodyId body) const {
-    if (!body.valid()) {
+    if (!ownsBody(body)) {
         return {};
     }
     return fromJoltPosition(impl_->physics_.GetBodyInterface().GetCenterOfMassPosition(
@@ -470,7 +519,7 @@ glm::vec3 World::bodyPosition(BodyId body) const {
 }
 
 glm::quat World::bodyRotation(BodyId body) const {
-    if (!body.valid()) {
+    if (!ownsBody(body)) {
         return glm::quat{1.0f, 0.0f, 0.0f, 0.0f};
     }
     return fromJolt(impl_->physics_.GetBodyInterface().GetRotation(JPH::BodyID(body.value_)));
@@ -478,7 +527,7 @@ glm::quat World::bodyRotation(BodyId body) const {
 
 void World::setBodyTransform(BodyId body, const glm::vec3& position,
                              const glm::quat& rotation) {
-    if (!body.valid()) {
+    if (!ownsBody(body)) {
         return;
     }
     impl_->physics_.GetBodyInterface().SetPositionAndRotation(
@@ -487,7 +536,7 @@ void World::setBodyTransform(BodyId body, const glm::vec3& position,
 }
 
 void World::addForce(BodyId body, const glm::vec3& force) {
-    if (!body.valid()) {
+    if (!ownsBody(body)) {
         return;
     }
     impl_->physics_.GetBodyInterface().AddForce(JPH::BodyID(body.value_), toJolt(force));
@@ -505,7 +554,7 @@ void World::forEachDynamicBody(
             continue;
         }
         BodySnapshot snapshot{};
-        snapshot.id_ = BodyId{body_id.GetIndexAndSequenceNumber()};
+        snapshot.id_ = BodyId{body_id.GetIndexAndSequenceNumber(), impl_->world_tag_};
         snapshot.user_data_ = user_data;
         snapshot.position_ = fromJoltPosition(body.GetCenterOfMassPosition());
         snapshot.rotation_ = fromJolt(body.GetRotation());
@@ -519,14 +568,14 @@ void World::forEachDynamicBody(
 }
 
 void World::addImpulse(BodyId body, const glm::vec3& impulse) {
-    if (!body.valid()) {
+    if (!ownsBody(body)) {
         return;
     }
     impl_->physics_.GetBodyInterface().AddImpulse(JPH::BodyID(body.value_), toJolt(impulse));
 }
 
 void World::setLinearVelocity(BodyId body, const glm::vec3& velocity) {
-    if (!body.valid()) {
+    if (!ownsBody(body)) {
         return;
     }
     impl_->physics_.GetBodyInterface().SetLinearVelocity(JPH::BodyID(body.value_),
@@ -534,7 +583,8 @@ void World::setLinearVelocity(BodyId body, const glm::vec3& velocity) {
 }
 
 std::uint32_t World::createJoint(const JointDesc& desc) {
-    if (!desc.body_a_.valid()) {
+    if (!ownsBody(desc.body_a_) ||
+        (desc.body_b_.valid() && !ownsBody(desc.body_b_))) {
         return 0;
     }
 

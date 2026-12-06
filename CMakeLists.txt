@@ -168,6 +168,11 @@ target_include_directories(ow_engine
 target_compile_options(ow_engine PRIVATE ${OW_WARNINGS})
 # 第三方单头实现：关闭本文件警告（miniaudio 体积大、告警多）
 set_source_files_properties(src/audio/miniaudio_impl.cpp PROPERTIES COMPILE_OPTIONS "-w")
+# Jolt 以 -fno-rtti 编译；world.cpp 实现其虚接口，开启 RTTI 时 -O2 下 vtable 会引用
+# 第三方库中不存在的 typeinfo，导致 Release/RelWithDebInfo 链接失败。
+if(NOT MSVC)
+    set_source_files_properties(src/physics/world.cpp PROPERTIES COMPILE_OPTIONS "-fno-rtti")
+endif()
 # tinyobjloader 头文件在 C++20 下会产生少量第三方警告（非项目代码）
 set_source_files_properties(src/gfx/mesh_loader.cpp PROPERTIES
     COMPILE_OPTIONS "-Wno-invalid-constexpr;-Wno-unused-function")
@@ -1046,6 +1051,11 @@ if(BUILD_TESTING)
     target_link_libraries(test_physics_world PRIVATE ow_engine)
     target_compile_options(test_physics_world PRIVATE ${OW_WARNINGS})
     ow_test(test_physics_world test_physics_world)
+
+    add_executable(test_physics_multi_world tests/test_physics_multi_world.cpp)
+    target_link_libraries(test_physics_multi_world PRIVATE ow_engine)
+    target_compile_options(test_physics_multi_world PRIVATE ${OW_WARNINGS})
+    ow_test(test_physics_multi_world test_physics_multi_world)
 
     add_executable(test_physics_extensions tests/test_physics_extensions.cpp)
     target_link_libraries(test_physics_extensions PRIVATE

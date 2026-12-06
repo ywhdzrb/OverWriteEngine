@@ -54,7 +54,7 @@ tools/             开发脚本（示例资产生成、CPU 基准）
 6. **RHI 资源先于 Device 销毁**：纹理、目标、管线析构会归还描述符；Device 最后析构。
 7. **描述符布局固定**：set0 帧 UBO（binding0 帧参数、binding1 关节矩阵），set1..15 纹理槽，set14 留给 pass 级 UBO。管线声明自己使用的槽位，槽位号不随材质变。
 8. **序列化不静默丢数据**：组件没注册或没编解码时 `saveScene` 直接抛异常。
-9. **物理单例**：Jolt 的 Factory 与类型注册是进程级全局的，同一进程只允许一个 `physics::World`；`Character` 先于 `World` 销毁。
+9. **物理多 World**：Jolt 全局注册按引用计数初始化，支持多个 `physics::World` 共存；每个 World 的 PhysicsSystem/JobSystem 独立；`BodyId` 带 World 标签，跨 World/失效句柄是安全无操作；`Character` 先于创建它的 `World` 销毁。
 10. **MSAA 后端注入**：采样数由 `VulkanDeviceDesc::sample_count_` 控制，管线默认跟随交换链；depth-only 阴影管线单独设 1。
 11. **pass 不嵌套**：交换链 pass 与离屏 pass 二选一；`RenderTarget` 先于 Device 销毁。
 12. **HDR 格式一致**：场景颜色目标用 `Rgba16Float` 时，所有场景管线（含天空、后处理输入）的 `color_format_` 必须一致。

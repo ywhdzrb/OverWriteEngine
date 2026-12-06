@@ -1,12 +1,16 @@
 // 物理世界：刚体 / 约束 / 查询 / 角色控制器（通用设施，不含玩法）。
 // 后端：Jolt Physics。公共头不出现 Jolt 类型；句柄与描述结构是稳定契约。
 // 设计：
-//   - 同一进程只允许一个 World（Jolt 的 Factory/类型注册是全局单例）
+//   - 支持多个相互独立的 World。Jolt 的全局分配器 / Factory / 类型注册按引用计数
+//     只初始化一次，最后一个 World 析构时释放
+//   - 每个 World 拥有独立 PhysicsSystem / TempAllocator / JobSystem，刚体、约束、
+//     角色完全隔离；BodyId 只在创建它的 World 内有效
 //   - 固定步长 1/60 由 step() 内部累加，调用方只提供帧时间
 //   - body 可带 user_data（通常打包场景实体句柄），供插件反查（findBody）
 //   - 约束 / 角色由 World 创建并持有，句柄在 World 生命周期内有效
 //   - 地面为可选的 y=0 无限静态平面（WorldDesc::create_ground_plane_）
-// 线程安全：无。主线程使用；内部由 Jolt JobSystem 并行求解。
+// 线程安全：单个 World 无。主线程使用；内部由 Jolt JobSystem 并行求解。
+// 不同 World 之间不共享可变状态，可分别从不同线程 step（一个 World 同一时刻只给一个线程用）。
 
 #pragma once
 
@@ -20,10 +24,14 @@
 
 namespace ow::physics {
 
-// 刚体句柄：默认值无效；由 World::createBody 返回
+// 刚体句柄：默认值无效；由 World::createBody 返回。
+// world_ 是创建它的 World 标签：不同 World 的句柄即使数值相同也不相等，
+// 跨 World 传入所有刚体 API 都是安全无操作（不会误删/误改另一个 World 的 body）。
+// 不要手工构造 BodyId：world_ 为 0 的句柄会被所有 API 拒绝。
 struct BodyId {
     static constexpr std::uint32_t INVALID = 0xFFFFFFFFu;
     std::uint32_t value_ = INVALID;
+    std::uint32_t world_ = 0;
 
     [[nodiscard]] bool valid() const noexcept {
         return value_ != INVALID;
@@ -115,6 +123,10 @@ struct JointDesc {
 struct WorldDesc {
     glm::vec3 gravity_{0.0f, -9.81f, 0.0f};
     bool create_ground_plane_ = true;
+    // Jolt JobSystem 线程数：-1 = 自动（hardware_concurrency-1，至少 1），
+    // 0 = 不建 worker 线程（在调用线程执行），n > 0 = 固定 n。多 World 场景建议
+    // 显式设置，避免每个 World 都拉起整机核心数的工作线程。
+    int job_threads_ = -1;
 };
 
 // 刚体快照：供浮力/风场等外部力场读取（回调期间只读，不得在回调里施加力）
@@ -214,6 +226,8 @@ public:
 
 private:
     struct Impl;
+    // 句柄是否属于本 World 且仍存活（O(1)：标签 + 存活表）
+    [[nodiscard]] bool ownsBody(BodyId body) const noexcept;
     std::unique_ptr<Impl> impl_;
 };
 
