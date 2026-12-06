@@ -325,6 +325,8 @@ private:
         life::Handle<scene::Entity> handle_{};  // GPU 剔除资源索引key
         glm::mat4 model_{1.0f};
         float distance_ = 0.0f;
+        // 透明排序距离：到世界包围盒中心的距离（distance_ 仍用于 LOD/impostor）
+        float sort_distance_ = 0.0f;
         // LOD dither 过渡：-1 = 无过渡；0..1 = 近级淡出进度（远级共享同值）
         float lod_fade_ = -1.0f;
         bool lod_second_ = false;      // true = 该 item 画远级（淡入）
@@ -346,6 +348,7 @@ private:
         const SkinnedMeshComponent* component_ = nullptr;
         glm::mat4 model_{1.0f};
         float distance_ = 0.0f;
+        float sort_distance_ = 0.0f;  // 透明排序：包围盒中心到相机
         std::uint32_t slot_ = 0;
         bool transparent_ = false;
         bool ready_ = false;  // 矩阵已上传且槽位有效
@@ -452,7 +455,9 @@ private:
     void ensureInstanceCapacity(std::uint32_t instance_count);
     void buildInstanceBatches();
     void drawInstancedBatches(rhi::CommandList& commands, RendererStats& stats);
-    void drawInstancedTransparentBatches(rhi::CommandList& commands, RendererStats& stats);
+    void drawTransparentInstanceGroup(rhi::CommandList& commands,
+                                      const InstanceGroup& group,
+                                      RendererStats& stats);
     void ensureTransparentInstanceCapacity(std::uint32_t instance_count);
     void ensureShadowInstanceCapacity(std::uint32_t instance_count);
     void drawParticles(rhi::CommandList& commands, const Camera& camera, RendererStats& stats);

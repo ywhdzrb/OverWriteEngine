@@ -742,7 +742,7 @@ RendererStats Renderer::render(rhi::CommandList& commands, rhi::Extent2D extent,
         item.mesh_ = mesh_component->mesh_.get();
         item.material_ = material;
         item.model_ = entity.transform().matrix();
-        // 透明排序用模型原点到相机的距离；对单个网格足够，后续可换成包围盒中心
+        // LOD/impostor 用模型原点距离；透明排序在收集后改用包围盒中心
         item.distance_ = glm::length(glm::vec3(item.model_[3]) - camera_position);
         if (mesh_component->impostor_texture_ != nullptr &&
             item.distance_ > mesh_component->impostor_distance_) {
@@ -857,6 +857,31 @@ RendererStats Renderer::render(rhi::CommandList& commands, rhi::Extent2D extent,
     }
 
     // 蒙皮实例：统一分配关节槽位并上传矩阵（renderShadow 独立准备，写入相同槽位）
+    // 透明排序：用包围盒中心而不是模型原点，避免几何体偏移较大的物体顺序错乱。
+    for (DrawItem& item : transparent_items_) {
+        if (item.mesh_ != nullptr) {
+            const glm::vec3 center =
+                glm::vec3(item.model_ * glm::vec4(item.mesh_->boundsCenter(), 1.0f));
+            item.sort_distance_ = glm::length(center - camera_position);
+        } else {
+            item.sort_distance_ = item.distance_;
+        }
+    }
+    std::sort(transparent_items_.begin(), transparent_items_.end(),
+              [](const DrawItem& a, const DrawItem& b) {
+                  return a.sort_distance_ > b.sort_distance_;
+              });
+    for (SkinnedDrawItem& item : skinned_items_) {
+        const SkinnedMesh* mesh =
+            item.component_ != nullptr ? item.component_->mesh_.get() : nullptr;
+        if (mesh != nullptr) {
+            const glm::vec3 center =
+                glm::vec3(item.model_ * glm::vec4(mesh->boundsCenter(), 1.0f));
+            item.sort_distance_ = glm::length(center - camera_position);
+        } else {
+            item.sort_distance_ = item.distance_;
+        }
+    }
     prepareSkinnedJoints();
 
     // 实例化批次：共享网格+材质的不透明物体合并（逐实例矩阵走 binding 1）
@@ -985,16 +1010,31 @@ RendererStats Renderer::render(rhi::CommandList& commands, rhi::Extent2D extent,
         }
     }
 
-    // 透明 pass：从远到近，避免 alpha 叠加顺序错误；按模型与双面/单面切换管线
+    // 透明 pass：从远到近，避免 alpha 叠加顺序错误；按模型与双面/单面切换管线。
+    // 实例化批次只在连续同 key 的区段生成，因此可以按 items_ 顺序与单物体交错绘制。
     if (!transparent_items_.empty()) {
-        // 实例化批次先画（组内已按距离降序；组序按首次出现 = 远处优先）
-        drawInstancedTransparentBatches(commands, stats);
         ShadingModel transparent_model = ShadingModel::Lambert;
         bool transparent_double_sided = true;
         bool transparent_bound = false;
-        for (std::size_t item_index = 0; item_index < transparent_items_.size(); ++item_index) {
+        std::size_t item_index = 0;
+        std::size_t group_cursor = 0;
+        while (item_index < transparent_items_.size()) {
+            const InstanceGroup* group = nullptr;
             if (item_index < transparent_item_in_batch_.size() &&
                 transparent_item_in_batch_[item_index]) {
+                while (group_cursor < transparent_instance_groups_.size() &&
+                       transparent_instance_groups_[group_cursor].items_.front() < item_index) {
+                    ++group_cursor;
+                }
+                if (group_cursor < transparent_instance_groups_.size() &&
+                    transparent_instance_groups_[group_cursor].items_.front() == item_index) {
+                    group = &transparent_instance_groups_[group_cursor++];
+                    item_index += group->items_.size();
+                }
+            }
+            if (group != nullptr) {
+                drawTransparentInstanceGroup(commands, *group, stats);
+                transparent_bound = false;
                 continue;
             }
             const DrawItem& item = transparent_items_[item_index];
@@ -1009,6 +1049,7 @@ RendererStats Renderer::render(rhi::CommandList& commands, rhi::Extent2D extent,
             drawItem(commands, item);
             ++stats.draw_calls_;
             ++stats.transparent_;
+            ++item_index;
         }
     }
 
@@ -1229,21 +1270,37 @@ void Renderer::ensureShadowInstanceCapacity(std::uint32_t instance_count) {
 }
 
 void Renderer::buildInstanceBatches() {
-    // 透明实例：先按距离降序排序，再按网格+材质分组（组内保持降序，近似从远到近）
+    // 透明实例：已按包围盒中心从远到近排序；只合并相邻同 key 项，
+    // 避免跨过中间单物体造成批次整体提前/延后绘制。
     transparent_instance_groups_.clear();
     transparent_item_in_batch_.assign(transparent_items_.size(), false);
     if (instancing_enabled_ && transparent_items_.size() >= 2) {
-        std::sort(transparent_items_.begin(), transparent_items_.end(),
-                  [](const DrawItem& a, const DrawItem& b) {
-                      return a.distance_ > b.distance_;
-                  });
         transparent_instance_keys_.clear();
         for (const DrawItem& item : transparent_items_) {
             transparent_instance_keys_.push_back(
                 {reinterpret_cast<std::uintptr_t>(item.mesh_),
                  reinterpret_cast<std::uintptr_t>(item.material_), item.lod_tag_});
         }
-        buildInstanceGroups(transparent_instance_keys_, 2, transparent_instance_groups_);
+        for (std::size_t i = 0; i < transparent_instance_keys_.size(); ++i) {
+            const InstanceKey& key = transparent_instance_keys_[i];
+            if (!transparent_instance_groups_.empty() &&
+                transparent_instance_groups_.back().key_ == key) {
+                transparent_instance_groups_.back().items_.push_back(i);
+            } else {
+                InstanceGroup group;
+                group.key_ = key;
+                group.items_.push_back(i);
+                transparent_instance_groups_.push_back(std::move(group));
+            }
+        }
+        // 只保留真正成批的连续段，其余回退单物体路径（原地过滤，避免每帧分配）
+        transparent_instance_groups_.erase(
+            std::remove_if(transparent_instance_groups_.begin(),
+                           transparent_instance_groups_.end(),
+                           [](const InstanceGroup& group) {
+                               return group.items_.size() < 2;
+                           }),
+            transparent_instance_groups_.end());
         std::size_t transparent_total = 0;
         for (const InstanceGroup& group : transparent_instance_groups_) {
             transparent_total += group.items_.size();
@@ -1366,65 +1423,51 @@ void Renderer::drawInstancedBatches(rhi::CommandList& commands, RendererStats& s
     }
 }
 
-void Renderer::drawInstancedTransparentBatches(rhi::CommandList& commands,
-                                               RendererStats& stats) {
-    if (transparent_instance_groups_.empty()) {
+void Renderer::drawTransparentInstanceGroup(rhi::CommandList& commands,
+                                            const InstanceGroup& group,
+                                            RendererStats& stats) {
+    if (group.items_.empty()) {
         return;
     }
     rhi::Buffer& instance_buffer = *transparent_instance_buffers_[device_.frameSlot()];
-    bool pipeline_bound = false;
-    ShadingModel bound_model = ShadingModel::Lambert;
-    bool bound_double_sided = true;
-    for (const InstanceGroup& group : transparent_instance_groups_) {
-        if (group.items_.empty()) {
-            continue;
-        }
-        const DrawItem& first = transparent_items_[group.items_.front()];
-        const Material& material = *first.material_;
-        if (!pipeline_bound || material.shading_ != bound_model ||
-            material.double_sided_ != bound_double_sided) {
-            const auto& set = instanced_pipelines_[static_cast<std::size_t>(material.shading_)];
-            commands.bindPipeline(material.double_sided_ ? *set.transparent_
-                                                         : *set.transparent_culled_);
-            bound_model = material.shading_;
-            bound_double_sided = material.double_sided_;
-            pipeline_bound = true;
-        }
-        commands.bindUniformBuffer(*frame_uniforms_[device_.frameSlot()]);
-        commands.bindVertexBuffer(first.mesh_->vertexBuffer());
-        commands.bindIndexBuffer(first.mesh_->indexBuffer());
-        commands.bindInstanceBuffer(
-            instance_buffer,
-            static_cast<std::uint32_t>(group.start_ * sizeof(InstanceTransform)));
-        PushConstants push = makePushConstants(material, glm::mat4(1.0f));
-        Texture* probe_cube = nullptr;
-        if (material.shading_ == ShadingModel::Pbr) {
-            probe_cube = selectProbeCube(glm::vec3(first.model_[3]));
-            // w 编码：>=0 为风摆强度；-1 表示采样探针 cube（pbr.frag 以此区分）
-            push.params2_.w = probe_cube != nullptr ? -1.0f : push.params2_.w;
-        }
-        commands.pushConstants(&push, static_cast<std::uint32_t>(sizeof(push)));
-        bindMaterialTextures(commands, material);
-        if (material.shading_ == ShadingModel::Pbr) {
-            commands.bindTexture(probe_cube != nullptr ? probe_cube->rhiTexture()
-                                                       : probe_fallback_cube_->rhiTexture(),
-                                 rhi::TextureSlot::Probe);
-        }
-        if (!environment_probes_.empty()) {
-            const auto [radiance, irradiance] =
-                selectEnvironment(glm::vec3(first.model_[3]));
-            if (radiance != nullptr) {
-                commands.bindTexture(radiance->rhiTexture(), rhi::TextureSlot::Environment);
-            }
-            if (irradiance != nullptr) {
-                commands.bindTexture(irradiance->rhiTexture(), rhi::TextureSlot::Irradiance);
-            }
-        }
-        commands.drawIndexedInstanced(first.mesh_->indexCount(),
-                                      static_cast<std::uint32_t>(group.items_.size()));
-        ++stats.draw_calls_;
-        stats.transparent_ += static_cast<std::uint32_t>(group.items_.size());
+    const DrawItem& first = transparent_items_[group.items_.front()];
+    const Material& material = *first.material_;
+    const auto& set = instanced_pipelines_[static_cast<std::size_t>(material.shading_)];
+    commands.bindPipeline(material.double_sided_ ? *set.transparent_
+                                                 : *set.transparent_culled_);
+    commands.bindUniformBuffer(*frame_uniforms_[device_.frameSlot()]);
+    commands.bindVertexBuffer(first.mesh_->vertexBuffer());
+    commands.bindIndexBuffer(first.mesh_->indexBuffer());
+    commands.bindInstanceBuffer(
+        instance_buffer,
+        static_cast<std::uint32_t>(group.start_ * sizeof(InstanceTransform)));
+    PushConstants push = makePushConstants(material, glm::mat4(1.0f));
+    Texture* probe_cube = nullptr;
+    if (material.shading_ == ShadingModel::Pbr) {
+        probe_cube = selectProbeCube(glm::vec3(first.model_[3]));
+        // w 编码：>=0 为风摆强度；-1 表示采样探针 cube（pbr.frag 以此区分）
+        push.params2_.w = probe_cube != nullptr ? -1.0f : push.params2_.w;
     }
+    commands.pushConstants(&push, static_cast<std::uint32_t>(sizeof(push)));
+    bindMaterialTextures(commands, material);
+    if (material.shading_ == ShadingModel::Pbr) {
+        commands.bindTexture(probe_cube != nullptr ? probe_cube->rhiTexture()
+                                                   : probe_fallback_cube_->rhiTexture(),
+                             rhi::TextureSlot::Probe);
+    }
+    if (!environment_probes_.empty()) {
+        const auto [radiance, irradiance] = selectEnvironment(glm::vec3(first.model_[3]));
+        if (radiance != nullptr) {
+            commands.bindTexture(radiance->rhiTexture(), rhi::TextureSlot::Environment);
+        }
+        if (irradiance != nullptr) {
+            commands.bindTexture(irradiance->rhiTexture(), rhi::TextureSlot::Irradiance);
+        }
+    }
+    commands.drawIndexedInstanced(first.mesh_->indexCount(),
+                                  static_cast<std::uint32_t>(group.items_.size()));
+    ++stats.draw_calls_;
+    stats.transparent_ += static_cast<std::uint32_t>(group.items_.size());
 }
 
 void Renderer::setSunDirection(const glm::vec3& direction) noexcept {
@@ -2107,7 +2150,7 @@ void Renderer::drawTransparentSkinnedItems(rhi::CommandList& commands, RendererS
     // 从远到近排序；分组后组内也是这个顺序（近似透明排序，与透明实例化路径一致）
     std::sort(transparent_skinned_.begin(), transparent_skinned_.end(),
               [](const SkinnedDrawItem* a, const SkinnedDrawItem* b) {
-                  return a->distance_ > b->distance_;
+                  return a->sort_distance_ > b->sort_distance_;
               });
 
     // 分组键：网格 + 材质 + 关节槽位（共享骨架/动画状态才能同组实例化）

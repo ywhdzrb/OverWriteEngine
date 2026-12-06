@@ -602,6 +602,14 @@ if(BUILD_TESTING)
     target_compile_options(test_net PRIVATE ${OW_WARNINGS})
     ow_test(test_net test_net)
 
+    add_executable(test_transparent_sort tests/test_transparent_sort.cpp)
+    target_link_libraries(test_transparent_sort PRIVATE ow_engine)
+    target_compile_options(test_transparent_sort PRIVATE ${OW_WARNINGS})
+    target_compile_definitions(test_transparent_sort PRIVATE
+        OW_SHADER_DIR="${OW_SHADER_DIR}"
+    )
+    ow_test(test_transparent_sort test_transparent_sort)
+
     add_executable(test_physics_shapes_joints tests/test_physics_shapes_joints.cpp)
     target_link_libraries(test_physics_shapes_joints PRIVATE ow_engine)
     target_compile_options(test_physics_shapes_joints PRIVATE ${OW_WARNINGS})
