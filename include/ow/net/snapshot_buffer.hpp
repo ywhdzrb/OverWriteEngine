@@ -27,6 +27,8 @@ public:
     [[nodiscard]] std::optional<WorldSnapshot> sample(std::uint32_t tick) const;
 
     [[nodiscard]] std::uint32_t latestTick() const noexcept;
+    // 最早保存的 tick；空缓冲返回 0
+    [[nodiscard]] std::uint32_t oldestTick() const noexcept;
     [[nodiscard]] std::uint32_t latestAcknowledgedInput() const noexcept;
     [[nodiscard]] std::size_t size() const noexcept;
     void clear() noexcept;

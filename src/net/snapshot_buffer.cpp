@@ -141,6 +141,10 @@ std::uint32_t SnapshotBuffer::latestTick() const noexcept {
     return snapshots_.empty() ? 0U : snapshots_.back().tick_;
 }
 
+std::uint32_t SnapshotBuffer::oldestTick() const noexcept {
+    return snapshots_.empty() ? 0U : snapshots_.front().tick_;
+}
+
 std::uint32_t SnapshotBuffer::latestAcknowledgedInput() const noexcept {
     return snapshots_.empty() ? 0U : snapshots_.back().acknowledged_input_;
 }

@@ -140,6 +140,7 @@ add_library(ow_engine STATIC
     src/net/snapshot_buffer.cpp
     src/net/socket.cpp
     src/net/reliable.cpp
+    src/net/lag_compensation.cpp
     src/physics/terrain_collision.cpp
     src/gfx/environment.cpp
     src/gfx/post_process.cpp
@@ -618,6 +619,11 @@ if(BUILD_TESTING)
     target_link_libraries(test_reliable PRIVATE ow_engine)
     target_compile_options(test_reliable PRIVATE ${OW_WARNINGS})
     ow_test(test_reliable test_reliable)
+
+    add_executable(test_lag_compensation tests/test_lag_compensation.cpp)
+    target_link_libraries(test_lag_compensation PRIVATE ow_engine)
+    target_compile_options(test_lag_compensation PRIVATE ${OW_WARNINGS})
+    ow_test(test_lag_compensation test_lag_compensation)
 
     add_executable(test_transparent_sort tests/test_transparent_sort.cpp)
     target_link_libraries(test_transparent_sort PRIVATE ow_engine)

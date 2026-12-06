@@ -77,7 +77,31 @@ prediction.reconcile(authoritative_state, snapshot.acknowledged_input_, snapshot
 （0 视为未确认）。未确认输入默认上限 256（构造参数，0 会夹到 1），满时 `apply` 丢弃
 新输入，调用方应检查 `full()/pendingCount()` 做背压。`SnapshotBuffer` 的
 `latestAcknowledgedInput()` 和 `sample().acknowledged_input_` 提供 ack；插值采样用于
-渲染，回滚应使用原始快照的 ack/tick/实体状态。没有服务器延迟补偿或回退命中判定。
+渲染，回滚应使用原始快照的 ack/tick/实体状态。服务器延迟补偿见下一节。
+
+## 服务器延迟补偿
+
+头文件：`ow/net/lag_compensation.hpp`
+
+服务器每 tick 记录权威快照；收到客户端射击/交互时按客户端链路回溯：
+
+```cpp
+ow::net::LagCompensation lag({.capacity_ = 128, .max_rewind_ticks_ = 60});
+lag.record(snapshot);  // tick 必须严格递增；重复/倒退返回 false
+
+// 100ms RTT、60Hz、2 tick 插值延迟 → 回溯 5 tick；无历史返回 nullopt
+auto rewound = lag.sampleForClient(server_tick, /*rtt=*/0.1f, /*tick_rate=*/60);
+if (rewound) {
+    // 用 rewound->entities_ 的变换放置碰撞体，再做射线/形状命中
+}
+```
+
+`rewindTicks = ceil(rtt/2 * tick_rate) + interpolation_ticks`，夹到 `max_rewind_ticks_`；
+正无穷 RTT 直接夹到上限，负 RTT/NaN 只保留插值延迟。采样按 tick 插值（位置/缩放 lerp、
+旋转 slerp），早于/晚于历史夹到最早/最新，不外推；相邻快照的实体取并集。返回结果的
+`tick_` 是请求 tick（越界时也是请求值），ack 取上界快照，调用方不要把 `tick_` 当作
+实际数据时刻。只回溯变换，不内置命中盒/骨骼命中，碰撞形状与命中判定由应用提供。
+容量决定最大可回溯时间，超出后丢弃最旧快照。
 
 ## UDP
 
@@ -130,9 +154,10 @@ auto messages = channel.receive(*packet);  // 本次按序可交付的消息
 ## 限制
 
 - 可靠消息通道只覆盖小消息，没有拥塞控制、加密或鉴权；快照仍走不可靠的全量 UDP。
-- 有基础客户端预测/权威回滚重放（`PredictionBuffer`，pending 默认上限 256），
-  但没有服务器延迟补偿或回退命中判定；可靠消息通道 `ReliableChannel` 提供
-  ack/重传/选择确认/按序投递（累计 ack + 32 位窗口，payload ≤1024B），
+- 有基础客户端预测/权威回滚重放（`PredictionBuffer`，pending 默认上限 256）和
+  服务器端延迟补偿回溯（`LagCompensation`，按 RTT+插值延迟采样历史快照）；只回溯
+  变换，没有内置命中盒/骨骼命中，命中判定由应用完成。可靠消息通道 `ReliableChannel`
+  提供 ack/重传/选择确认/按序投递（累计 ack + 32 位窗口，payload ≤1024B），
   但无拥塞控制和加密。
 - 没有实体出生/销毁、所有权、增量/差分压缩；快照是全量。
 - 实体数上限 1488（一包不超过 IPv4 UDP 65507 字节）；更大的世界需要分片/可靠传输。
