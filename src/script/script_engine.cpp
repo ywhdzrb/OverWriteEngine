@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <cctype>
+#include <climits>
 #include <cmath>
 #include <format>
 #include <optional>
@@ -13,6 +14,10 @@
 #include <utility>
 #include <vector>
 
+extern "C" {
+#include <lauxlib.h>
+#include <lua.h>
+}
 #include <glm/gtc/quaternion.hpp>
 #include <sol/sol.hpp>
 
@@ -117,18 +122,104 @@ struct ScriptEngine::Impl {
     std::vector<sol::protected_function> update_callbacks;
     std::string last_error;
     std::size_t error_count = 0;
+    std::size_t instruction_budget = 1'000'000;
+    bool budget_exceeded = false;
+
+    Impl() {
+        *static_cast<Impl**>(lua_getextraspace(lua.lua_state())) = this;
+    }
 
     void recordError(const std::string& message) {
         last_error = message;
         ++error_count;
         OW_LOG_ERROR("脚本错误：{}", message);
     }
+
+    static void instructionHook(lua_State* state, lua_Debug*) {
+        auto* impl = *static_cast<Impl**>(lua_getextraspace(state));
+        if (impl != nullptr) {
+            // 粘滞标记：pcall 捕获错误后宿主仍能判定本次执行已超预算；
+            // 把 hook count 降为 1，使脚本无法继续跑大段代码。
+            impl->budget_exceeded = true;
+            lua_sethook(state, instructionHook, LUA_MASKCOUNT, 1);
+        }
+        luaL_error(state, "脚本指令预算耗尽（疑似死循环）");
+    }
+
+    void beginSandbox() {
+        budget_exceeded = false;
+        if (instruction_budget == 0) {
+            lua_sethook(lua.lua_state(), nullptr, 0, 0);
+            return;
+        }
+        const int count = static_cast<int>(
+            std::min<std::size_t>(instruction_budget, static_cast<std::size_t>(INT_MAX)));
+        lua_sethook(lua.lua_state(), instructionHook, LUA_MASKCOUNT, count);
+    }
+
+    void endSandbox() {
+        lua_sethook(lua.lua_state(), nullptr, 0, 0);
+    }
 };
 
 ScriptEngine::ScriptEngine() : impl_(std::make_unique<Impl>()) {
-    // 只开常用标准库：不放 io（脚本不应任意读写文件），不开 debug
-    impl_->lua.open_libraries(sol::lib::base, sol::lib::string, sol::lib::math, sol::lib::table,
-                              sol::lib::os, sol::lib::coroutine);
+    // 只开安全标准库：不放 io/os/debug/package，也不放 coroutine
+    //（coroutine 会换 lua_State，指令 hook 不继承，可绕过预算）。
+    impl_->lua.open_libraries(sol::lib::base, sol::lib::string, sol::lib::math, sol::lib::table);
+    // base 库仍带 dofile/loadfile（直接走 C stdio，绕过 io 库），显式禁用。
+    impl_->lua["dofile"] = sol::nil;
+    impl_->lua["loadfile"] = sol::nil;
+    impl_->lua["io"] = sol::nil;
+    impl_->lua["os"] = sol::nil;
+    impl_->lua["package"] = sol::nil;
+    impl_->lua["debug"] = sol::nil;
+    impl_->lua["require"] = sol::nil;
+    impl_->lua["coroutine"] = sol::nil;
+    impl_->lua["print"] = sol::nil;
+    impl_->lua["warn"] = sol::nil;
+    impl_->lua["collectgarbage"] = sol::nil;
+    impl_->lua["load"] = sol::nil;
+    sol::table string_library = impl_->lua["string"];
+    string_library["dump"] = sol::nil;
+    // 禁止脚本注册 __gc：Lua 在 GC 元方法执行期间会关闭 debug hook，
+    // 否则终结器里的死循环可绕过指令预算、阻塞 collectgarbage/lua_close。
+    // 元表字段用 raw 读取，避免 __index 副作用在检查后再写入 __gc。
+    impl_->lua["setmetatable"] = [](sol::this_state ts, sol::table target,
+                                    sol::object metatable) -> sol::table {
+        lua_State* state = ts;
+        target.push();
+        const int target_index = lua_gettop(state);
+        // 标准 setmetatable 会保护带 __metatable 的元表
+        if (lua_getmetatable(state, target_index)) {
+            lua_pushliteral(state, "__metatable");
+            lua_rawget(state, -2);
+            const bool protected_metatable = !lua_isnil(state, -1);
+            lua_pop(state, 2);
+            if (protected_metatable) {
+                luaL_error(state, "cannot change a protected metatable");
+                return target;
+            }
+        }
+        const sol::type type = metatable.get_type();
+        if (type == sol::type::nil || type == sol::type::none) {
+            lua_pushnil(state);
+            lua_setmetatable(state, target_index);
+        } else if (type == sol::type::table) {
+            sol::table meta = metatable.as<sol::table>();
+            const sol::object finalizer = meta.raw_get<sol::object>("__gc");
+            if (finalizer.valid() && finalizer.get_type() != sol::type::nil) {
+                luaL_error(state, "沙箱禁止 __gc 终结器");
+                return target;
+            }
+            meta.push();
+            lua_setmetatable(state, target_index);
+        } else {
+            luaL_error(state, "bad argument #2 to 'setmetatable' (nil or table expected)");
+            return target;
+        }
+        lua_pop(state, 1);  // target
+        return target;
+    };
 
     sol::table ow = impl_->lua.create_named_table("ow");
 
@@ -289,22 +380,36 @@ void ScriptEngine::bindAssets(const asset::AssetManager& assets) {
 }
 
 bool ScriptEngine::runString(std::string_view code, std::string_view chunk_name) {
+    impl_->beginSandbox();
     sol::protected_function_result result = impl_->lua.safe_script(
         std::string(code), sol::script_pass_on_error, std::string(chunk_name));
+    const bool exceeded = impl_->budget_exceeded;
+    impl_->endSandbox();
     if (!result.valid()) {
         const sol::error error = result;
         impl_->recordError(error.what());
+        return false;
+    }
+    if (exceeded) {
+        impl_->recordError("脚本指令预算耗尽（被脚本捕获）");
         return false;
     }
     return true;
 }
 
 bool ScriptEngine::runFile(std::string_view path) {
+    impl_->beginSandbox();
     sol::protected_function_result result =
         impl_->lua.safe_script_file(std::string(path), sol::script_pass_on_error);
+    const bool exceeded = impl_->budget_exceeded;
+    impl_->endSandbox();
     if (!result.valid()) {
         const sol::error error = result;
         impl_->recordError(error.what());
+        return false;
+    }
+    if (exceeded) {
+        impl_->recordError("脚本指令预算耗尽（被脚本捕获）");
         return false;
     }
     return true;
@@ -318,14 +423,29 @@ void ScriptEngine::update(float delta_seconds) {
     const std::vector<sol::protected_function> snapshot = impl_->update_callbacks;
     impl_->update_callbacks.clear();
     for (const sol::protected_function& callback : snapshot) {
+        impl_->beginSandbox();
         sol::protected_function_result result = callback(delta_seconds);
+        const bool exceeded = impl_->budget_exceeded;
+        impl_->endSandbox();
         if (!result.valid()) {
             const sol::error error = result;
             impl_->recordError(error.what());
             continue;  // 失败回调不再保留，避免每帧刷屏
         }
+        if (exceeded) {
+            impl_->recordError("脚本指令预算耗尽（被脚本捕获）");
+            continue;
+        }
         impl_->update_callbacks.push_back(callback);
     }
+}
+
+void ScriptEngine::setInstructionBudget(std::size_t instructions) noexcept {
+    impl_->instruction_budget = instructions;
+}
+
+std::size_t ScriptEngine::instructionBudget() const noexcept {
+    return impl_->instruction_budget;
 }
 
 std::size_t ScriptEngine::updateCallbackCount() const noexcept {

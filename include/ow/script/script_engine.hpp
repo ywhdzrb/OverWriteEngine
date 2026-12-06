@@ -61,6 +61,11 @@ public:
     // 驱动脚本 onUpdate 回调（每帧调用）
     void update(float delta_seconds);
 
+    // 单次 Lua 执行（runString/runFile/每个 onUpdate 回调）的指令预算；
+    // 0 = 不限制。默认 100 万条，超限以 Lua 错误中止（死循环防护）。
+    void setInstructionBudget(std::size_t instructions) noexcept;
+    [[nodiscard]] std::size_t instructionBudget() const noexcept;
+
     [[nodiscard]] std::size_t updateCallbackCount() const noexcept;
     [[nodiscard]] std::size_t errorCount() const noexcept;
     [[nodiscard]] const std::string& lastError() const noexcept;

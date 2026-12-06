@@ -56,4 +56,13 @@ scripts.getNumber("score", value);
 
 脚本语法/运行错误只记录日志并返回 false；`onUpdate` 回调失败后自动移除，不会每帧刷屏。`state()` 暴露 sol2 状态，用于自定义绑定。
 
-不开放 `io` / `debug` 库，没有沙箱隔离。脚本创建的实体归场景所有。
+沙箱：不开放 `io` / `os` / `debug` / `package` / `coroutine`，并显式禁用 base 库的
+`dofile` / `loadfile` / `require` / `load` / `print` / `warn` / `collectgarbage`，
+`string.dump` 也被移除。`runString`、`runFile` 和每个 `onUpdate` 回调都有指令预算
+（默认 100 万，`setInstructionBudget()` 可调；0 = 不限制），死循环会以 Lua 错误
+中止，Lua 状态仍可继续使用。预算错误即使被 `pcall` 捕获也会被宿主判失败并移除
+回调；`setmetatable` 被包装为用 raw 读取拒绝 `__gc` 终结器（Lua 在 GC 元方法中
+关闭 hook，否则可绕过预算），同时保留 `setmetatable(t, nil)` 移除元表和
+`__metatable` 保护语义。预算只限制 VM 指令，`string.rep` 等单次 C 函数大分配或宿主
+绑定耗时不受限；没有内存上限。count hook 会让纯 Lua 紧循环约 2 倍开销，
+可信脚本可显式设预算 0。脚本创建的实体归场景所有。

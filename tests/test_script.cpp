@@ -3,6 +3,8 @@
 
 #include <ow/script/script_engine.hpp>
 
+#include <sol/sol.hpp>
+
 #include <ow/scene/scene.hpp>
 
 #include <cstdio>
@@ -126,6 +128,120 @@ int main() {
               "日志绑定可用");
         double after = 0.0;
         check(engine.getNumber("after_log", after) && approx(after, 1.0), "日志后继续执行");
+    }
+
+    // 7. 沙箱：危险库禁用 + 指令预算中止死循环
+    {
+        ow::script::ScriptEngine engine;
+        engine.setInstructionBudget(200000);
+        check(engine.runString(R"(
+            unsafe = (io ~= nil) or (os ~= nil) or (dofile ~= nil) or (loadfile ~= nil)
+                or (coroutine ~= nil) or (require ~= nil) or (package ~= nil)
+                or (debug ~= nil) or (load ~= nil) or (collectgarbage ~= nil)
+                or (print ~= nil) or (warn ~= nil) or (string.dump ~= nil)
+            safe = unsafe and 0 or 1
+        )",
+                               "sandbox_libs"),
+              "沙箱库检查脚本执行");
+        double safe = 0.0;
+        check(engine.getNumber("safe", safe) && approx(safe, 1.0),
+              "io/os/dofile/loadfile/coroutine/require/package/debug/load/gc/print 已禁用");
+
+        check(!engine.runString("while true do end", "infinite_loop"),
+              "死循环被指令预算中止");
+        const std::size_t after_bare_loop = engine.errorCount();
+        check(engine.lastError().find("预算") != std::string::npos,
+              "错误信息包含指令预算");
+        check(engine.runString("recovered = 1", "recover"), "中止后 Lua 状态仍可用");
+        double recovered = 0.0;
+        check(engine.getNumber("recovered", recovered) && approx(recovered, 1.0),
+              "中止后脚本可继续执行");
+
+        // pcall 捕获预算错误也不能骗过宿主：粘滞标志仍判失败
+        check(!engine.runString(R"(
+            caught = pcall(function() while true do end end)
+            after_catch = 1
+        )",
+                                "pcall_budget"),
+              "pcall 捕获预算仍返回失败");
+        check(engine.errorCount() == after_bare_loop + 1, "pcall 预算被记录");
+        // 外层循环里反复 pcall：预算错误在 hook count=1 下继续抛出，不会挂死
+        check(!engine.runString(
+                  "while true do pcall(function() while true do end end) end",
+                  "pcall_loop"),
+              "pcall 外层循环被中止");
+        const std::size_t after_pcall_loop = engine.errorCount();
+
+        // __gc 终结器被禁用（Lua 在 GC 元方法里关闭 hook，不能放行）
+        check(!engine.runString(
+                  "local mt = {__gc = function() while true do end end}; setmetatable({}, mt)",
+                  "gc_finalizer"),
+              "__gc 注册被拒绝");
+        check(engine.errorCount() == after_pcall_loop + 1, "__gc 拒绝被记录");
+        check(engine.runString(
+                  "local t = setmetatable({}, {__index = function() return 7 end}); normal_mt = t.x",
+                  "normal_mt"),
+              "普通 setmetatable 仍可用");
+        double normal_mt = 0.0;
+        check(engine.getNumber("normal_mt", normal_mt) && approx(normal_mt, 7.0),
+              "普通元表行为");
+
+        // __index 副作用注入 __gc、__metatable 保护、setmetatable(t,nil)、rawset 事后添加
+        check(engine.runString(R"(
+            local mt = setmetatable({}, {__index = function(t, key)
+                if key == "__gc" then
+                    rawset(t, "__gc", function() gc_injected = 1 end)
+                    return nil
+                end
+                return nil
+            end})
+            local injected = setmetatable({}, mt)
+
+            local protected = setmetatable({}, {__metatable = "locked"})
+            local protected_ok = pcall(setmetatable, protected, {})
+            protected_rejected = protected_ok and 0 or 1
+
+            local removable = setmetatable({}, {__index = function() return 5 end})
+            local had_mt = getmetatable(removable) ~= nil
+            setmetatable(removable, nil)
+            removed_ok = (had_mt and getmetatable(removable) == nil) and 1 or 0
+
+            local raw_mt = {}
+            local raw_target = setmetatable({}, raw_mt)
+            rawset(raw_mt, "__gc", function() gc_rawset = 1 end)
+        )",
+                                "mt_semantics"),
+              "__index 注入/受保护元表/nil 元表脚本执行");
+        engine.state().collect_garbage();
+        double injected = 0.0;
+        double rawset = 0.0;
+        double removed_ok = 0.0;
+        double protected_rejected = 0.0;
+        const bool has_injected = engine.getNumber("gc_injected", injected);
+        const bool has_rawset = engine.getNumber("gc_rawset", rawset);
+        check(!has_injected && !has_rawset,
+              "setmetatable __index 注入/事后 rawset 不注册 __gc");
+        check(engine.getNumber("removed_ok", removed_ok) && approx(removed_ok, 1.0),
+              "setmetatable(t, nil) 移除元表");
+        check(engine.getNumber("protected_rejected", protected_rejected) &&
+                  approx(protected_rejected, 1.0),
+              "__metatable 保护生效");
+
+        check(engine.runString(
+                  "ow.onUpdate(function(dt) while true do end end)", "bad_update"),
+              "死循环回调注册");
+        engine.update(0.016f);
+        const std::size_t after_callback_loop = engine.errorCount();
+        check(after_callback_loop > after_pcall_loop, "回调死循环被记录");
+        check(engine.updateCallbackCount() == 0, "死循环回调被移除");
+
+        check(engine.runString(
+                  "ow.onUpdate(function(dt) pcall(function() while true do end end) end)",
+                  "pcall_update"),
+              "pcall 回调注册");
+        engine.update(0.016f);
+        check(engine.errorCount() > after_callback_loop, "pcall 回调预算被记录");
+        check(engine.updateCallbackCount() == 0, "pcall 回调被移除");
     }
 
     if (g_failures == 0) {
