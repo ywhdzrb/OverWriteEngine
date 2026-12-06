@@ -244,6 +244,61 @@ int main() {
         check(engine.updateCallbackCount() == 0, "pcall 回调被移除");
     }
 
+    // 12. Lua 堆内存预算
+    {
+        ow::script::ScriptEngine engine;
+        check(engine.memoryBudget() == 0, "默认不限内存");
+        const std::size_t baseline = engine.memoryUsage();
+        check(baseline > 0 && engine.memoryPeak() >= baseline, "Lua 状态初始占用");
+        check(engine.runString("small = {} for i = 1, 100 do small[i] = i end", "small_alloc"),
+              "预算前小分配");
+        const std::size_t after_small = engine.memoryUsage();
+        check(after_small >= baseline && engine.memoryPeak() >= after_small,
+              "内存统计单调");
+
+        engine.setMemoryBudget(after_small + 128U * 1024U);
+        check(engine.memoryBudget() == after_small + 128U * 1024U, "设置内存预算");
+        const bool big_ok = engine.runString(
+            "big = {} for i = 1, 200000 do big[i] = {i, i, i, i} end", "big_alloc");
+        check(!big_ok, "超预算分配失败");
+        check(engine.memoryBudgetExceeded(), "预算失败标记");
+        check(engine.memoryUsage() <= engine.memoryBudget(), "占用不超过预算");
+
+        engine.setMemoryBudget(0);
+        check(engine.runString("big = nil", "clear_big"), "清理半成品表");
+        engine.state().collect_garbage();
+        check(engine.runString("ok = 1", "after_oom"), "内存错误后状态可继续使用");
+        check(!engine.memoryBudgetExceeded(), "成功执行后失败标记复位");
+
+        // pcall 捕获内存错误后宿主仍判失败（与指令预算一致）
+        const std::size_t before_pcall = engine.memoryUsage();
+        engine.setMemoryBudget(before_pcall + 128U * 1024U);
+        const bool pcall_ok = engine.runString(
+            "local ok = pcall(function() "
+            "local t = {} for i = 1, 200000 do t[i] = {i, i, i, i} end end)",
+            "pcall_oom");
+        check(!pcall_ok && engine.memoryBudgetExceeded(), "pcall 捕获内存错误仍判失败");
+        engine.setMemoryBudget(0);
+        check(engine.runString("big = nil", "clear_pcall"), "清理 pcall 半成品");
+        engine.state().collect_garbage();
+
+        // update 回调 OOM：回调被移除，整帧失败标记保留
+        engine.setMemoryBudget(engine.memoryUsage() + 128U * 1024U);
+        check(engine.runString(
+                  "ow.onUpdate(function(dt) pcall(function() "
+                  "local t = {} for i = 1, 200000 do t[i] = {i, i, i, i} end end) end)",
+                  "oom_update"),
+              "OOM 回调注册");
+        engine.update(0.016f);
+        check(engine.updateCallbackCount() == 0, "OOM 回调被移除");
+        check(engine.memoryBudgetExceeded(), "update 整帧保留失败标记");
+
+        engine.setMemoryBudget(0);
+        check(engine.runString("big = {} for i = 1, 2000 do big[i] = i end", "unlimited"),
+              "解除预算后分配成功");
+        check(engine.memoryUsage() > after_small, "解除预算后占用增长");
+    }
+
     if (g_failures == 0) {
         std::printf("[OK] 脚本系统全部通过\n");
         return 0;

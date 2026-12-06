@@ -66,6 +66,16 @@ public:
     void setInstructionBudget(std::size_t instructions) noexcept;
     [[nodiscard]] std::size_t instructionBudget() const noexcept;
 
+    // Lua 堆内存预算（字节）；0 = 不限制（默认）。超限时分配失败，脚本以内存
+    // 错误中止，不会拖垮宿主。统计只覆盖 Lua 状态，不含宿主侧 C++ 容器。
+    void setMemoryBudget(std::size_t bytes) noexcept;
+    [[nodiscard]] std::size_t memoryBudget() const noexcept;
+    [[nodiscard]] std::size_t memoryUsage() const noexcept;
+    [[nodiscard]] std::size_t memoryPeak() const noexcept;
+    // 最近一次 runString/runFile/onUpdate 是否发生过分配失败
+    // （每次执行前复位；update 为整帧任一回调发生过失败）
+    [[nodiscard]] bool memoryBudgetExceeded() const noexcept;
+
     [[nodiscard]] std::size_t updateCallbackCount() const noexcept;
     [[nodiscard]] std::size_t errorCount() const noexcept;
     [[nodiscard]] const std::string& lastError() const noexcept;

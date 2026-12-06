@@ -6,6 +6,7 @@
 #include <cctype>
 #include <climits>
 #include <cmath>
+#include <cstdlib>
 #include <format>
 #include <optional>
 #include <stdexcept>
@@ -115,6 +116,15 @@ std::optional<input::Key> keyFromName(std::string_view name) {
 } // namespace
 
 struct ScriptEngine::Impl {
+    // Lua 自定义分配器的统计与预算；必须声明在 lua 之前（构造时传入指针）
+    struct MemoryAllocator {
+        std::size_t budget = 0;  // 0 = 不限制
+        std::size_t used = 0;
+        std::size_t peak = 0;
+        bool failed = false;
+    };
+
+    MemoryAllocator memory;
     sol::state lua;
     scene::Scene* scene = nullptr;
     const input::Input* input = nullptr;
@@ -125,8 +135,38 @@ struct ScriptEngine::Impl {
     std::size_t instruction_budget = 1'000'000;
     bool budget_exceeded = false;
 
-    Impl() {
+    Impl() : lua(&sol::default_at_panic, &Impl::luaAllocate, &memory) {
         *static_cast<Impl**>(lua_getextraspace(lua.lua_state())) = this;
+    }
+
+    // Lua 分配器：只统计 Lua 堆；超预算返回 nullptr 触发 Lua 的内存错误。
+    static void* luaAllocate(void* user, void* pointer, std::size_t old_size,
+                             std::size_t new_size) noexcept {
+        auto* allocator = static_cast<MemoryAllocator*>(user);
+        if (new_size == 0U) {
+            if (pointer != nullptr) {
+                std::free(pointer);
+                allocator->used = allocator->used >= old_size ? allocator->used - old_size : 0U;
+            }
+            return nullptr;
+        }
+        const std::size_t previous = pointer != nullptr ? old_size : 0U;
+        const std::size_t base =
+            allocator->used >= previous ? allocator->used - previous : 0U;
+        // 只拒绝增长；收缩即使当前已超预算也允许，便于 GC/降预算后恢复
+        if (allocator->budget != 0U && new_size > previous &&
+            (base > allocator->budget || new_size > allocator->budget - base)) {
+            allocator->failed = true;
+            return nullptr;
+        }
+        void* result = std::realloc(pointer, new_size);
+        if (result == nullptr) {
+            allocator->failed = true;
+            return nullptr;
+        }
+        allocator->used = base + new_size;
+        allocator->peak = std::max(allocator->peak, allocator->used);
+        return result;
     }
 
     void recordError(const std::string& message) {
@@ -148,6 +188,7 @@ struct ScriptEngine::Impl {
 
     void beginSandbox() {
         budget_exceeded = false;
+        memory.failed = false;
         if (instruction_budget == 0) {
             lua_sethook(lua.lua_state(), nullptr, 0, 0);
             return;
@@ -384,6 +425,7 @@ bool ScriptEngine::runString(std::string_view code, std::string_view chunk_name)
     sol::protected_function_result result = impl_->lua.safe_script(
         std::string(code), sol::script_pass_on_error, std::string(chunk_name));
     const bool exceeded = impl_->budget_exceeded;
+    const bool memory_failed = impl_->memory.failed;
     impl_->endSandbox();
     if (!result.valid()) {
         const sol::error error = result;
@@ -392,6 +434,10 @@ bool ScriptEngine::runString(std::string_view code, std::string_view chunk_name)
     }
     if (exceeded) {
         impl_->recordError("脚本指令预算耗尽（被脚本捕获）");
+        return false;
+    }
+    if (memory_failed) {
+        impl_->recordError("脚本内存预算耗尽（被脚本捕获）");
         return false;
     }
     return true;
@@ -402,6 +448,7 @@ bool ScriptEngine::runFile(std::string_view path) {
     sol::protected_function_result result =
         impl_->lua.safe_script_file(std::string(path), sol::script_pass_on_error);
     const bool exceeded = impl_->budget_exceeded;
+    const bool memory_failed = impl_->memory.failed;
     impl_->endSandbox();
     if (!result.valid()) {
         const sol::error error = result;
@@ -410,6 +457,10 @@ bool ScriptEngine::runFile(std::string_view path) {
     }
     if (exceeded) {
         impl_->recordError("脚本指令预算耗尽（被脚本捕获）");
+        return false;
+    }
+    if (memory_failed) {
+        impl_->recordError("脚本内存预算耗尽（被脚本捕获）");
         return false;
     }
     return true;
@@ -422,10 +473,13 @@ void ScriptEngine::update(float delta_seconds) {
     // 快照：回调里可以继续注册 onUpdate，新回调下一帧生效
     const std::vector<sol::protected_function> snapshot = impl_->update_callbacks;
     impl_->update_callbacks.clear();
+    bool frame_memory_failed = false;
     for (const sol::protected_function& callback : snapshot) {
         impl_->beginSandbox();
         sol::protected_function_result result = callback(delta_seconds);
         const bool exceeded = impl_->budget_exceeded;
+        const bool memory_failed = impl_->memory.failed;
+        frame_memory_failed = frame_memory_failed || memory_failed;
         impl_->endSandbox();
         if (!result.valid()) {
             const sol::error error = result;
@@ -436,8 +490,14 @@ void ScriptEngine::update(float delta_seconds) {
             impl_->recordError("脚本指令预算耗尽（被脚本捕获）");
             continue;
         }
+        if (memory_failed) {
+            impl_->recordError("脚本内存预算耗尽（被脚本捕获）");
+            continue;
+        }
         impl_->update_callbacks.push_back(callback);
     }
+    // 整帧语义：任一回调发生 OOM 都保留标记（下一次执行前复位）
+    impl_->memory.failed = frame_memory_failed;
 }
 
 void ScriptEngine::setInstructionBudget(std::size_t instructions) noexcept {
@@ -446,6 +506,27 @@ void ScriptEngine::setInstructionBudget(std::size_t instructions) noexcept {
 
 std::size_t ScriptEngine::instructionBudget() const noexcept {
     return impl_->instruction_budget;
+}
+
+void ScriptEngine::setMemoryBudget(std::size_t bytes) noexcept {
+    impl_->memory.budget = bytes;
+    impl_->memory.failed = false;
+}
+
+std::size_t ScriptEngine::memoryBudget() const noexcept {
+    return impl_->memory.budget;
+}
+
+std::size_t ScriptEngine::memoryUsage() const noexcept {
+    return impl_->memory.used;
+}
+
+std::size_t ScriptEngine::memoryPeak() const noexcept {
+    return impl_->memory.peak;
+}
+
+bool ScriptEngine::memoryBudgetExceeded() const noexcept {
+    return impl_->memory.failed;
 }
 
 std::size_t ScriptEngine::updateCallbackCount() const noexcept {

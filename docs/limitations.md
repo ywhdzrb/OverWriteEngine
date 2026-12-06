@@ -58,7 +58,8 @@
 - 脚本只绑定最小设施（场景/输入/日志/资产挂接），无热重载；沙箱禁用
   io/os/debug/package/coroutine/dofile/loadfile/require/load/print/warn/
   collectgarbage/string.dump，并拒绝 __gc 终结器；单次执行指令预算默认 100 万，
-  pcall 捕获预算错误也会被宿主判失败；预算只限制 VM 指令，没有内存上限，
-  单次 C 函数大分配可绕过预算；count hook 对纯 Lua 紧循环约 2 倍开销
+  pcall 捕获预算错误也会被宿主判失败；指令预算只限制 VM 指令，单次 C 函数大分配
+  不受其约束；另有可选 Lua 堆内存预算（默认不限，只覆盖 Lua 堆，不含宿主 C++ 分配），
+  count hook 对纯 Lua 紧循环约 2 倍开销
 - 编辑器只做单场景编辑：无层级变换、无资源导入器、旋转/缩放用世界轴
 - GPU 测试不能并发跑（同一块卡）；大规模实体测试默认 6 万-100 万级，耗时几十秒到几分钟
