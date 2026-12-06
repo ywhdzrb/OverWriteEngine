@@ -1,0 +1,86 @@
+# 动画与蒙皮
+
+[API 索引](README.md) · 上一篇：[资产](asset.md) · 下一篇：[物理](physics.md)
+
+头文件：`ow/anim/`
+
+## 骨骼与姿态
+
+```cpp
+ow::anim::Skeleton skeleton(std::move(bones));   // 父索引 < 子索引
+ow::anim::Pose pose(skeleton.boneCount());
+ow::anim::computeSkinningMatrices(skeleton, pose, matrices);
+```
+
+| 类型 | 说明 |
+| --- | --- |
+| `Bone` | 名字、父索引、`inverse_bind_`、rest TRS |
+| `Skeleton` | `boneCount/findBone/valid`；骨骼必须拓扑排序 |
+| `Pose` | 每骨骼局部 TRS；`reset/resize` |
+| `blendPoses(a, b, weight, out)` | 位置/缩放线性插值，旋转 slerp |
+| `computeSkinningMatrices(...)` | `global * inverseBind`，尺寸或拓扑非法返回 false |
+
+## 剪辑与动画器
+
+```cpp
+const auto& clip = model.clips_[0];
+ow::anim::Animator animator;
+animator.setBoneCount(model.skeleton_.boneCount());
+animator.play(&clip, 0.25f);       // 交叉淡化 0.25 秒
+animator.update(dt);
+```
+
+`AnimationClip` 保存每骨骼的 TRS 通道，`sample(time, pose)` 采样。循环剪辑对时间取模，非循环在首尾夹紧。缺通道时输出单位值。
+
+`Animator` 单层播放：`play` / `stop` / `update` / `pose` / `finished` / `blending`。淡化期间两份剪辑各自推进再混合。
+
+## 状态机
+
+```cpp
+ow::anim::StateMachine machine;
+const auto idle = machine.addState({"idle", &idle_clip});
+const auto run = machine.addState({"run", &run_clip});
+machine.addTransition({idle, run, "run_start", 0.2f});
+machine.setTrigger("run_start");
+machine.update(dt);
+```
+
+转移条件可以是触发器、float 比较、bool 值，三者可叠加。`kAnyState` 作为 `from_` 表示任意状态。状态可挂 `ClipEvent`，`events()` 返回本帧触发的事件名。
+
+`applyMaskedOverlay(base, overlay, mask, weight, out)` 按骨骼权重混合叠加层，用于上半身动作覆盖全身动画。
+
+## 根运动
+
+```cpp
+auto delta = ow::anim::computeRootMotionDelta(clip, 0, prev_time, curr_time);
+entity->transform().position_ += delta.translation_;
+```
+
+循环剪辑跨回绕时增量按首尾分段计算，保证位移连续。采样后要记得把姿态里的根骨骼平移归零，否则骨骼和实体会双倍移动。
+
+## 骨骼模型与蒙皮
+
+头文件：`ow/gfx/skinned_model.hpp`、`ow/gfx/skinned_mesh.hpp`
+
+```cpp
+auto model = ow::gfx::loadSkeletalModel("hero.fbx");   // 纯 CPU
+auto mesh = ow::gfx::SkinnedMesh::create(device, model.parts_[0]);
+
+auto component = ow::gfx::SkinnedMeshComponent{};
+component.mesh_ = mesh;
+component.model_ = std::make_shared<ow::gfx::SkeletalModel>(std::move(model));
+component.animator_ = std::make_shared<ow::anim::Animator>();
+component.material_ = material;
+entity->add<ow::gfx::SkinnedMeshComponent>(component);
+```
+
+| 类型 | 说明 |
+| --- | --- |
+| `SkinnedVertex` | 位置/法线/UV/颜色 + 4 关节索引与权重，80 字节 |
+| `SkeletalModel` | `parts_` + `skeleton_` + `clips_` |
+| `loadSkeletalModel(path)` | glTF/GLB/FBX；无 skin 抛异常 |
+| `SkinnedMesh::create(device, part)` | 上传 GPU 资源 |
+
+`SkinnedMeshComponent` 的 `animator_` 为空时渲染 rest 姿态；`pose_override_` 优先于 animator，用于状态机合成姿态。`model_` 必须比 mesh/animator 活得久，共享指针保证。
+
+渲染器为每个蒙皮实体维护关节槽，按骨架+剪辑+时间量化共享槽位；淡化中的实例不共享。

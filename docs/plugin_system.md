@@ -1,6 +1,6 @@
 # 插件系统方案
 
-> 2026-10-17 v3 · 状态：评审意见已并入，待实施
+> 状态：已实施（`include/ow/plugin/plugin.hpp`、`src/plugin/registry.cpp`、`tests/test_plugin.cpp`）
 > 红线：引擎（include/ow、src/）不含任何游戏逻辑；插件系统本身是引擎设施，插件内容属于插件目录
 
 ## 定位与取舍
@@ -25,23 +25,23 @@ OW_PLUGIN   插件注册宏（插件侧唯一仪式）
 
 ```cpp
 struct Context {
-    gfx::Scene* scene = nullptr;
+    scene::Scene* scene = nullptr;
     gfx::Camera* camera = nullptr;
     gfx::Window* window = nullptr;
-    gfx::VulkanDevice* device = nullptr;
-    gfx::Swapchain* swapchain = nullptr;
+    rhi::Device* device = nullptr;
     gfx::Renderer* renderer = nullptr;
     input::Input* input = nullptr;
+    physics::World* physics = nullptr;
 };
 ```
 
-- 主程序接线时构造 Context 并填入全部可用对象（标准接线下全部非空）
+- 主程序接线时构造 Context 并填入全部可用对象（标准接线下物理字段也非空）
 - 测试/特殊场景允许部分为空，插件使用前自行判空
 - Context 生命周期由主程序持有，插件可保存指针但不得在 onStop 之后使用
 - 回调签名统一为 `const Context&`：插件无法替换指针（避免污染其他插件）；但指针指向的对象**共享可变**，插件对其内容的修改会影响其他插件（有意取舍）
 - 运行中切换场景 = 修改 Context 里的指针；PluginHost 持有 Context 引用，插件下次回调自动看到新值
-- Context 尚无资源管理器（AssetManager/ResourceManager）：资源系统上线时在此加字段，否则插件无法加载资源
-- 字段膨胀预警：超过 10 个字段时考虑分组（GfxContext / InputContext 等），v3 不做
+- Context 没有 AssetManager 字段：资源由主程序加载后经组件/共享数据交给插件，避免插件绕过应用自己的资产管理
+- 字段膨胀预警：超过 10 个字段时考虑分组（GfxContext / InputContext 等），当前 7 个，不动
 
 ## 生命周期与异常约定
 
@@ -64,7 +64,7 @@ onUpdate(ctx,dt) 每帧；抛异常 → 捕获记录，不中断循环
 onStop(ctx)     逆序调用；抛异常 → 捕获记录
 ```
 
-**onStart / onStop 不是构造/析构的配对语义**：onStart 抛异常时不会收到 onStop。资源在构造函数获取（RAII），onStart 只做"启动后动作"。onStop 期间其他插件可能已停止，不得依赖其存活。
+**onStart / onStop 不是构造/析构的配对语义**：onStart 抛异常时不会收到 onStop。资源在构造函数获取（RAII），onStart 只做"启动后动作"。onStop 期间其他插件已经停止，不得依赖其存活。
 
 ### PluginHost 语义（实现约定）
 
@@ -114,7 +114,7 @@ target_link_libraries(ow_first_person PRIVATE ow_plugin_hello)
 使用方式（PluginHost 可选；不想用就手动 `Registry::createAll()` 接线）：
 
 ```cpp
-ow::plugin::Context context{.scene = &scene, .input = &input};  // 按需填
+ow::plugin::Context context{.scene = &scene, .input = &input};  // 只填用到的字段
 ow::plugin::PluginHost host(context);
 host.start();
 while (running) {
@@ -128,22 +128,25 @@ host.stop();  // 析构时也会尽力 stop
 
 - **SIOF**：Registry 存储必须是函数内静态（Meyers singleton），禁止 `static inline` 成员——跨 TU 静态初始化期访问安全
 - **实例化时机**：createAll 按名称字典序执行构造函数，必须在引擎基础设施（Vulkan、窗口、场景等）就绪之后调用；插件构造函数不得依赖其他插件
-- **析构顺序**：onStop 逆序调用后 vector 逆序析构，与 onStop 顺序一致；模块析构时其他插件可能已析构
+- **析构顺序**：onStop 逆序调用后 vector 逆序析构，与 onStop 顺序一致；模块析构时不要访问其他插件
 - **重名测试**：两个独立 TU 注册同名插件，链进同一测试可执行，断言恰好一个实例化成功且 WARN 可见
 
 ## 验证
 
 - `tests/test_plugin`：注册表（名称序、重名拒绝、registeredNames）、生命周期（顺序/逆序/幂等 start）、onStart 异常不触发 onStop
 - `examples/plugins/hello_plugin` 链入测试可执行，验证"链接即安装"链路与 Context 访问
+- 内置插件各有测试：`test_physics_plugin`、`test_water_plugin`、`test_physics_extensions`、`test_water_interaction`
+- `tests/test_render_styles` 验证 render_pbr / render_npr 的像素输出
 - ctest 全绿；重名 WARN 与 hello 生命周期日志在测试输出可见
 
 ## 演进方向（不排期）
 
 运行期加载（编辑器扫目录/用户 Mod）：引擎 SHARED 化 + dlopen + 稳定入口；`Module`/`Context`/`Registry` 接口原样复用，仅在前端加加载器。
 
-## 实施步骤
+## 落地清单
 
 1. `include/ow/plugin/plugin.hpp`（Context/Module/Registry/PluginHost/OW_PLUGIN）+ `src/plugin/registry.cpp`
 2. `examples/plugins/hello_plugin/`
-3. `tests/test_plugin*.cpp`（含双 TU 重名 fixture）
-4. CMake + ctest 验证，更新文档状态
+3. `tests/test_plugin.cpp`（含双 TU 重名 fixture）
+4. 内置插件目录：`plugins/{physics,physics_joints,physics_sensor,physics_character,spin,water,render_pbr,render_npr}`
+5. CMake 安装（OBJECT 库链接到示例）与 ctest 验证
