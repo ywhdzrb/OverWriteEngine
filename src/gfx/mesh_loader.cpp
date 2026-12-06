@@ -24,8 +24,7 @@
 #include <glm/gtc/quaternion.hpp>
 #include <glm/gtc/type_ptr.hpp>
 
-#include <stb_image.h>
-
+#include "ow/gfx/image_decode.hpp"
 #include "ow/log.hpp"
 
 // OBJ
@@ -214,17 +213,21 @@ std::vector<SubMeshData> loadGltfParts(std::string_view path) {
     };
 
     const std::string base_dir = std::filesystem::path(file_path).parent_path().string();
-    std::unordered_map<const cgltf_image*, std::shared_ptr<ModelImage>> image_cache;
+    std::unordered_map<const cgltf_image*,
+                       std::pair<std::shared_ptr<ModelImage>, std::shared_ptr<ModelImage>>>
+        image_cache;
 
-    // 贴图：GLB 内嵌 buffer_view 或外部 URI；解码为 RGBA8（不翻转，v=0 顶部）
-    const std::function<std::shared_ptr<ModelImage>(const cgltf_image*)> load_image =
-        [&](const cgltf_image* image) -> std::shared_ptr<ModelImage> {
+    // 贴图：GLB 内嵌 buffer_view 或外部 URI；EXR 解码为线性 Rgba16Float，其余 RGBA8
+    // 同一图像可能分别按颜色/法线用途加载，缓存按用途分开
+    const std::function<std::shared_ptr<ModelImage>(const cgltf_image*, bool)> load_image =
+        [&](const cgltf_image* image, bool normal_map) -> std::shared_ptr<ModelImage> {
         if (image == nullptr) {
             return nullptr;
         }
-        const auto cached = image_cache.find(image);
-        if (cached != image_cache.end()) {
-            return cached->second;
+        auto& cache_slot = image_cache[image];
+        std::shared_ptr<ModelImage>& cached = normal_map ? cache_slot.second : cache_slot.first;
+        if (cached != nullptr) {
+            return cached;
         }
 
         const unsigned char* encoded = nullptr;
@@ -259,24 +262,15 @@ std::vector<SubMeshData> loadGltfParts(std::string_view path) {
             return nullptr;
         }
 
-        int width = 0;
-        int height = 0;
-        int channels = 0;
-        unsigned char* pixels =
-            stbi_load_from_memory(encoded, encoded_size, &width, &height, &channels, 4);
-        if (pixels == nullptr) {
-            OW_LOG_WARN("贴图解码失败：{}（{}）", path, stbi_failure_reason());
+        const auto decoded = decodeImageMemory(
+            std::span<const std::byte>(reinterpret_cast<const std::byte*>(encoded),
+                                       static_cast<std::size_t>(encoded_size)),
+            normal_map);
+        if (decoded == nullptr) {
+            OW_LOG_WARN("贴图解码失败：{}", path);
             return nullptr;
         }
-        auto decoded = std::make_shared<ModelImage>();
-        decoded->width_ = static_cast<std::uint32_t>(width);
-        decoded->height_ = static_cast<std::uint32_t>(height);
-        const std::size_t size =
-            static_cast<std::size_t>(width) * static_cast<std::size_t>(height) * 4U;
-        decoded->pixels_.resize(size);
-        std::memcpy(decoded->pixels_.data(), pixels, size);
-        stbi_image_free(pixels);
-        image_cache.emplace(image, decoded);
+        cached = decoded;
         return decoded;
     };
 
@@ -297,21 +291,21 @@ std::vector<SubMeshData> loadGltfParts(std::string_view path) {
             result.alpha_cutoff_ = material->alpha_cutoff;
         }
         if (pbr.base_color_texture.texture != nullptr) {
-            result.albedo_image_ = load_image(pbr.base_color_texture.texture->image);
+            result.albedo_image_ = load_image(pbr.base_color_texture.texture->image, false);
         }
         // 切线空间法线贴图（线性；缺失时渲染器用平面法线回退）
         if (material->normal_texture.texture != nullptr) {
-            result.normal_image_ = load_image(material->normal_texture.texture->image);
+            result.normal_image_ = load_image(material->normal_texture.texture->image, true);
         }
         // glTF metallic-roughness：G=roughness、B=metallic（线性）；R 通道留给 AO
         if (pbr.metallic_roughness_texture.texture != nullptr) {
             result.metallic_roughness_image_ =
-                load_image(pbr.metallic_roughness_texture.texture->image);
+                load_image(pbr.metallic_roughness_texture.texture->image, false);
         }
         // 环境光遮蔽贴图（R 通道；glTF occlusionTexture）
         if (material->occlusion_texture.texture != nullptr) {
             result.occlusion_image_ =
-                load_image(material->occlusion_texture.texture->image);
+                load_image(material->occlusion_texture.texture->image, false);
         }
         // 自发光颜色因子；KHR_materials_emissive_strength 直接折叠进因子，
         // 引擎没有单独的自发光强度参数（贴图与因子在 glTF 中是相乘关系）。
@@ -321,7 +315,7 @@ std::vector<SubMeshData> loadGltfParts(std::string_view path) {
             result.emissive_color_ *= material->emissive_strength.emissive_strength;
         }
         if (material->emissive_texture.texture != nullptr) {
-            result.emissive_image_ = load_image(material->emissive_texture.texture->image);
+            result.emissive_image_ = load_image(material->emissive_texture.texture->image, false);
         }
         return result;
     };

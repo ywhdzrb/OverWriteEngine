@@ -24,7 +24,9 @@
   水面网格每 2 个固定子步重建一次；水体不参与场景序列化
 - 纹理：默认 2K 上限 + CPU box 降采样（sRGB 在线性空间平均）；BC7 已接入
   （`setCompressionEnabled`，CPU 编码 + 多 mip 上传），编码在主线程同步执行，
-  2K 图逐块压缩会明显拉长加载时间；KTX2 容器未接；HDR 超过 4K 会降采样。分块流送每上传一张贴图主动让出
+  2K 图逐块压缩会明显拉长加载时间；EXR 由 tinyexr 解码为线性 `Rgba16Float`
+  （法线 EXR 按 `[-1,1]` 映射到 `[0,1]`），半浮点纹理不参与 BC7 和 2K 降采样；
+  KTX2 容器未接；HDR 超过 4K 会降采样。分块流送每上传一张贴图主动让出
   一次，但单张 2K 贴图的 CPU/GPU 上传仍可能超过 2ms 预算，极端 8K 贴图仍需离线降采样
 - LOD：alpha 卡片模式按 island 面积整块丢弃叶片；更远距离可用 billboard impostor，
   但 impostor 贴图需要外部工具生成，billboard 不投影、不参与 SDF；QEM 对非均匀密度

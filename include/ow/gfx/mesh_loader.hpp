@@ -9,6 +9,7 @@
 
 #pragma once
 
+#include <cstddef>
 #include <cstdint>
 #include <memory>
 #include <string>
@@ -29,11 +30,18 @@ struct MeshData {
     std::vector<std::uint32_t> indices_;
 };
 
-// 模型贴图（RGBA8，行优先，v=0 对应图片顶部；由调用方上传为 sRGB 纹理）
+// 模型贴图（行优先，v=0 对应图片顶部）。Rgba8 用于 PNG/JPG；EXR 解码为
+// 线性 Rgba16Float（每像素 4 个 half，共 8 字节）。
+enum class ModelImageFormat {
+    Rgba8,
+    Rgba16Float,
+};
+
 struct ModelImage {
     std::vector<std::byte> pixels_;
     std::uint32_t width_ = 0;
     std::uint32_t height_ = 0;
+    ModelImageFormat format_ = ModelImageFormat::Rgba8;
 };
 
 // glTF 材质（PBR metallic/roughness；读取 base color / normal / ORM / AO / emissive）

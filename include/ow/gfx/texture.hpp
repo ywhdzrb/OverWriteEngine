@@ -27,19 +27,24 @@ public:
 
     // 从图片文件加载（PNG/JPG 等 stb 支持的格式）；失败抛 std::runtime_error。
     // srgb = true 用于颜色贴图（采样时硬件解码到线性）；法线/遮罩用 false。
+    // 从文件加载（stb_image 的 PNG/JPG 等，或 tinyexr 的 EXR）。
+    // EXR 解码为线性 Rgba16Float；normal_map=true 时把 EXR 法线的 [-1,1] 映射到 [0,1]。
     [[nodiscard]] static std::shared_ptr<Texture> load(rhi::Device& device,
-                                                       std::string_view path, bool srgb = true);
+                                                       std::string_view path, bool srgb = true,
+                                                       bool normal_map = false);
     // 单色纹理（默认材质/程序化占位用）
     [[nodiscard]] static std::shared_ptr<Texture> createSolid(rhi::Device& device,
                                                               const glm::vec4& color,
                                                               bool srgb = true);
-    // 从已解码的 RGBA8 像素创建（异步加载的完成回调里用）
+    // 从已解码的像素创建（RGBA8 4 字节/像素，或 Rgba16Float 8 字节/像素）
     [[nodiscard]] static std::shared_ptr<Texture> create(rhi::Device& device,
                                                          std::span<const std::byte> pixels,
                                                          std::uint32_t width,
                                                          std::uint32_t height,
                                                          bool srgb = true,
-                                                         float anisotropy = 8.0f);
+                                                         float anisotropy = 8.0f,
+                                                         rhi::TextureFormat format =
+                                                             rhi::TextureFormat::Rgba8Unorm);
 
     // BC7 压缩纹理：CPU 生成完整 mip 链并逐级压缩，上传多 mip。
     // perceptual 用于 sRGB 颜色贴图；法线/ORM 用线性权重。

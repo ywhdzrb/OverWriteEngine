@@ -1,4 +1,5 @@
-// 纹理加载实现：stb_image 解码 → RGBA8 → RHI 纹理上传。
+// 纹理加载/创建实现：图像解码在 image_decode（stb_image/tinyexr），此处负责
+// RGBA8/半浮点纹理、尺寸上限、sRGB 降采样与 BC7 压缩。
 
 #include "ow/gfx/texture.hpp"
 
@@ -17,9 +18,7 @@
 
 #include <bc7enc.h>
 
-#define STB_IMAGE_IMPLEMENTATION
-#include <stb_image.h>
-
+#include "ow/gfx/image_decode.hpp"
 #include "ow/log.hpp"
 
 namespace ow::gfx {
@@ -159,28 +158,16 @@ Texture::Texture(std::unique_ptr<rhi::Texture> texture) : texture_(std::move(tex
 
 Texture::~Texture() = default;
 
-std::shared_ptr<Texture> Texture::load(rhi::Device& device, std::string_view path, bool srgb) {
-    int width = 0;
-    int height = 0;
-    int channels = 0;
-    // 不垂直翻转：纹理坐标约定 v=0 对应图片首行（顶部），OBJ 的 UV 在加载时已翻转
-    unsigned char* pixels = stbi_load(std::string(path).c_str(), &width, &height, &channels,
-                                      STBI_rgb_alpha);
-    if (pixels == nullptr) {
+std::shared_ptr<Texture> Texture::load(rhi::Device& device, std::string_view path, bool srgb,
+                                       bool normal_map) {
+    const std::shared_ptr<ModelImage> image = loadImageFile(path, normal_map);
+    if (image == nullptr) {
         throw std::runtime_error(
-            std::format("图片加载失败：{}（{}）", path, stbi_failure_reason()));
+            std::format("图片加载失败：{}（格式不支持或文件损坏）", path));
     }
-
-    const std::size_t byte_count = static_cast<std::size_t>(width) *
-                                   static_cast<std::size_t>(height) * 4U;
-    std::vector<std::byte> data(byte_count);
-    std::memcpy(data.data(), pixels, byte_count);
-    stbi_image_free(pixels);
-
-    OW_LOG_INFO("纹理已加载：{}（{}x{}，{} 通道 → RGBA8{})", path, width, height, channels,
-                srgb ? " sRGB" : "");
-    return create(device, data, static_cast<std::uint32_t>(width),
-                  static_cast<std::uint32_t>(height), srgb);
+    OW_LOG_INFO("纹理已加载：{}（{}x{}，{}）", path, image->width_, image->height_,
+                image->format_ == ModelImageFormat::Rgba16Float ? "RGBA16F" : "RGBA8");
+    return createTextureFromImage(device, *image, srgb);
 }
 
 std::shared_ptr<Texture> Texture::createSolid(rhi::Device& device, const glm::vec4& color,
@@ -201,17 +188,20 @@ std::shared_ptr<Texture> Texture::createSolid(rhi::Device& device, const glm::ve
 
 std::shared_ptr<Texture> Texture::create(rhi::Device& device, std::span<const std::byte> pixels,
                                          std::uint32_t width, std::uint32_t height, bool srgb,
-                                         float anisotropy) {
-    if (pixels.size() != static_cast<std::size_t>(width) * height * 4U) {
+                                         float anisotropy, rhi::TextureFormat format) {
+    const bool float_format = format == rhi::TextureFormat::Rgba16Float;
+    const std::uint32_t bytes_per_pixel = float_format ? 8U : 4U;
+    if (pixels.size() != static_cast<std::size_t>(width) * height * bytes_per_pixel) {
         throw std::runtime_error("纹理像素数量与尺寸不匹配");
     }
-    if (compressionEnabled() && std::max(width, height) >= 1024U) {
+    // BC7 与尺寸降采样只处理 RGBA8；半浮点保持原始尺寸/精度
+    if (!float_format && compressionEnabled() && std::max(width, height) >= 1024U) {
         return createCompressed(device, pixels, width, height, srgb, srgb);
     }
     std::uint32_t target_width = width;
     std::uint32_t target_height = height;
     const std::uint32_t limit = maxDimension();
-    if (limit > 0 && std::max(width, height) > limit) {
+    if (!float_format && limit > 0 && std::max(width, height) > limit) {
         const float scale = static_cast<float>(limit) / static_cast<float>(
                                                        std::max(width, height));
         target_width = std::max(1U, static_cast<std::uint32_t>(width * scale));
@@ -225,7 +215,11 @@ std::shared_ptr<Texture> Texture::create(rhi::Device& device, std::span<const st
     }
     rhi::TextureDesc desc{};
     desc.size_ = {target_width, target_height};
-    desc.format_ = srgb ? rhi::TextureFormat::Rgba8Srgb : rhi::TextureFormat::Rgba8Unorm;
+    // EXR 是线性数据，不能用 sRGB 格式；RGBA8 按调用方语义选择
+    desc.format_ = float_format
+                       ? rhi::TextureFormat::Rgba16Float
+                       : (srgb ? rhi::TextureFormat::Rgba8Srgb
+                               : rhi::TextureFormat::Rgba8Unorm);
     desc.pixels_ = source;
     desc.generateMipmaps_ = true;
     desc.anisotropy_ = std::max(1.0f, anisotropy);

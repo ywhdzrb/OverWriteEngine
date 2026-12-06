@@ -21,6 +21,7 @@ set(CMAKE_CXX_SCAN_FOR_MODULES OFF)
 find_package(Vulkan REQUIRED)
 find_package(SDL3 REQUIRED CONFIG)
 find_package(glm REQUIRED)
+find_package(ZLIB REQUIRED)
 
 # Jolt Physics（vendored 源码，v5.6.0；仅保留 Jolt/ 与 Build/）
 # 关闭 -Werror、LTO 与 GPU compute 后端，避免污染主工程构建配置
@@ -130,6 +131,7 @@ add_library(ow_engine STATIC
     src/gfx/fbx_skeletal_model.cpp
     src/gfx/mesh_component.cpp
     src/gfx/texture.cpp
+    src/gfx/image_decode.cpp
     src/gfx/environment.cpp
     src/gfx/post_process.cpp
     src/gfx/mesh_batcher.cpp
@@ -150,6 +152,7 @@ target_include_directories(ow_engine
     PUBLIC third_party
     PUBLIC third_party/lua-src/src
     PUBLIC third_party/sol2/include
+    PUBLIC third_party/tinyexr
     PRIVATE third_party/stb third_party/tinyobj third_party/miniaudio third_party/cgltf
             third_party/ufbx
 )
@@ -178,6 +181,7 @@ target_link_libraries(ow_engine PUBLIC
     ufbx
     meshoptimizer
     bc7enc
+    ZLIB::ZLIB
     ${CMAKE_DL_LIBS}
     pthread
     m
@@ -1011,4 +1015,12 @@ if(BUILD_TESTING)
     target_compile_definitions(test_mesh_loading PRIVATE
         OW_ASSET_DIR="${CMAKE_CURRENT_SOURCE_DIR}/examples/assets")
     ow_test(test_mesh_loading test_mesh_loading)
+
+    # EXR 解码：运行时生成 [-1,1] 法线 EXR，验证 Rgba16Float 与 [0,1] 编码
+    add_executable(test_exr_texture tests/test_exr_texture.cpp)
+    target_link_libraries(test_exr_texture PRIVATE ow_engine)
+    target_compile_options(test_exr_texture PRIVATE ${OW_WARNINGS})
+    target_compile_definitions(test_exr_texture PRIVATE
+        OW_ASSET_DIR="${CMAKE_CURRENT_SOURCE_DIR}/tests/assets")
+    ow_test(test_exr_texture test_exr_texture)
 endif()

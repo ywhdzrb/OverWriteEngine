@@ -5,6 +5,7 @@
 #include "ow/gfx/material.hpp"
 #include "ow/gfx/mesh.hpp"
 #include "ow/gfx/mesh_loader.hpp"
+#include "ow/gfx/image_decode.hpp"
 #include "ow/gfx/texture.hpp"
 #include "ow/gfx/streamed_mesh_pool.hpp"
 
@@ -471,9 +472,8 @@ void SceneStreamer::submitPrepare(std::size_t index) {
                                                 image->pixels_.empty()) {
                                                 return false;
                                             }
-                                            target = Texture::create(
-                                                *primitive_device, image->pixels_, image->width_,
-                                                image->height_, srgb);
+                                            target = createTextureFromImage(
+                                                *primitive_device, *image, srgb);
                                             assets.add<Texture>(material_name + suffix, target);
                                             return true;
                                         };
@@ -520,7 +520,9 @@ void SceneStreamer::submitPrepare(std::size_t index) {
                                     if (state->model_material_ && source != nullptr &&
                                         source->emissive_image_ != nullptr) {
                                         const ModelImage& image = *source->emissive_image_;
-                                        const std::size_t pixels = image.pixels_.size() / 4;
+                                        const std::size_t pixels = static_cast<std::size_t>(
+                                                                      image.width_) *
+                                                                  image.height_;
                                         glm::vec3 average{0.0f};
                                         if (pixels > 0) {
                                             // 只采样最多 64K 个像素做 SDF 代表色，
@@ -531,11 +533,14 @@ void SceneStreamer::submitPrepare(std::size_t index) {
                                             double green = 0.0;
                                             double blue = 0.0;
                                             std::size_t sampled = 0;
-                                            for (std::size_t p = 0;
-                                                 p < image.pixels_.size(); p += 4 * step) {
-                                                red += std::to_integer<int>(image.pixels_[p]);
-                                                green += std::to_integer<int>(image.pixels_[p + 1]);
-                                                blue += std::to_integer<int>(image.pixels_[p + 2]);
+                                            for (std::size_t p = 0; p < pixels; p += step) {
+                                                const auto rgba = imagePixel8(
+                                                    image,
+                                                    static_cast<std::uint32_t>(p % image.width_),
+                                                    static_cast<std::uint32_t>(p / image.width_));
+                                                red += rgba[0];
+                                                green += rgba[1];
+                                                blue += rgba[2];
                                                 ++sampled;
                                             }
                                             const double scale =

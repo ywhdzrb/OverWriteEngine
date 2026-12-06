@@ -45,12 +45,14 @@ auto white  = ow::gfx::Texture::createSolid(device, {1, 1, 1, 1});
 
 | 工厂 | 说明 |
 | --- | --- |
-| `load(device, path, srgb=true)` | stb 支持的格式；失败抛 `runtime_error` |
+| `load(device, path, srgb=true, normal_map=false)` | stb 支持的格式 + EXR（tinyexr）；失败抛 `runtime_error` |
 | `createSolid(device, color, srgb=true)` | 单色纹理 |
-| `create(device, pixels, w, h, srgb=true)` | 从 RGBA8 像素创建，异步加载回调里用 |
+| `create(device, pixels, w, h, srgb=true, anisotropy=8, format=Rgba8Unorm)` | 从 RGBA8 或 Rgba16Float 像素创建，异步加载回调里用 |
 | `createCompressed(device, pixels, w, h, srgb, perceptual)` | CPU 生成完整 mip 链并逐级 BC7 压缩，上传多 mip |
 
 `rhiTexture()` 拿底层纹理，`size()` 拿尺寸。颜色贴图 `srgb=true`，法线/AO/ORM 用 `false`。纹理随 `shared_ptr` 共享，必须在 Device 之前析构。
+
+EXR：`load` 按文件魔数识别 OpenEXR，解码为线性 `Rgba16Float`（半浮点，不参与 BC7 和 2K 降采样）。法线 EXR 需传 `normal_map=true`，解码时把 `[-1,1]` 映射到 `[0,1]`，与 PNG 法线的 shader 编码一致；模型加载路径会自动对 `normalTexture` 这么做。
 
 显存控制：`Texture::setMaxDimension(2048)` 设置 2D 纹理上限（默认 2048），超出的贴图在 CPU 做 box 降采样，4K 贴图的显存/带宽降为 1/4；`0` 表示不限制。模型贴图默认 8x 各向异性过滤，采样器状态可在 `rhi::TextureDesc` 的 `address_u_/v_/w_` 与 `anisotropy_` 里覆盖。
 

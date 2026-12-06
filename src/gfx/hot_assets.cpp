@@ -4,7 +4,6 @@
 
 #include <cstddef>
 #include <cstdint>
-#include <cstring>
 #include <exception>
 #include <format>
 #include <memory>
@@ -12,8 +11,7 @@
 #include <utility>
 #include <vector>
 
-#include <stb_image.h>
-
+#include "ow/gfx/image_decode.hpp"
 #include "ow/gfx/mesh.hpp"
 #include "ow/gfx/mesh_loader.hpp"
 #include "ow/gfx/skinned_model.hpp"
@@ -21,33 +19,6 @@
 #include "ow/log.hpp"
 
 namespace ow::gfx {
-namespace {
-
-struct DecodedImage {
-    std::vector<std::byte> pixels_;
-    std::uint32_t width_ = 0;
-    std::uint32_t height_ = 0;
-};
-
-DecodedImage decodeImage(const std::string& path) {
-    int width = 0;
-    int height = 0;
-    int channels = 0;
-    unsigned char* pixels = stbi_load(path.c_str(), &width, &height, &channels, STBI_rgb_alpha);
-    if (pixels == nullptr) {
-        throw std::runtime_error(
-            std::format("图片解码失败：{}（{}）", path, stbi_failure_reason()));
-    }
-    DecodedImage image;
-    image.width_ = static_cast<std::uint32_t>(width);
-    image.height_ = static_cast<std::uint32_t>(height);
-    image.pixels_.resize(static_cast<std::size_t>(width) * static_cast<std::size_t>(height) * 4U);
-    std::memcpy(image.pixels_.data(), pixels, image.pixels_.size());
-    stbi_image_free(pixels);
-    return image;
-}
-
-} // namespace
 
 void watchTexture(asset::HotReloader& reloader, rhi::Device& device,
                   asset::AssetManager& assets, std::string name, std::string path, bool srgb,
@@ -56,14 +27,17 @@ void watchTexture(asset::HotReloader& reloader, rhi::Device& device,
     reloader.watch(
         std::move(path),
         [watch_path]() -> std::shared_ptr<void> {
-            return std::make_shared<DecodedImage>(decodeImage(watch_path));
+            auto image = loadImageFile(watch_path);
+            if (image == nullptr) {
+                throw std::runtime_error(std::format("图片解码失败：{}", watch_path));
+            }
+            return image;
         },
         [&device, &assets, name = std::move(name), srgb, on_reload = std::move(on_reload),
          watch_path](std::shared_ptr<void> result) mutable {
-            const auto image = std::static_pointer_cast<DecodedImage>(result);
+            const auto image = std::static_pointer_cast<ModelImage>(result);
             try {
-                auto texture = Texture::create(device, image->pixels_, image->width_,
-                                               image->height_, srgb);
+                auto texture = createTextureFromImage(device, *image, srgb);
                 assets.add(name, texture);
                 if (on_reload) {
                     on_reload(texture);

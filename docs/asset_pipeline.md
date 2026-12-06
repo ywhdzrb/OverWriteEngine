@@ -19,6 +19,10 @@ Blender 里手工减面或手工拼 ORM。
 `KHR_materials_emissive_strength` 会乘进 `emissive_color_`。场景流送路径会自动
 上传全部五类贴图；自定义加载代码按同一映射上传即可。
 
+EXR 贴图由 tinyexr 解码：颜色/数据贴图保持线性 `Rgba16Float`，法线贴图在解码时
+把 `[-1,1]` 映射到 `[0,1]`（与 PNG 法线相同的 shader 编码），不需要改材质。
+半浮点贴图不参与 2K 上限降采样和 BC7 压缩。
+
 ## Poly Haven：分离贴图合成 ORM
 
 Poly Haven 材质通常提供 `diff / nor_gl / rough / disp` 分离贴图，而 glTF 的

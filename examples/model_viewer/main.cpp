@@ -10,6 +10,7 @@
 #include <ow/gfx/mesh.hpp>
 #include <ow/gfx/mesh_component.hpp>
 #include <ow/gfx/mesh_loader.hpp>
+#include <ow/gfx/image_decode.hpp>
 #include <ow/gfx/platform.hpp>
 #include <ow/gfx/renderer.hpp>
 #include <ow/gfx/texture.hpp>
@@ -222,8 +223,7 @@ int main(int argc, char** argv) {
                     if (cached != texture_cache.end()) {
                         material->albedo_ = cached->second;
                     } else {
-                        auto texture = ow::gfx::Texture::create(
-                            *device, image->pixels_, image->width_, image->height_, true);
+                        auto texture = createTextureFromImage(*device, *image, true);
                         texture_cache.emplace(image, texture);
                         material->albedo_ = texture;
                         ++texture_count;
@@ -236,8 +236,7 @@ int main(int argc, char** argv) {
                     if (cached != texture_cache.end()) {
                         material->normal_ = cached->second;
                     } else {
-                        auto texture = ow::gfx::Texture::create(
-                            *device, image->pixels_, image->width_, image->height_, false);
+                        auto texture = createTextureFromImage(*device, *image, false);
                         texture_cache.emplace(image, texture);
                         material->normal_ = texture;
                         ++texture_count;
@@ -251,8 +250,7 @@ int main(int argc, char** argv) {
                     if (cached != texture_cache.end()) {
                         material->metallic_roughness_ = cached->second;
                     } else {
-                        auto texture = ow::gfx::Texture::create(
-                            *device, image->pixels_, image->width_, image->height_, false);
+                        auto texture = createTextureFromImage(*device, *image, false);
                         texture_cache.emplace(image, texture);
                         material->metallic_roughness_ = texture;
                         ++texture_count;
@@ -265,8 +263,7 @@ int main(int argc, char** argv) {
                     if (cached != texture_cache.end()) {
                         material->occlusion_ = cached->second;
                     } else {
-                        auto texture = ow::gfx::Texture::create(
-                            *device, image->pixels_, image->width_, image->height_, false);
+                        auto texture = createTextureFromImage(*device, *image, false);
                         texture_cache.emplace(image, texture);
                         material->occlusion_ = texture;
                         ++texture_count;
@@ -280,15 +277,15 @@ int main(int argc, char** argv) {
                     if (cached != texture_cache.end()) {
                         material->emissive_ = cached->second;
                     } else {
-                        auto texture = ow::gfx::Texture::create(
-                            *device, image->pixels_, image->width_, image->height_, true);
+                        auto texture = createTextureFromImage(*device, *image, true);
                         texture_cache.emplace(image, texture);
                         material->emissive_ = texture;
                         ++texture_count;
                     }
                     material->emissive_factor_ = part.material_.emissive_color_;
                     // SDF/GI 代表色：贴图平均色 × 因子（近似，纹理过大时逐像素扫描）
-                    const std::size_t pixel_count = image->pixels_.size() / 4;
+                    const std::size_t pixel_count =
+                        static_cast<std::size_t>(image->width_) * image->height_;
                     if (pixel_count > 0) {
                         // SDF 代表色最多采样 64K 像素，避免 4K 贴图逐像素扫描
                         const std::size_t step =
@@ -297,10 +294,13 @@ int main(int argc, char** argv) {
                         double green = 0.0;
                         double blue = 0.0;
                         std::size_t sampled = 0;
-                        for (std::size_t p = 0; p < image->pixels_.size(); p += 4 * step) {
-                            red += std::to_integer<int>(image->pixels_[p]);
-                            green += std::to_integer<int>(image->pixels_[p + 1]);
-                            blue += std::to_integer<int>(image->pixels_[p + 2]);
+                        for (std::size_t p = 0; p < pixel_count; p += step) {
+                            const auto rgba = imagePixel8(
+                                *image, static_cast<std::uint32_t>(p % image->width_),
+                                static_cast<std::uint32_t>(p / image->width_));
+                            red += rgba[0];
+                            green += rgba[1];
+                            blue += rgba[2];
                             ++sampled;
                         }
                         const double scale =

@@ -29,9 +29,9 @@
 
 #include <glm/gtc/matrix_transform.hpp>
 
-#include <stb_image.h>
 #include <ufbx.h>
 
+#include "ow/gfx/image_decode.hpp"
 #include "ow/log.hpp"
 
 namespace ow::gfx {
@@ -84,12 +84,14 @@ void decomposeTrs(const glm::mat4& matrix, glm::vec3& translation, glm::quat& ro
     rotation = glm::normalize(glm::quat_cast(basis));
 }
 
-// 从 ufbx 纹理提取 RGBA8 像素：优先内嵌 content，其次 texture_files 缓存，
+// 从 ufbx 纹理提取像素：优先内嵌 content，其次 texture_files 缓存，
 // 最后按候选路径读外部文件（file.filename 是 ufbx 按 FBX 所在目录解析后的路径，
 // 手工/第三方 FBX 可能只写相对名，需要与模型目录拼接后再尝试）。
+// EXR 解码为 Rgba16Float，normal_map=true 时把 [-1,1] 法线映射到 [0,1]。
 std::shared_ptr<ModelImage> extractTexture(const ufbx_scene* scene,
                                            const ufbx_texture* texture,
-                                           std::string_view model_path) {
+                                           std::string_view model_path,
+                                           bool normal_map = false) {
     if (texture == nullptr) {
         return nullptr;
     }
@@ -161,22 +163,12 @@ std::shared_ptr<ModelImage> extractTexture(const ufbx_scene* scene,
         return nullptr;
     }
 
-    int width = 0;
-    int height = 0;
-    int channels = 0;
-    unsigned char* pixels = stbi_load_from_memory(data, static_cast<int>(size), &width,
-                                                  &height, &channels, STBI_rgb_alpha);
-    if (pixels == nullptr) {
-        OW_LOG_WARN("{}：贴图解码失败（{}）", kLogTag, stbi_failure_reason());
+    const auto image = decodeImageMemory(
+        std::span<const std::byte>(reinterpret_cast<const std::byte*>(data), size), normal_map);
+    if (image == nullptr) {
+        OW_LOG_WARN("{}：贴图解码失败（格式不支持或文件损坏）", kLogTag);
         return nullptr;
     }
-    auto image = std::make_shared<ModelImage>();
-    image->width_ = static_cast<std::uint32_t>(width);
-    image->height_ = static_cast<std::uint32_t>(height);
-    image->pixels_.resize(static_cast<std::size_t>(width) *
-                          static_cast<std::size_t>(height) * 4U);
-    std::memcpy(image->pixels_.data(), pixels, image->pixels_.size());
-    stbi_image_free(pixels);
     return image;
 }
 
@@ -204,11 +196,10 @@ std::shared_ptr<ModelImage> buildOrmImage(const std::shared_ptr<ModelImage>& rou
         const std::uint32_t sy =
             static_cast<std::uint32_t>(static_cast<std::uint64_t>(y) * texture->height_ /
                                        image->height_);
-        const std::size_t index =
-            (static_cast<std::size_t>(sy) * texture->width_ + sx) * 4U;
-        const int r = static_cast<int>(texture->pixels_[index]);
-        const int g = static_cast<int>(texture->pixels_[index + 1]);
-        const int b = static_cast<int>(texture->pixels_[index + 2]);
+        const std::array<std::uint8_t, 4> pixel = imagePixel8(*texture, sx, sy);
+        const int r = static_cast<int>(pixel[0]);
+        const int g = static_cast<int>(pixel[1]);
+        const int b = static_cast<int>(pixel[2]);
         return static_cast<std::uint8_t>((r + g + b) / 3);
     };
 
@@ -228,12 +219,13 @@ std::shared_ptr<ModelImage> buildOrmImage(const std::shared_ptr<ModelImage>& rou
 // 判断贴图是否彩色（通道差异明显）：彩色 roughness 图通常是打包的 ORM 贴图
 bool imageIsColorful(const ModelImage& image) noexcept {
     const std::size_t count = static_cast<std::size_t>(image.width_) * image.height_;
-    if (count == 0 || image.pixels_.size() < count * 4) {
+    if (count == 0) {
         return false;
     }
     const std::size_t step = std::max<std::size_t>(1, count / 512);
     for (std::size_t i = 0; i < count; i += step) {
-        const std::byte* pixel = image.pixels_.data() + i * 4;
+        const auto pixel = imagePixel8(image, static_cast<std::uint32_t>(i % image.width_),
+                                       static_cast<std::uint32_t>(i / image.width_));
         const int r = static_cast<int>(pixel[0]);
         const int g = static_cast<int>(pixel[1]);
         const int b = static_cast<int>(pixel[2]);
@@ -268,7 +260,7 @@ ModelMaterial readMaterial(const ufbx_scene* scene, const ufbx_material* materia
         // 有贴图时基色乘以贴图（FBX 常见语义：base_color 为因子）
     }
     if (material->fbx.normal_map.texture != nullptr) {
-        result.normal_image_ = extractTexture(scene, material->fbx.normal_map.texture, path);
+        result.normal_image_ = extractTexture(scene, material->fbx.normal_map.texture, path, true);
     }
     // 自发光：颜色因子与贴图（Blender FBX 导出可能为空——字段默认 0/空）
     if (material->fbx.emission_color.has_value) {

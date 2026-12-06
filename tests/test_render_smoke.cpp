@@ -13,6 +13,7 @@
 #include <ow/gfx/skinned_mesh.hpp>
 #include <ow/gfx/skinned_model.hpp>
 #include <ow/gfx/texture.hpp>
+#include <ow/gfx/image_decode.hpp>
 #include <ow/gfx/window.hpp>
 #include <ow/rhi/rhi.hpp>
 #include <ow/rhi/vulkan.hpp>
@@ -2153,6 +2154,36 @@ int main() {
             ow::gfx::Texture::setMaxDimension(saved_limit);
             std::printf("[OK] render_smoke 纹理上限：128x128 → %ux%u\n",
                         limited->size().width_, limited->size().height_);
+        }
+
+        // EXR/半浮点纹理：Rgba16Float 上传 + mip 生成 + 读回
+        {
+            std::vector<std::byte> half_pixels(8U * 8U * 8U);
+            const float source[4] = {0.5f, 0.25f, 1.0f, 1.0f};
+            for (std::size_t i = 0; i < 8U * 8U; ++i) {
+                for (std::size_t channel = 0; channel < 4U; ++channel) {
+                    const std::uint16_t half = ow::gfx::floatToHalf(source[channel]);
+                    const std::size_t offset = (i * 4U + channel) * 2U;
+                    half_pixels[offset] = static_cast<std::byte>(half & 0xFFU);
+                    half_pixels[offset + 1U] = static_cast<std::byte>((half >> 8U) & 0xFFU);
+                }
+            }
+            const auto hdr_texture = ow::gfx::Texture::create(
+                *device, half_pixels, 8, 8, false, 8.0f,
+                ow::rhi::TextureFormat::Rgba16Float);
+            check(hdr_texture->size().width_ == 8 && hdr_texture->size().height_ == 8,
+                  "Rgba16Float 纹理尺寸");
+            std::vector<std::byte> hdr_readback;
+            device->readTexture(hdr_texture->rhiTexture(), hdr_readback);
+            check(hdr_readback.size() == 8U * 8U * 8U, "Rgba16Float 读回字节数");
+            if (hdr_readback.size() >= 2U) {
+                const std::uint16_t half = static_cast<std::uint16_t>(
+                    std::to_integer<std::uint16_t>(hdr_readback[0]) |
+                    (std::to_integer<std::uint16_t>(hdr_readback[1]) << 8U));
+                check(std::abs(ow::gfx::halfToFloat(half) - 0.5f) < 0.01f,
+                      "Rgba16Float 读回值正确");
+            }
+            std::printf("[OK] render_smoke Rgba16Float：8x8 上传/读回\n");
         }
 
         // 阴影分辨率切换：重建 2x2 图集，再恢复默认

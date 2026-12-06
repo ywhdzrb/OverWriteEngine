@@ -176,6 +176,8 @@ VkFormat textureFormat(TextureFormat format) noexcept {
             return VK_FORMAT_R8G8B8A8_UNORM;
         case TextureFormat::Bgra8Srgb:
             return VK_FORMAT_B8G8R8A8_SRGB;
+        case TextureFormat::Rgba16Float:
+            return VK_FORMAT_R16G16B16A16_SFLOAT;
         case TextureFormat::Rgba32Float:
             return VK_FORMAT_R32G32B32A32_SFLOAT;
         case TextureFormat::Rg32Uint:
@@ -205,6 +207,8 @@ std::size_t vkFormatPixelBytes(VkFormat format) noexcept {
 
 std::uint32_t texturePixelBytes(TextureFormat format) noexcept {
     switch (format) {
+        case TextureFormat::Rgba16Float:
+            return 8U;
         case TextureFormat::Rgba32Float:
             return 16U;
         case TextureFormat::Rg32Uint:

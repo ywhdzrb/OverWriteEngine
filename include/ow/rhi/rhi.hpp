@@ -73,6 +73,7 @@ enum class TextureFormat {
     Rgba8Unorm,   // 线性数据（法线图、遮罩等）
     Rgba8Srgb,    // 颜色贴图：采样时硬件自动解码到线性空间
     Bgra8Srgb,    // 与离屏场景颜色一致的 cube 捕获目标
+    Rgba16Float,  // 线性半浮点（EXR 解码结果）
     Rgba32Float,  // HDR/环境贴图（每通道 float，线性）
     Rg32Uint,     // 可见性缓冲（32 位深度/ID + 备用通道）
     Bc7Unorm,     // BC7 压缩（线性；4x4 块，16 字节/块）
