@@ -139,6 +139,7 @@ add_library(ow_engine STATIC
     src/net/codec.cpp
     src/net/snapshot_buffer.cpp
     src/net/socket.cpp
+    src/net/reliable.cpp
     src/physics/terrain_collision.cpp
     src/gfx/environment.cpp
     src/gfx/post_process.cpp
@@ -607,6 +608,11 @@ if(BUILD_TESTING)
     target_link_libraries(test_prediction PRIVATE ow_engine)
     target_compile_options(test_prediction PRIVATE ${OW_WARNINGS})
     ow_test(test_prediction test_prediction)
+
+    add_executable(test_reliable tests/test_reliable.cpp)
+    target_link_libraries(test_reliable PRIVATE ow_engine)
+    target_compile_options(test_reliable PRIVATE ${OW_WARNINGS})
+    ow_test(test_reliable test_reliable)
 
     add_executable(test_transparent_sort tests/test_transparent_sort.cpp)
     target_link_libraries(test_transparent_sort PRIVATE ow_engine)

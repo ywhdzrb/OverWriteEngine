@@ -99,11 +99,41 @@ if (auto size = socket.receiveFrom(std::span(storage), from, /*timeout_ms=*/16))
 数据报被截断（返回缓冲区长度），调用方应使用 ≥65507 字节的缓冲。空数据报
 返回 `nullopt`。Linux/POSIX 实现，单线程收发包。
 
+## 可靠消息通道
+
+头文件：`ow/net/reliable.hpp`
+
+UDP 上的应用层可靠消息（输入/事件等小包；快照仍走非可靠 UDP）：
+
+```cpp
+ow::net::ReliableChannel channel;
+channel.enqueue(payload);
+for (const auto& packet : channel.poll(now_seconds)) {
+    sendDatagram(ow::net::encodeReliablePacket(packet));
+}
+// 收到数据报：
+auto packet = ow::net::decodeReliablePacket(bytes);
+auto messages = channel.receive(*packet);  // 本次按序可交付的消息
+```
+
+序号递增、ack 是累计确认点（`next_expected-1`），ack_bits 覆盖其后最多 32 个已收到的
+乱序包；超时重传（默认 0.2s/8 次）、重复抑制、乱序缓冲后按序投递。接收窗口限制为 32，
+超出窗口/缓冲满的包不缓存也不 ACK，由发送端重传；`poll` 同时产生新消息、重传和纯 ack 包。
+包是 22B 头 + payload；单包 payload 上限 1024 字节（发送和接收都检查）；pending 默认 64，
+超限后 `enqueue` 返回 false。没有拥塞控制/加密，也不适合大快照。
+
+失败语义：发送端某个缺口重试达到 `max_retries_` 后会丢弃并增加 `droppedCount()`，
+但接收端已经通过 ack_bits 确认/缓冲的高序号消息可能永远等不到该缺口；出现
+`droppedCount() > 0` 或确认存在不可恢复缺口时，应重建 `ReliableChannel` 并重新同步。
+接收窗口丢弃的包不单独计数。
+
 ## 限制
 
-- 没有可靠传输、重传、拥塞控制、加密或鉴权。
+- 可靠消息通道只覆盖小消息，没有拥塞控制、加密或鉴权；快照仍走不可靠的全量 UDP。
 - 有基础客户端预测/权威回滚重放（`PredictionBuffer`，pending 默认上限 256），
-  但没有服务器延迟补偿或回退命中判定。
+  但没有服务器延迟补偿或回退命中判定；可靠消息通道 `ReliableChannel` 提供
+  ack/重传/选择确认/按序投递（累计 ack + 32 位窗口，payload ≤1024B），
+  但无拥塞控制和加密。
 - 没有实体出生/销毁、所有权、增量/差分压缩；快照是全量。
 - 实体数上限 1488（一包不超过 IPv4 UDP 65507 字节）；更大的世界需要分片/可靠传输。
 - sequence 与 tick 都是 32 位不回绕；长时间会话需要上层复位/清空快照缓冲。
