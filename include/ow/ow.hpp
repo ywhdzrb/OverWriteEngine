@@ -15,6 +15,7 @@
 #include "ow/input.hpp"
 #include "ow/life.hpp"
 #include "ow/log.hpp"
+#include "ow/net.hpp"
 #include "ow/physics.hpp"
 #include "ow/plugin.hpp"
 #include "ow/rhi.hpp"

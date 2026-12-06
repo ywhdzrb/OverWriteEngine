@@ -136,6 +136,9 @@ add_library(ow_engine STATIC
     src/gfx/taa.cpp
     src/gfx/ssr.cpp
     src/gfx/terrain.cpp
+    src/net/codec.cpp
+    src/net/snapshot_buffer.cpp
+    src/net/socket.cpp
     src/gfx/environment.cpp
     src/gfx/post_process.cpp
     src/gfx/mesh_batcher.cpp
@@ -593,6 +596,11 @@ if(BUILD_TESTING)
     target_link_libraries(test_terrain PRIVATE ow_engine)
     target_compile_options(test_terrain PRIVATE ${OW_WARNINGS})
     ow_test(test_terrain test_terrain)
+
+    add_executable(test_net tests/test_net.cpp)
+    target_link_libraries(test_net PRIVATE ow_engine)
+    target_compile_options(test_net PRIVATE ${OW_WARNINGS})
+    ow_test(test_net test_net)
 
     add_executable(test_physics_shapes_joints tests/test_physics_shapes_joints.cpp)
     target_link_libraries(test_physics_shapes_joints PRIVATE ow_engine)
