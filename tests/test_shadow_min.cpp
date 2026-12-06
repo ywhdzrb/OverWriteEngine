@@ -9,6 +9,7 @@
 #include <ow/gfx/mesh.hpp>
 #include <ow/gfx/platform.hpp>
 #include <ow/gfx/shadow_cascade.hpp>
+#include <ow/gfx/texture.hpp>
 #include <ow/gfx/window.hpp>
 #include <ow/rhi/rhi.hpp>
 #include <ow/rhi/vulkan.hpp>
@@ -126,22 +127,32 @@ int main() {
         const std::vector<std::byte> debug_frag =
             readBinaryFile(std::string(OW_SHADER_DIR) + "/shadow_debug.frag.spv");
 
-        const ow::rhi::VertexAttribute position_attribute{
-            .location_ = 0,
-            .offset_ = static_cast<std::uint32_t>(offsetof(ow::gfx::Vertex, position_)),
-            .componentCount_ = 3};
+        const ow::rhi::VertexAttribute shadow_attributes[] = {
+            {.location_ = 0,
+             .offset_ = static_cast<std::uint32_t>(offsetof(ow::gfx::Vertex, position_)),
+             .componentCount_ = 3},
+            {.location_ = 2,
+             .offset_ = static_cast<std::uint32_t>(offsetof(ow::gfx::Vertex, uv_)),
+             .componentCount_ = 2},
+        };
         ow::rhi::PipelineDesc shadow_pipeline_desc{};
         shadow_pipeline_desc.vertexShader_ = shadow_vert;
         shadow_pipeline_desc.fragmentShader_ = shadow_frag;
         shadow_pipeline_desc.vertexLayout_ = {.stride_ = sizeof(ow::gfx::Vertex),
-                                              .attributes_ = std::span(&position_attribute, 1)};
+                                              .attributes_ = shadow_attributes};
         shadow_pipeline_desc.depthTest_ = true;
         shadow_pipeline_desc.depthWrite_ = true;
         shadow_pipeline_desc.cullBack_ = false;
         shadow_pipeline_desc.pushConstantSize_ = sizeof(ShadowPush);
+        shadow_pipeline_desc.texture_ = true;  // shadow.frag 做 alpha test
         shadow_pipeline_desc.color_attachment_ = false;
         shadow_pipeline_desc.sample_count_ = 1;
         const auto shadow_pipeline = device->createPipeline(shadow_pipeline_desc);
+        // 测试场景没有 alpha 材质：绑定白纹理，alpha test 永不裁剪
+        const auto shadow_white =
+            ow::gfx::Texture::createSolid(*device, glm::vec4(1.0f), false);
+        const auto shadow_cutoff =
+            ow::gfx::Texture::createSolid(*device, glm::vec4(0.5f), false);
 
         const ow::rhi::VertexAttribute main_attributes[] = {
             {.location_ = 0,
@@ -205,6 +216,10 @@ int main() {
             device->commandList().beginPass(shadow_pass);
             device->commandList().bindPipeline(*shadow_pipeline);
             device->commandList().bindUniformBuffer(*frame_ubo);
+            device->commandList().bindTexture(shadow_white->rhiTexture(),
+                                              ow::rhi::TextureSlot::Albedo);
+            device->commandList().bindTexture(shadow_cutoff->rhiTexture(),
+                                              ow::rhi::TextureSlot::Normal);
             for (const auto& [mesh, model] : {std::pair<ow::gfx::Mesh*, glm::mat4>{plane.get(), plane_model},
                                               std::pair<ow::gfx::Mesh*, glm::mat4>{cube.get(), cube_model}}) {
                 const ShadowPush push{light_vp, model};

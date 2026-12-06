@@ -53,6 +53,7 @@ namespace {
 struct Options {
     int frames = 0;
     bool validation = true;
+    bool compress_textures = false;
     std::string model_;  // 可选：自定义模型路径（自动居中/缩放到 3m 高）
 };
 
@@ -64,10 +65,13 @@ Options parseOptions(int argc, char** argv) {
             options.frames = std::atoi(argv[++i]);
         } else if (arg == "--no-validation") {
             options.validation = false;
+        } else if (arg == "--compress") {
+            options.compress_textures = true;
         } else if (arg == "--model" && i + 1 < argc) {
             options.model_ = argv[++i];
         } else if (arg == "--help") {
-            std::printf("用法：ow_model_viewer [--model PATH] [--frames N] [--no-validation]\n");
+            std::printf("用法：ow_model_viewer [--model PATH] [--frames N] [--no-validation] "
+                        "[--compress]\n");
             std::exit(0);
         }
     }
@@ -82,6 +86,9 @@ std::string assetPath(std::string_view relative) {
 
 int main(int argc, char** argv) {
     const Options options = parseOptions(argc, argv);
+    if (options.compress_textures) {
+        ow::gfx::Texture::setCompressionEnabled(true);
+    }
 
     ow::gfx::Platform platform;
     ow::gfx::Window window("OverWriteEngine 模型格式", 1280, 720);
@@ -192,6 +199,11 @@ int main(int argc, char** argv) {
         for (const ow::gfx::SubMeshData& part : parts) {
             std::shared_ptr<ow::gfx::Material> material = fallback;
             if (!part.material_.name_.empty() || part.material_.albedo_image_ != nullptr ||
+                part.material_.normal_image_ != nullptr ||
+                part.material_.metallic_roughness_image_ != nullptr ||
+                part.material_.emissive_image_ != nullptr ||
+                part.material_.emissive_color_ != glm::vec3(0.0f) ||
+                part.material_.alpha_blend_ ||
                 part.material_.base_color_ != glm::vec4(1.0f)) {
                 material = std::make_shared<ow::gfx::Material>();
                 material->shading_ = ow::gfx::ShadingModel::Pbr;
@@ -201,7 +213,8 @@ int main(int argc, char** argv) {
                 material->alpha_cutoff_ = part.material_.alpha_cutoff_;
                 material->double_sided_ = part.material_.double_sided_;
                 if (part.material_.alpha_blend_) {
-                    material->alpha_ = std::min(part.material_.base_color_.a, 0.999f);
+                    // 小于 1 才会进透明 pass；贴图 alpha 在着色器里再乘一次
+                    material->alpha_ = std::min(part.material_.base_color_.a, 0.99f);
                 }
                 if (part.material_.albedo_image_ != nullptr) {
                     const ow::gfx::ModelImage* image = part.material_.albedo_image_.get();
@@ -209,15 +222,39 @@ int main(int argc, char** argv) {
                     if (cached != texture_cache.end()) {
                         material->albedo_ = cached->second;
                     } else {
-                        ow::rhi::TextureDesc desc{};
-                        desc.size_ = {image->width_, image->height_};
-                        desc.format_ = ow::rhi::TextureFormat::Rgba8Srgb;
-                        desc.pixels_ = image->pixels_;
-                        desc.generateMipmaps_ = true;
-                        auto texture = std::make_shared<ow::gfx::Texture>(
-                            device->createTexture(desc));
+                        auto texture = ow::gfx::Texture::create(
+                            *device, image->pixels_, image->width_, image->height_, true);
                         texture_cache.emplace(image, texture);
                         material->albedo_ = texture;
+                        ++texture_count;
+                    }
+                }
+                // 切线空间法线贴图（线性格式；不能按 sRGB 上传）
+                if (part.material_.normal_image_ != nullptr) {
+                    const ow::gfx::ModelImage* image = part.material_.normal_image_.get();
+                    const auto cached = texture_cache.find(image);
+                    if (cached != texture_cache.end()) {
+                        material->normal_ = cached->second;
+                    } else {
+                        auto texture = ow::gfx::Texture::create(
+                            *device, image->pixels_, image->width_, image->height_, false);
+                        texture_cache.emplace(image, texture);
+                        material->normal_ = texture;
+                        ++texture_count;
+                    }
+                }
+                // glTF ORM：G=roughness、B=metallic、R=AO（线性格式）
+                if (part.material_.metallic_roughness_image_ != nullptr) {
+                    const ow::gfx::ModelImage* image =
+                        part.material_.metallic_roughness_image_.get();
+                    const auto cached = texture_cache.find(image);
+                    if (cached != texture_cache.end()) {
+                        material->metallic_roughness_ = cached->second;
+                    } else {
+                        auto texture = ow::gfx::Texture::create(
+                            *device, image->pixels_, image->width_, image->height_, false);
+                        texture_cache.emplace(image, texture);
+                        material->metallic_roughness_ = texture;
                         ++texture_count;
                     }
                 }
@@ -228,39 +265,54 @@ int main(int argc, char** argv) {
                     if (cached != texture_cache.end()) {
                         material->occlusion_ = cached->second;
                     } else {
-                        ow::rhi::TextureDesc desc{};
-                        desc.size_ = {image->width_, image->height_};
-                        desc.format_ = ow::rhi::TextureFormat::Rgba8Unorm;
-                        desc.pixels_ = image->pixels_;
-                        desc.generateMipmaps_ = true;
-                        auto texture = std::make_shared<ow::gfx::Texture>(
-                            device->createTexture(desc));
+                        auto texture = ow::gfx::Texture::create(
+                            *device, image->pixels_, image->width_, image->height_, false);
                         texture_cache.emplace(image, texture);
                         material->occlusion_ = texture;
                         ++texture_count;
                     }
                 }
-                // 自发光：贴图优先，否则用颜色因子
+                // 自发光：贴图 × 因子；无贴图时把因子交给 Material::emission_，
+                // renderer 会用 1x1 HDR 纹理绑定，避免 8 位纯色纹理截断 HDR。
                 if (part.material_.emissive_image_ != nullptr) {
                     const ow::gfx::ModelImage* image = part.material_.emissive_image_.get();
                     const auto cached = texture_cache.find(image);
                     if (cached != texture_cache.end()) {
                         material->emissive_ = cached->second;
                     } else {
-                        ow::rhi::TextureDesc desc{};
-                        desc.size_ = {image->width_, image->height_};
-                        desc.format_ = ow::rhi::TextureFormat::Rgba8Srgb;
-                        desc.pixels_ = image->pixels_;
-                        desc.generateMipmaps_ = true;
-                        auto texture = std::make_shared<ow::gfx::Texture>(
-                            device->createTexture(desc));
+                        auto texture = ow::gfx::Texture::create(
+                            *device, image->pixels_, image->width_, image->height_, true);
                         texture_cache.emplace(image, texture);
                         material->emissive_ = texture;
                         ++texture_count;
                     }
+                    material->emissive_factor_ = part.material_.emissive_color_;
+                    // SDF/GI 代表色：贴图平均色 × 因子（近似，纹理过大时逐像素扫描）
+                    const std::size_t pixel_count = image->pixels_.size() / 4;
+                    if (pixel_count > 0) {
+                        // SDF 代表色最多采样 64K 像素，避免 4K 贴图逐像素扫描
+                        const std::size_t step =
+                            std::max<std::size_t>(1, pixel_count / 65536);
+                        double red = 0.0;
+                        double green = 0.0;
+                        double blue = 0.0;
+                        std::size_t sampled = 0;
+                        for (std::size_t p = 0; p < image->pixels_.size(); p += 4 * step) {
+                            red += std::to_integer<int>(image->pixels_[p]);
+                            green += std::to_integer<int>(image->pixels_[p + 1]);
+                            blue += std::to_integer<int>(image->pixels_[p + 2]);
+                            ++sampled;
+                        }
+                        const double scale =
+                            1.0 / (static_cast<double>(sampled) * 255.0);
+                        material->emission_ =
+                            glm::vec3(static_cast<float>(red * scale),
+                                      static_cast<float>(green * scale),
+                                      static_cast<float>(blue * scale)) *
+                            part.material_.emissive_color_;
+                    }
                 } else if (part.material_.emissive_color_ != glm::vec3(0.0f)) {
-                    material->emissive_ = ow::gfx::Texture::createSolid(
-                        *device, glm::vec4(part.material_.emissive_color_, 1.0f));
+                    material->emission_ = part.material_.emissive_color_;
                 }
             }
 

@@ -568,7 +568,6 @@ SdfDirtyRegion updateSceneSdf(SdfVolume& volume, std::span<const SdfMeshInstance
     const PreparedInstance& moved = prepared[instance_index];
 
     const glm::vec3 extent = volume.bounds_max_ - volume.bounds_min_;
-    const float max_distance = glm::length(extent);
     const glm::vec3 voxel_size = extent / static_cast<float>(volume.resolution_);
     const glm::vec3 grid_origin = volume.bounds_min_ / voxel_size;
 
@@ -1239,6 +1238,13 @@ std::vector<SdfMeshInstance> collectSceneSdfInstances(const scene::Scene& scene)
                 if (submesh.mesh_ == nullptr) {
                     continue;
                 }
+                // alpha 卡片（树叶/草）不进入 SDF：逐像素裁剪无法在体素化里表达，
+                // 会把树冠灌成实心球并拖慢 240 万三角形的构建
+                if (submesh.material_ != nullptr &&
+                    (submesh.material_->alpha_cutoff_ > 0.0f ||
+                     submesh.material_->alpha_ < 0.999f)) {
+                    continue;
+                }
                 const std::span<const Vertex> sub_vertices = submesh.mesh_->cpuVertices();
                 const std::span<const std::uint32_t> sub_indices = submesh.mesh_->cpuIndices();
                 if (sub_vertices.empty() || sub_indices.empty()) {
@@ -1256,6 +1262,11 @@ std::vector<SdfMeshInstance> collectSceneSdfInstances(const scene::Scene& scene)
                                      albedo, submesh.mesh_, submesh.mesh_->revision(),
                                      submesh_id, emission});
             }
+            return;
+        }
+        if (component->material_ != nullptr &&
+            (component->material_->alpha_cutoff_ > 0.0f ||
+             component->material_->alpha_ < 0.999f)) {
             return;
         }
         const std::span<const Vertex> vertices = component->mesh_->cpuVertices();

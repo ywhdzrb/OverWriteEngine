@@ -119,6 +119,9 @@ GI pass 与世界 GI 纹理已创建、验证层零错误。
 示例资产在 `examples/assets/`，由 `tools/gen_assets.py` 程序化生成（可重复执行；
 需要 Python 3 + Pillow，资产已随仓库提供，不必重跑）。
 
+外部资产用 [资产管线](asset_pipeline.md) 处理：`ow_lodgen` 自动减面生成 LOD，
+`tools/polyhaven_orm.py` 把 Poly Haven 的分离贴图合成 glTF ORM。
+
 ## 性能基线
 
 ```bash

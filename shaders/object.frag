@@ -22,6 +22,10 @@ layout(set = 0, binding = 0) uniform FrameUniforms {
     vec4 gi_params;        // x = 每像素 SDF 间接光缩放（有累积 GI 纹理时为 0）
     vec4 world_gi_bounds_min;
     vec4 world_gi_bounds_size;
+    vec4 point_light_count;
+    // 每灯：[位置 xyz, 半径] [颜色 rgb, 强度] [聚光方向 xyz, cos 外锥]
+    // [SDF 阴影开关, 0,0,0]
+    vec4 point_lights[32];
 } frame;
 
 layout(set = 1, binding = 0) uniform sampler2D albedo_texture;
@@ -35,6 +39,7 @@ layout(set = 13, binding = 0) uniform sampler3D sdf_texture;
 // set15：屏幕空间累积 GI（GiPass 输出；默认黑纹理 = 无贡献）
 layout(set = 15, binding = 0) uniform sampler2D gi_texture;
 layout(set = 16, binding = 0) uniform sampler3D world_gi_texture;
+layout(set = 17, binding = 0) uniform sampler2D emissive_factor_texture;
 
 // 场景 SDF 采样（阶段 1：世界范围固定 [-8, 8]^3）
 float sampleSceneSdf(vec3 world_position) {
@@ -45,6 +50,20 @@ float sampleSceneSdf(vec3 world_position) {
     return texture(sdf_texture, uv).r;
 }
 
+// 局部光软阴影：沿指向灯的方向在场景 SDF 里短步进；alpha 卡片不在 SDF 内
+float sdfLocalShadow(vec3 origin, vec3 direction, float max_distance) {
+    float result = 1.0;
+    float t = 0.05;
+    for (int i = 0; i < 12; ++i) {
+        const float distance_to_surface = sampleSceneSdf(origin + direction * t);
+        result = min(result, 8.0 * distance_to_surface / max(t, 1e-3));
+        t += clamp(distance_to_surface, 0.04, 0.5);
+        if (result < 0.02 || t > max_distance) {
+            break;
+        }
+    }
+    return clamp(result, 0.0, 1.0);
+}
 
 // 场景 SDF 命中点的表面反照率（GBA）
 vec3 sampleSceneSdfAlbedo(vec3 world_position) {
@@ -224,6 +243,35 @@ void main() {
 
     float ndotl = max(dot(normal, light_dir), 0.0);
     vec3 diffuse = albedo * frame.sun_color.rgb * frame.sun_direction.w * ndotl;
+    // 点光（Lambert 漫反射，无阴影）
+    for (int index = 0; index < 8; ++index) {
+        if (index >= int(frame.point_light_count.x)) {
+            break;
+        }
+        const vec4 position_radius = frame.point_lights[index * 4];
+        const vec4 color_intensity = frame.point_lights[index * 4 + 1];
+        const vec4 spot = frame.point_lights[index * 4 + 2];
+        const vec4 shadow_info = frame.point_lights[index * 4 + 3];
+        const vec3 to_light = position_radius.xyz - in_world_position;
+        const float distance_to_light = length(to_light);
+        if (distance_to_light >= position_radius.w) {
+            continue;
+        }
+        const vec3 local_dir = to_light / max(distance_to_light, 1e-4);
+        float attenuation = clamp(1.0 - distance_to_light / position_radius.w, 0.0, 1.0);
+        attenuation *= attenuation;
+        if (spot.w >= 0.0) {
+            const float cos_direction = dot(-local_dir, normalize(spot.xyz));
+            const float cos_inner = mix(spot.w, 1.0, 0.7);
+            attenuation *= smoothstep(spot.w, cos_inner, cos_direction);
+        }
+        if (shadow_info.x > 0.5) {
+            attenuation *= sdfLocalShadow(in_world_position + normal * 0.02, local_dir,
+                                          distance_to_light);
+        }
+        diffuse += albedo * color_intensity.rgb * color_intensity.w * attenuation *
+                   max(dot(normal, local_dir), 0.0);
+    }
     // 环境漫反射：IBL irradiance 让阴影里保留天空光
     vec3 irradiance = texture(irradiance_texture, directionToEquirectUV(normal)).rgb;
     const vec3 sdf_indirect =
@@ -262,6 +310,7 @@ void main() {
     const float shadow = shadowFactor(in_world_position, normalize(in_normal));
     vec3 color = ambient + (diffuse + frame.sun_color.rgb * specular) * shadow;
     // 自发光：直接叠加，不受光照/阴影影响（黑纹理 = 无自发光）
-    const vec3 emissive = texture(emissive_texture, in_uv * pc.params0.zw).rgb;
+    const vec3 emissive = texture(emissive_texture, in_uv * pc.params0.zw).rgb *
+                          texture(emissive_factor_texture, vec2(0.5)).rgb;
     out_color = vec4(color + emissive, texel.a * pc.base_color.a);
 }

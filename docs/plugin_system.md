@@ -9,6 +9,32 @@
 
 牺牲"运行期扫描加载"（Mod 生态诉求，见演进方向），换零仪式与构建期错误即插件错误。
 
+## 最简接入（3 步）
+
+1. 源文件写模块并注册：
+
+```cpp
+#include <ow/plugin/plugin.hpp>
+struct MyModule final : ow::plugin::Module {
+    void onUpdate(const ow::plugin::Context&, float) override {}
+};
+OW_PLUGIN(my_plugin, MyModule);
+```
+
+1. CMake 一行：
+
+```cmake
+ow_add_plugin(my_plugin SOURCES src/my_plugin.cpp INCLUDE_DIRS src)
+```
+
+1. 主程序链接：
+
+```cmake
+target_link_libraries(my_game PRIVATE ow_engine my_plugin)
+```
+
+不需要 `dlopen`、`extern "C"`、手动注册表或手动 `add_library`。
+
 ## 引擎设施
 
 ```text
@@ -101,14 +127,24 @@ onStop(ctx)     逆序调用；抛异常 → 捕获记录
 
 ## 构建接入
 
-插件为 OBJECT 库（STATIC 归档会丢弃"未被引用"翻译单元的静态初始化器，注册会无声丢失）：
+插件为 OBJECT 库（STATIC 归档会丢弃"未被引用"翻译单元的静态初始化器，注册会无声丢失）。引擎提供 `ow_add_plugin`，自动处理 OBJECT、`ow_engine` 链接、include、C++20 和警告：
+
+```cmake
+ow_add_plugin(ow_plugin_hello
+    SOURCES examples/plugins/hello_plugin/hello_plugin.cpp
+    INCLUDE_DIRS examples/plugins/hello_plugin)
+
+# 安装插件：
+target_link_libraries(ow_first_person PRIVATE ow_plugin_hello)
+```
+
+外部项目在 `add_subdirectory(OverWriteEngine ...)` 之后直接调用同一个函数。手工写法见下（等价）：
 
 ```cmake
 add_library(ow_plugin_hello OBJECT examples/plugins/hello_plugin/hello_plugin.cpp)
 target_link_libraries(ow_plugin_hello PUBLIC ow_engine)
-
-# 安装插件：
-target_link_libraries(ow_first_person PRIVATE ow_plugin_hello)
+target_include_directories(ow_plugin_hello PUBLIC examples/plugins/hello_plugin)
+target_compile_options(ow_plugin_hello PRIVATE ${OW_WARNINGS})
 ```
 
 使用方式（PluginHost 可选；不想用就手动 `Registry::createAll()` 接线）：

@@ -48,6 +48,12 @@ struct MeshComponent final : scene::Component {
     // 非空 = 虚拟几何（Nanite 风格）路径：渲染器逐 cluster 视锥剔除 + 间接绘制。
     // 与 lod_meshes_ 互斥（clusters_ 优先）；阶段 1 仅支持不透明材质。
     std::vector<MeshCluster> clusters_;
+    // 远景 impostor：距离超过 impostor_distance_ 时改画相机朝向的 billboard。
+    // impostor_size_ 是本地空间的宽/高（会乘实体缩放）；纹理由美术工具/离线流程生成。
+    std::shared_ptr<Texture> impostor_texture_;
+    std::string impostor_asset_name_;
+    glm::vec2 impostor_size_{1.0f, 1.0f};
+    float impostor_distance_ = 1.0e9f;
     // 序列化用 LOD 资产名（与 lod_meshes_ 一一对应；运行时挂指针也必须带名字才能存档）
     std::vector<std::string> lod_asset_names_;
     std::string asset_name_;              // 网格资产名（序列化用）

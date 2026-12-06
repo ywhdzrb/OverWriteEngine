@@ -52,12 +52,23 @@ void toJson(const MeshComponent& component, scene::Json& json) {
         json["lod_assets"] = component.lod_asset_names_;
         json["lod_max_distances"] = component.lod_max_distances_;
     }
+    if (!component.impostor_asset_name_.empty()) {
+        json["impostor_asset"] = component.impostor_asset_name_;
+        json["impostor_size"] = {component.impostor_size_.x, component.impostor_size_.y};
+        json["impostor_distance"] = component.impostor_distance_;
+    }
 }
 
 void fromJson(MeshComponent& component, const scene::Json& json) {
     component.asset_name_ = json.value("asset", std::string{});
     component.material_name_ = json.value("material", std::string{});
     component.sdf_instance_id_ = json.value("sdf_instance_id", 0ULL);
+    component.impostor_asset_name_ = json.value("impostor_asset", std::string{});
+    component.impostor_distance_ = json.value("impostor_distance", 1.0e9f);
+    if (json.contains("impostor_size") && json.at("impostor_size").size() >= 2) {
+        component.impostor_size_ = {json.at("impostor_size")[0].get<float>(),
+                                    json.at("impostor_size")[1].get<float>()};
+    }
     component.submeshes_.clear();
     if (json.contains("submeshes")) {
         for (const scene::Json& item : json.at("submeshes")) {
@@ -122,6 +133,14 @@ void resolveEntityAssets(scene::Entity& entity, const asset::AssetManager& asset
         if (component->mesh_ == nullptr && component->submeshes_.front().mesh_ != nullptr) {
             component->mesh_ = component->submeshes_.front().mesh_;
             component->material_ = component->submeshes_.front().material_;
+        }
+    }
+    if (!component->impostor_asset_name_.empty()) {
+        component->impostor_texture_ =
+            assets.find<Texture>(component->impostor_asset_name_);
+        if (component->impostor_texture_ == nullptr) {
+            OW_LOG_WARN("实体引用的 impostor 贴图不存在：{}",
+                        component->impostor_asset_name_);
         }
     }
     // LOD 链：按资产名解析，缺失项保留空指针并告警（渲染器跳过空 LOD 级）

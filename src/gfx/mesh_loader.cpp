@@ -299,10 +299,29 @@ std::vector<SubMeshData> loadGltfParts(std::string_view path) {
         if (pbr.base_color_texture.texture != nullptr) {
             result.albedo_image_ = load_image(pbr.base_color_texture.texture->image);
         }
+        // 切线空间法线贴图（线性；缺失时渲染器用平面法线回退）
+        if (material->normal_texture.texture != nullptr) {
+            result.normal_image_ = load_image(material->normal_texture.texture->image);
+        }
+        // glTF metallic-roughness：G=roughness、B=metallic（线性）；R 通道留给 AO
+        if (pbr.metallic_roughness_texture.texture != nullptr) {
+            result.metallic_roughness_image_ =
+                load_image(pbr.metallic_roughness_texture.texture->image);
+        }
         // 环境光遮蔽贴图（R 通道；glTF occlusionTexture）
         if (material->occlusion_texture.texture != nullptr) {
             result.occlusion_image_ =
                 load_image(material->occlusion_texture.texture->image);
+        }
+        // 自发光颜色因子；KHR_materials_emissive_strength 直接折叠进因子，
+        // 引擎没有单独的自发光强度参数（贴图与因子在 glTF 中是相乘关系）。
+        result.emissive_color_ = {material->emissive_factor[0], material->emissive_factor[1],
+                                  material->emissive_factor[2]};
+        if (material->has_emissive_strength != 0) {
+            result.emissive_color_ *= material->emissive_strength.emissive_strength;
+        }
+        if (material->emissive_texture.texture != nullptr) {
+            result.emissive_image_ = load_image(material->emissive_texture.texture->image);
         }
         return result;
     };

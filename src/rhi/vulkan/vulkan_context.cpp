@@ -274,6 +274,11 @@ Context::Context(void* native_window, bool enable_validation,
     present_family_ = best_families.present;
     vkGetPhysicalDeviceMemoryProperties(physical_device_, &memory_properties_);
 
+    VkPhysicalDeviceFeatures supported_features{};
+    vkGetPhysicalDeviceFeatures(physical_device_, &supported_features);
+    sampler_anisotropy_supported_ = supported_features.samplerAnisotropy == VK_TRUE;
+    max_sampler_anisotropy_ = best_properties.limits.maxSamplerAnisotropy;
+
     // MSAA：默认 4x；向下取整到 2 的幂，并检查颜色/深度附件是否都支持
     std::uint32_t target = requested_sample_count == 0 ? 4 : requested_sample_count;
     if (target > 8) {
@@ -322,6 +327,8 @@ Context::Context(void* native_window, bool enable_validation,
 
     VkPhysicalDeviceFeatures enabled_features10{};
     enabled_features10.multiDrawIndirect = VK_TRUE;
+    enabled_features10.samplerAnisotropy =
+        sampler_anisotropy_supported_ ? VK_TRUE : VK_FALSE;
 
     VkDeviceCreateInfo device_info{};
     device_info.sType = VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO;

@@ -31,7 +31,7 @@ layout(location = 3) out vec3 out_color;
 
 void main() {
     vec4 world_position = pc.model * vec4(in_position, 1.0);
-    // 风摆：params2.w = 强度（0 = 静止），时间在 sun_color.w。
+    // 风摆：params2.w = 强度（0 = 静止；负值表示 PBR 探针捕获，跳过），时间在 sun_color.w。
     // 局部高度加权（底部不动），世界 xz 决定相位，避免整片同相。
     const float wind = pc.params2.w;
     if (wind > 0.0) {

@@ -24,6 +24,13 @@ layout(set = 0, binding = 0) uniform FrameUniforms {
     vec4 gi_params;        // x = 每像素 SDF 间接光缩放（有累积 GI 纹理时为 0）
     vec4 world_gi_bounds_min;
     vec4 world_gi_bounds_size;
+    vec4 point_light_count;
+    // 每灯：[位置 xyz, 半径] [颜色 rgb, 强度] [聚光方向 xyz, cos 外锥]
+    // [SDF 阴影开关, 0,0,0]
+    vec4 point_lights[32];
+    vec4 environment_params;  // x = 是否存在 GGX 预过滤环境
+    vec4 fog_color;           // rgb = 雾色（线性）
+    vec4 fog_params;          // x = 密度, y = 基准高度, z = 高度衰减, w = 起始距离
 } frame;
 
 layout(set = 1, binding = 0) uniform sampler2D albedo_texture;
@@ -38,6 +45,12 @@ layout(set = 13, binding = 0) uniform sampler3D sdf_texture;
 // set15：屏幕空间累积 GI（GiPass 输出；默认黑纹理 = 无贡献）
 layout(set = 15, binding = 0) uniform sampler2D gi_texture;
 layout(set = 16, binding = 0) uniform sampler3D world_gi_texture;
+layout(set = 17, binding = 0) uniform sampler2D emissive_factor_texture;
+layout(set = 18, binding = 0) uniform sampler2D prefiltered_environment_texture;
+// set8/9/10：地形 splat 三层（与 object.frag 的槽位一致；非地形材质绑白纹理）
+layout(set = 8, binding = 0) uniform sampler2D layer1_texture;
+layout(set = 9, binding = 0) uniform sampler2D layer2_texture;
+layout(set = 10, binding = 0) uniform sampler2D splat_texture;
 
 // 场景 SDF 采样（阶段 1：世界范围固定 [-8, 8]^3）
 float sampleSceneSdf(vec3 world_position) {
@@ -48,6 +61,20 @@ float sampleSceneSdf(vec3 world_position) {
     return texture(sdf_texture, uv).r;
 }
 
+// 局部光软阴影：沿指向灯的方向在场景 SDF 里短步进；alpha 卡片不在 SDF 内
+float sdfLocalShadow(vec3 origin, vec3 direction, float max_distance) {
+    float result = 1.0;
+    float t = 0.05;
+    for (int i = 0; i < 12; ++i) {
+        const float distance_to_surface = sampleSceneSdf(origin + direction * t);
+        result = min(result, 8.0 * distance_to_surface / max(t, 1e-3));
+        t += clamp(distance_to_surface, 0.04, 0.5);
+        if (result < 0.02 || t > max_distance) {
+            break;
+        }
+    }
+    return clamp(result, 0.0, 1.0);
+}
 
 // 场景 SDF 命中点的表面反照率（GBA）
 vec3 sampleSceneSdfAlbedo(vec3 world_position) {
@@ -160,6 +187,25 @@ vec2 directionToEquirectUV(vec3 direction) {
                 acos(clamp(direction.y, -1.0, 1.0)) * 0.31830988618);
 }
 
+// GGX 预过滤环境：图集竖向 6 级，每级 256x128；按 roughness 选相邻两级混合。
+vec3 samplePrefilteredEnvironment(vec3 direction, float roughness) {
+    const int levels = 6;
+    const vec2 uv = directionToEquirectUV(direction);
+    const float level = clamp(roughness, 0.0, 1.0) * float(levels - 1);
+    const int level0 = int(floor(level));
+    const int level1 = min(level0 + 1, levels - 1);
+    const float blend = level - float(level0);
+    // 半纹素内缩，避免线性过滤跨到相邻粗糙度级
+    const float v = clamp(uv.y, 0.00390625, 0.99609375);
+    const vec3 color0 = textureLod(
+        prefiltered_environment_texture, vec2(uv.x, (float(level0) + v) / float(levels)),
+        0.0).rgb;
+    const vec3 color1 = textureLod(
+        prefiltered_environment_texture, vec2(uv.x, (float(level1) + v) / float(levels)),
+        0.0).rgb;
+    return mix(color0, color1, blend);
+}
+
 // 屏幕导数 TBN（模型不带切线数据时的通用做法）
 mat3 cotangentFrame(vec3 normal, vec3 position, vec2 uv) {
     vec3 dp1 = dFdx(position);
@@ -231,6 +277,15 @@ float bayer8x8(vec2 position) {
     return matrix[cell.y * 8 + cell.x] / 64.0;
 }
 
+// 距离雾：按相机距离与高度衰减做空气透视（密度为 0 时恒等）。
+vec3 applyDistanceFog(vec3 color, vec3 world_position) {
+    const float height = max(world_position.y - frame.fog_params.y, 0.0);
+    const float density = frame.fog_params.x * exp(-height * frame.fog_params.z);
+    const float distance =
+        max(length(world_position - frame.camera_position.xyz) - frame.fog_params.w, 0.0);
+    return mix(color, frame.fog_color.rgb, 1.0 - exp(-distance * density));
+}
+
 void main() {
     // LOD dither 过渡：近级 z=fade、远级 z=-1-fade（互补丢弃，互不重叠）
     if (pc.params2.z > -2.5) {
@@ -251,6 +306,14 @@ void main() {
         discard;
     }
     vec3 albedo = texel.rgb * pc.base_color.rgb * in_color;
+    // 地形 splat：params1.w > 0.5 时按权重混合岸沙与林下泥土两层扫描贴图
+    if (pc.params1.w > 0.5) {
+        const vec4 weights = texture(splat_texture, in_uv);
+        const vec3 layer1 = texture(layer1_texture, uv * 2.0).rgb;
+        const vec3 layer2 = texture(layer2_texture, uv * 3.0).rgb;
+        albedo = mix(albedo, layer1, weights.r);
+        albedo = mix(albedo, layer2, weights.g);
+    }
 
     vec3 normal = normalize(in_normal);
     vec3 tbn_normal = texture(normal_texture, uv).rgb * 2.0 - 1.0;
@@ -283,19 +346,70 @@ void main() {
     vec3 direct = (diffuse_weight * albedo / PI + specular) * sun * ndotl;
     direct *= shadowFactor(in_world_position, normal);
 
-    // IBL：cube 探针（params2.w>0.5，set7）或全局 equirect 环境
+    // 点光：与方向光同一套 GGX 项，按到灯距离做平方衰减（无阴影）
+    for (int index = 0; index < 8; ++index) {
+        if (index >= int(frame.point_light_count.x)) {
+            break;
+        }
+        const vec4 position_radius = frame.point_lights[index * 4];
+        const vec4 color_intensity = frame.point_lights[index * 4 + 1];
+        const vec4 spot = frame.point_lights[index * 4 + 2];
+        const vec4 shadow_info = frame.point_lights[index * 4 + 3];
+        const vec3 to_light = position_radius.xyz - in_world_position;
+        const float distance_to_light = length(to_light);
+        if (distance_to_light >= position_radius.w) {
+            continue;
+        }
+        const vec3 local_dir = to_light / max(distance_to_light, 1e-4);
+        const float local_ndotl = max(dot(normal, local_dir), 0.0);
+        if (local_ndotl <= 0.0) {
+            continue;
+        }
+        const vec3 local_half = normalize(local_dir + view_dir);
+        const float local_ndoth = max(dot(normal, local_half), 0.0);
+        const float local_vdoth = max(dot(view_dir, local_half), 0.0);
+        const float local_ndf = distributionGGX(local_ndoth, roughness);
+        const float local_geometry = geometrySchlickGGX(ndotv, roughness) *
+                                     geometrySchlickGGX(local_ndotl, roughness);
+        const vec3 local_fresnel =
+            f0 + (1.0 - f0) * pow(clamp(1.0 - local_vdoth, 0.0, 1.0), 5.0);
+        const vec3 local_specular = (local_ndf * local_geometry) * local_fresnel /
+                                    max(4.0 * ndotv * local_ndotl, 1e-4);
+        const vec3 local_diffuse_weight = (vec3(1.0) - local_fresnel) * (1.0 - metallic);
+        float attenuation = clamp(1.0 - distance_to_light / position_radius.w, 0.0, 1.0);
+        attenuation *= attenuation;
+        if (spot.w >= 0.0) {
+            const float cos_direction = dot(-local_dir, normalize(spot.xyz));
+            const float cos_inner = mix(spot.w, 1.0, 0.7);
+            attenuation *= smoothstep(spot.w, cos_inner, cos_direction);
+        }
+        if (shadow_info.x > 0.5) {
+            attenuation *= sdfLocalShadow(in_world_position + normal * 0.02, local_dir,
+                                          distance_to_light);
+        }
+        direct += (local_diffuse_weight * albedo / PI + local_specular) *
+                  color_intensity.rgb * color_intensity.w * attenuation * local_ndotl;
+    }
+
+    // IBL：cube 探针（params2.w<0，set7）或全局 equirect 环境。
+    // w 的正值留给顶点风摆强度，避免探针标志挤占。
     vec3 reflection = reflect(-view_dir, normal);
     vec3 irradiance;
     vec3 environment;
-    if (pc.params2.w > 0.5) {
+    if (pc.params2.w < -0.5) {
         irradiance = texture(probe_radiance, normal).rgb;
         float probe_max_lod = max(textureQueryLevels(probe_radiance) - 1.0, 0.0);
         environment = textureLod(probe_radiance, reflection, roughness * probe_max_lod).rgb;
     } else {
         irradiance = texture(irradiance_texture, directionToEquirectUV(normal)).rgb;
-        float max_lod = max(textureQueryLevels(environment_texture) - 1.0, 0.0);
-        environment = textureLod(environment_texture, directionToEquirectUV(reflection),
-                                 roughness * max_lod).rgb;
+        if (frame.environment_params.x > 0.5) {
+            environment = samplePrefilteredEnvironment(reflection, roughness);
+        } else {
+            float max_lod = max(textureQueryLevels(environment_texture) - 1.0, 0.0);
+            environment = textureLod(environment_texture,
+                                     directionToEquirectUV(reflection),
+                                     roughness * max_lod).rgb;
+        }
     }
     const vec3 sdf_indirect = sdfIndirectLight(in_world_position, normal);
     // 屏幕空间累积 GI（默认黑纹理 = 0；设置后替代逐像素 SDF 间接光）
@@ -330,6 +444,8 @@ void main() {
 
     vec3 color = ambient_diffuse + ambient_specular + direct;
     // 自发光：直接叠加，不受光照/阴影影响（黑纹理 = 无自发光）
-    const vec3 emissive = texture(emissive_texture, in_uv * pc.params0.zw).rgb;
-    out_color = vec4(color + emissive, texel.a * pc.base_color.a);
+    const vec3 emissive = texture(emissive_texture, in_uv * pc.params0.zw).rgb *
+                          texture(emissive_factor_texture, vec2(0.5)).rgb;
+    out_color = vec4(applyDistanceFog(color + emissive, in_world_position),
+                     texel.a * pc.base_color.a);
 }

@@ -38,7 +38,23 @@ public:
                                                          std::span<const std::byte> pixels,
                                                          std::uint32_t width,
                                                          std::uint32_t height,
-                                                         bool srgb = true);
+                                                         bool srgb = true,
+                                                         float anisotropy = 8.0f);
+
+    // BC7 压缩纹理：CPU 生成完整 mip 链并逐级压缩，上传多 mip。
+    // perceptual 用于 sRGB 颜色贴图；法线/ORM 用线性权重。
+    [[nodiscard]] static std::shared_ptr<Texture> createCompressed(
+        rhi::Device& device, std::span<const std::byte> pixels, std::uint32_t width,
+        std::uint32_t height, bool srgb = true, bool perceptual = true);
+
+    // 是否让 create() 自动压缩 >=1024 的 2D 纹理（默认关闭；流送/工具可开启）
+    static void setCompressionEnabled(bool enabled) noexcept;
+    [[nodiscard]] static bool compressionEnabled() noexcept;
+
+    // 全局纹理尺寸上限（0 = 不限制）。超过上限的 2D 纹理在 CPU 端做 box 降采样，
+    // 默认 2048：4K 贴图显存/带宽降为 1/4。需要在加载资产前设置。
+    static void setMaxDimension(std::uint32_t max_dimension) noexcept;
+    [[nodiscard]] static std::uint32_t maxDimension() noexcept;
 
     [[nodiscard]] rhi::Texture& rhiTexture() noexcept;
     [[nodiscard]] const rhi::Texture& rhiTexture() const noexcept;

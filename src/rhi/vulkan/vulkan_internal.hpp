@@ -91,6 +91,12 @@ public:
     [[nodiscard]] VkSampleCountFlagBits sampleCount() const noexcept {
         return sample_count_;
     }
+    [[nodiscard]] bool samplerAnisotropySupported() const noexcept {
+        return sampler_anisotropy_supported_;
+    }
+    [[nodiscard]] float maxSamplerAnisotropy() const noexcept {
+        return max_sampler_anisotropy_;
+    }
 
     // 查找满足类型位掩码与属性要求的内存类型；失败抛异常
     [[nodiscard]] std::uint32_t findMemoryType(std::uint32_t type_bits,
@@ -118,6 +124,8 @@ private:
     VkQueue graphics_queue_ = VK_NULL_HANDLE;
     VkQueue present_queue_ = VK_NULL_HANDLE;
     VkSampleCountFlagBits sample_count_ = VK_SAMPLE_COUNT_1_BIT;
+    bool sampler_anisotropy_supported_ = false;
+    float max_sampler_anisotropy_ = 1.0f;
 
     std::atomic<std::uint32_t> validation_errors_{0};
     std::atomic<std::uint64_t> allocated_memory_bytes_{0};

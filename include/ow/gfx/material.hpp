@@ -50,7 +50,7 @@ struct Material {
     float roughness_ = 0.5f;
     float ao_ = 1.0f;
 
-    // 顶点风摆强度（0 = 静止；树/草用，Lambert/Toon 生效，PBR 不参与）
+    // 顶点风摆强度（0 = 静止；树/草用，Lambert/PBR/Toon 均在顶点阶段生效）
     float wind_strength_ = 0.0f;
 
     // 地形 splat：三层地表混合（Lambert）。splat_map 的 R/G 为 layer1/layer2 权重，
@@ -63,6 +63,9 @@ struct Material {
     // 自发光贴图（可空）：直接加到光照结果上（不受阴影/光照影响），
     // 用于窗户/熔岩/霓虹等。黑纹理 = 无自发光。
     std::shared_ptr<Texture> emissive_;
+    // 自发光颜色因子（线性 HDR，乘在 emissive_ 贴图上）；Material::emission_
+    // 仍是给 SDF/GI 用的代表色，两者独立。
+    glm::vec3 emissive_factor_{1.0f};
 
     // NPR（Toon）
     float rim_ = 0.6f;        // 边缘光强度

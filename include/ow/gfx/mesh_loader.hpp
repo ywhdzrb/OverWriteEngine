@@ -36,7 +36,7 @@ struct ModelImage {
     std::uint32_t height_ = 0;
 };
 
-// glTF 材质（PBR metallic/roughness；贴图只取 base color）
+// glTF 材质（PBR metallic/roughness；读取 base color / normal / ORM / AO / emissive）
 struct ModelMaterial {
     std::string name_;
     glm::vec4 base_color_{1.0f, 1.0f, 1.0f, 1.0f};

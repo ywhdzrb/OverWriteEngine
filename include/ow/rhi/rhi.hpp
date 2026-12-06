@@ -75,6 +75,8 @@ enum class TextureFormat {
     Bgra8Srgb,    // 与离屏场景颜色一致的 cube 捕获目标
     Rgba32Float,  // HDR/环境贴图（每通道 float，线性）
     Rg32Uint,     // 可见性缓冲（32 位深度/ID + 备用通道）
+    Bc7Unorm,     // BC7 压缩（线性；4x4 块，16 字节/块）
+    Bc7Srgb,      // BC7 压缩（sRGB 颜色贴图）
 };
 
 // 材质纹理槽位：对应描述符 set = slot + 1（set0 是帧 UBO）
@@ -94,6 +96,8 @@ enum class TextureSlot : std::uint32_t {
     Sdf = 12,       // set13：场景 SDF（sampler3D，R 通道 = 世界空间距离）
     Gi = 14,        // set15：GI 累积纹理（屏幕空间 sampler2D；set14 留给 pass UBO）
     WorldGi = 15,   // set16：世界空间 GI 缓存（sampler3D）
+    EmissiveFactor = 16,  // set17：自发光颜色因子（1x1 HDR，sampler2D）
+    PrefilteredEnvironment = 17,  // set18：GGX 预过滤环境反射图集（sampler2D）
 };
 
 // 清屏色（线性空间；sRGB 交换链显示时由后端编码）
@@ -102,6 +106,18 @@ struct ClearColor {
     float green_ = 0.05f;
     float blue_ = 0.07f;
     float alpha_ = 1.0f;
+};
+
+enum class SamplerAddressMode : std::uint8_t {
+    Repeat,
+    ClampToEdge,
+    MirroredRepeat,
+};
+
+// 显式 mip 数据（BC7 等压缩纹理由 CPU 逐级压缩后上传）
+struct TextureMipData {
+    Extent2D size_{};
+    std::span<const std::byte> pixels_{};
 };
 
 // 纹理描述：size_ 必须与像素数据长度一致（width * height * 4）
@@ -120,6 +136,14 @@ struct TextureDesc {
     // depth_ > 1 也自动视为 3D。
     bool volume_ = false;
     std::uint32_t depth_ = 1;
+    // 采样器状态：默认 repeat；纹理图集/预过滤环境需要 clamp 防止跨层采样
+    SamplerAddressMode address_u_ = SamplerAddressMode::Repeat;
+    SamplerAddressMode address_v_ = SamplerAddressMode::Repeat;
+    SamplerAddressMode address_w_ = SamplerAddressMode::Repeat;
+    // 各向异性过滤（1 = 关闭；设备不支持时后端自动降为 1）
+    float anisotropy_ = 1.0f;
+    // 显式 mip 链（仅压缩格式使用；非空时忽略 pixels_/generateMipmaps_）
+    std::vector<TextureMipData> mips_;
 };
 
 // 离屏渲染目标格式
@@ -434,6 +458,16 @@ public:
         (void)cube;
         (void)face;
         throw std::runtime_error("后端不支持 cube 纹理渲染目标");
+    }
+
+    // cube 指定 mip/面的渲染目标（预过滤 probe 的逐级渲染用）；extent 为该级尺寸。
+    [[nodiscard]] virtual std::unique_ptr<RenderTarget> createCubeRenderTargetFaceMip(
+        Texture& cube, std::uint32_t face, std::uint32_t mip, Extent2D extent) {
+        (void)cube;
+        (void)face;
+        (void)mip;
+        (void)extent;
+        throw std::runtime_error("后端不支持 cube mip 渲染目标");
     }
 
     // 当前帧命令录制（beginFrame 返回 true 后有效）

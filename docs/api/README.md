@@ -40,7 +40,18 @@
 | `ow::editor` | `ow/editor/` | 编辑器辅助（gizmo 数学、多选、撤销栈） |
 | `ow::plugin` | `ow/plugin/` | 插件注册与生命周期 |
 
-构建目标为 `ow_engine`（静态库）。链接后即可使用以上全部模块。
+构建目标为 `ow_engine`（静态库），外部项目使用别名 `OverWriteEngine::engine`。链接后即可使用以上全部模块。
+
+便捷头：
+
+```cpp
+#include <ow/ow.hpp>    // 全部公共子系统
+#include <ow/gfx.hpp>   // 只要图形
+#include <ow/scene.hpp> // 只要场景
+#include <ow/rhi.hpp>   // RHI + Vulkan 工厂
+```
+
+`<ow/ow.hpp>` 只做 include 汇总，不引入额外依赖；插件/严格依赖控制仍建议按子系统精确 include。
 
 ### 错误处理
 

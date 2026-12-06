@@ -53,6 +53,16 @@ add_library(ufbx STATIC third_party/ufbx/ufbx.c)
 target_include_directories(ufbx PUBLIC third_party/ufbx)
 target_compile_options(ufbx PRIVATE -w)
 
+# meshoptimizer（vendored；自动 LOD 的 QEM 减面后端，MIT）
+add_library(meshoptimizer STATIC third_party/meshoptimizer/src/simplifier.cpp)
+target_include_directories(meshoptimizer PUBLIC third_party/meshoptimizer/src)
+target_compile_options(meshoptimizer PRIVATE -w)
+
+# bc7enc（vendored；BC7 纹理压缩编码器，MIT/public domain）
+add_library(bc7enc STATIC third_party/bc7enc/bc7enc.c)
+target_include_directories(bc7enc PUBLIC third_party/bc7enc)
+target_compile_options(bc7enc PRIVATE -w)
+
 # Dear ImGui（vendored；调试叠加层用 SDL3 + Vulkan 后端）
 add_library(imgui STATIC
     third_party/imgui-src/imgui.cpp
@@ -114,6 +124,8 @@ add_library(ow_engine STATIC
     src/gfx/async_assets.cpp
     src/gfx/hot_assets.cpp
     src/gfx/mesh_loader.cpp
+    src/gfx/mesh_lod.cpp
+    src/gfx/shader.cpp
     src/gfx/skinned_model.cpp
     src/gfx/fbx_skeletal_model.cpp
     src/gfx/mesh_component.cpp
@@ -164,11 +176,38 @@ target_link_libraries(ow_engine PUBLIC
     Jolt
     lua54
     ufbx
+    meshoptimizer
+    bc7enc
     ${CMAKE_DL_LIBS}
     pthread
     m
 )
 target_link_libraries(ow_engine PRIVATE imgui)
+
+# 插件简化接入：一个 OBJECT 目标 + 自动链接 ow_engine。
+# 用法：
+#   ow_add_plugin(my_plugin SOURCES src/my_plugin.cpp INCLUDE_DIRS src)
+#   target_link_libraries(my_game PRIVATE ow_engine my_plugin)
+# 注意必须是 OBJECT 库：STATIC 归档可能丢弃未引用 TU 的注册宏。
+function(ow_add_plugin NAME)
+    cmake_parse_arguments(ARG "" "" "SOURCES;INCLUDE_DIRS;DEPENDS;COMPILE_OPTIONS" ${ARGN})
+    if(NOT ARG_SOURCES)
+        message(FATAL_ERROR "ow_add_plugin(${NAME}) 缺少 SOURCES")
+    endif()
+    add_library(${NAME} OBJECT ${ARG_SOURCES})
+    target_link_libraries(${NAME} PUBLIC ow_engine ${ARG_DEPENDS})
+    if(ARG_INCLUDE_DIRS)
+        target_include_directories(${NAME} PUBLIC ${ARG_INCLUDE_DIRS})
+    endif()
+    target_compile_features(${NAME} PUBLIC cxx_std_20)
+    # 外部项目调用时 OW_WARNINGS 不在父作用域，使用同一组默认值
+    if(DEFINED OW_WARNINGS)
+        set(_ow_plugin_warnings ${OW_WARNINGS})
+    else()
+        set(_ow_plugin_warnings -Wall -Wextra -Wpedantic)
+    endif()
+    target_compile_options(${NAME} PRIVATE ${_ow_plugin_warnings} ${ARG_COMPILE_OPTIONS})
+endfunction()
 
 # 着色器：构建期编译 GLSL → SPIR-V，输出到 build/shaders（运行时按路径加载）
 find_program(GLSLC_EXECUTABLE glslc REQUIRED)
@@ -188,7 +227,8 @@ foreach(shader_file shaders/object.vert shaders/object.frag shaders/skinned.vert
         shaders/gi_accumulate.comp shaders/mrt_test.frag shaders/gi_scene.frag
         shaders/clear_counters.comp shaders/mrt_forward.frag
         shaders/gi_screen.frag shaders/gi_reproject.frag
-        shaders/gi_world_voxel.comp shaders/gi_world_store.comp)
+        shaders/gi_world_voxel.comp shaders/gi_world_store.comp
+        shaders/prefilter_cube.frag shaders/bc7_preview.frag shaders/billboard.vert)
     get_filename_component(shader_name ${shader_file} NAME)
     set(spirv_file ${OW_SHADER_DIR}/${shader_name}.spv)
     add_custom_command(
@@ -203,50 +243,52 @@ foreach(shader_file shaders/object.vert shaders/object.frag shaders/skinned.vert
 endforeach()
 add_custom_target(ow_shaders DEPENDS ${OW_SHADER_OUTPUTS})
 
-# 内置插件：物理模拟（重力 + 地面碰撞）与自动旋转（组件注册随插件生效）
-add_library(ow_plugin_physics OBJECT plugins/physics/physics_plugin.cpp)
-target_link_libraries(ow_plugin_physics PUBLIC ow_engine)
-target_include_directories(ow_plugin_physics PUBLIC plugins/physics)
-target_compile_options(ow_plugin_physics PRIVATE ${OW_WARNINGS})
+# 导入简化：链接 ow_engine 即自动构建 SPIR-V，并带上运行时 shader 路径。
+# 外部项目只需：
+#   add_subdirectory(OverWriteEngine ...)
+#   target_link_libraries(game PRIVATE OverWriteEngine::engine)
+add_library(OverWriteEngine::engine ALIAS ow_engine)
+target_compile_definitions(ow_engine INTERFACE
+    OW_SHADER_DIR="${OW_SHADER_DIR}"
+)
+add_dependencies(ow_engine ow_shaders)
 
-add_library(ow_plugin_spin OBJECT plugins/spin/spin_plugin.cpp)
-target_link_libraries(ow_plugin_spin PUBLIC ow_engine)
-target_include_directories(ow_plugin_spin PUBLIC plugins/spin)
-target_compile_options(ow_plugin_spin PRIVATE ${OW_WARNINGS})
+# 内置插件：物理模拟（重力 + 地面碰撞）
+ow_add_plugin(ow_plugin_physics
+    SOURCES plugins/physics/physics_plugin.cpp
+    INCLUDE_DIRS plugins/physics)
+
+ow_add_plugin(ow_plugin_spin
+    SOURCES plugins/spin/spin_plugin.cpp
+    INCLUDE_DIRS plugins/spin)
 
 # 物理扩展插件：约束 / 触发区 / 角色控制器（共用 Context.physics）
-add_library(ow_plugin_joints OBJECT plugins/physics_joints/joints_plugin.cpp)
-target_link_libraries(ow_plugin_joints PUBLIC ow_engine)
-target_include_directories(ow_plugin_joints PUBLIC plugins/physics_joints)
-target_compile_options(ow_plugin_joints PRIVATE ${OW_WARNINGS})
+ow_add_plugin(ow_plugin_joints
+    SOURCES plugins/physics_joints/joints_plugin.cpp
+    INCLUDE_DIRS plugins/physics_joints)
 
-add_library(ow_plugin_sensor OBJECT plugins/physics_sensor/sensor_plugin.cpp)
-target_link_libraries(ow_plugin_sensor PUBLIC ow_engine)
-target_include_directories(ow_plugin_sensor PUBLIC plugins/physics_sensor)
-target_compile_options(ow_plugin_sensor PRIVATE ${OW_WARNINGS})
+ow_add_plugin(ow_plugin_sensor
+    SOURCES plugins/physics_sensor/sensor_plugin.cpp
+    INCLUDE_DIRS plugins/physics_sensor)
 
-add_library(ow_plugin_character OBJECT plugins/physics_character/character_plugin.cpp)
-target_link_libraries(ow_plugin_character PUBLIC ow_engine)
-target_include_directories(ow_plugin_character PUBLIC plugins/physics_character)
-target_compile_options(ow_plugin_character PRIVATE ${OW_WARNINGS})
+ow_add_plugin(ow_plugin_character
+    SOURCES plugins/physics_character/character_plugin.cpp
+    INCLUDE_DIRS plugins/physics_character)
 
 # 渲染风格插件：PBR（写实）与 NPR（Toon）材质预设 + 光照基线
-add_library(ow_plugin_render_pbr OBJECT plugins/render_pbr/render_pbr.cpp)
-target_link_libraries(ow_plugin_render_pbr PUBLIC ow_engine)
-target_include_directories(ow_plugin_render_pbr PUBLIC plugins/render_pbr)
-target_compile_options(ow_plugin_render_pbr PRIVATE ${OW_WARNINGS})
+ow_add_plugin(ow_plugin_render_pbr
+    SOURCES plugins/render_pbr/render_pbr.cpp
+    INCLUDE_DIRS plugins/render_pbr)
 
-add_library(ow_plugin_render_npr OBJECT plugins/render_npr/render_npr.cpp)
-target_link_libraries(ow_plugin_render_npr PUBLIC ow_engine)
-target_include_directories(ow_plugin_render_npr PUBLIC plugins/render_npr)
-target_compile_options(ow_plugin_render_npr PRIVATE ${OW_WARNINGS})
+ow_add_plugin(ow_plugin_render_npr
+    SOURCES plugins/render_npr/render_npr.cpp
+    INCLUDE_DIRS plugins/render_npr)
 
 # 内置插件：水体模拟（动态波浪水面）
-add_library(ow_plugin_water OBJECT plugins/water/water_plugin.cpp)
-target_link_libraries(ow_plugin_water PUBLIC ow_engine)
-target_include_directories(ow_plugin_water PUBLIC plugins/water)
-# SPH 是数值热点：Debug 构建下也开优化，避免示例帧率过低
-target_compile_options(ow_plugin_water PRIVATE ${OW_WARNINGS} -O2)
+ow_add_plugin(ow_plugin_water
+    SOURCES plugins/water/water_plugin.cpp
+    INCLUDE_DIRS plugins/water
+    COMPILE_OPTIONS -O2)
 
 # 最小示例：跑通"初始化 → 窗口 → 摄像机 → 主循环 → 渲染"的最短路径
 add_executable(ow_sandbox examples/sandbox/main.cpp)
@@ -410,15 +452,20 @@ target_compile_definitions(ow_skinned_demo PRIVATE
     OW_ASSET_DIR="${CMAKE_CURRENT_SOURCE_DIR}/examples/assets"
 )
 
-# 示例插件：OBJECT 库（STATIC 归档会丢弃未被引用 TU 的静态初始化器，注册会丢失）
-add_library(ow_plugin_hello OBJECT examples/plugins/hello_plugin/hello_plugin.cpp)
-target_link_libraries(ow_plugin_hello PUBLIC ow_engine)
-target_compile_options(ow_plugin_hello PRIVATE ${OW_WARNINGS})
+# 示例插件：ow_add_plugin 自动创建 OBJECT 库并链接 ow_engine
+ow_add_plugin(ow_plugin_hello
+    SOURCES examples/plugins/hello_plugin/hello_plugin.cpp
+    INCLUDE_DIRS examples/plugins/hello_plugin)
 
 # 性能基线工具（不注册为测试；改动前后对比用）
 add_executable(ow_bench_perf tools/bench_perf.cpp)
 target_link_libraries(ow_bench_perf PRIVATE ow_engine ow_plugin_water)
 target_compile_options(ow_bench_perf PRIVATE ${OW_WARNINGS})
+
+# LOD 离线生成工具：高模模型减面，输出 LOD OBJ + 清单 JSON
+add_executable(ow_lodgen tools/lodgen.cpp)
+target_link_libraries(ow_lodgen PRIVATE ow_engine)
+target_compile_options(ow_lodgen PRIVATE ${OW_WARNINGS})
 
 # 单元测试：include(CTest) 提供 BUILD_TESTING 开关（默认开启）
 include(CTest)
@@ -439,6 +486,12 @@ if(BUILD_TESTING)
     target_link_libraries(test_log PRIVATE ow_engine)
     target_compile_options(test_log PRIVATE ${OW_WARNINGS})
     ow_test(test_log test_log)
+
+    # 总便捷头 <ow/ow.hpp>：验证所有公共头可共存（纯 CPU）
+    add_executable(test_umbrella tests/test_umbrella.cpp)
+    target_link_libraries(test_umbrella PRIVATE ow_engine)
+    target_compile_options(test_umbrella PRIVATE ${OW_WARNINGS})
+    ow_test(test_umbrella test_umbrella)
 
     add_executable(test_life tests/test_life.cpp)
     target_link_libraries(test_life PRIVATE ow_engine)
@@ -719,6 +772,14 @@ if(BUILD_TESTING)
     )
     ow_test(test_gltf_occlusion test_gltf_occlusion)
 
+    add_executable(test_gltf_material_maps tests/test_gltf_material_maps.cpp)
+    target_link_libraries(test_gltf_material_maps PRIVATE ow_engine)
+    target_compile_options(test_gltf_material_maps PRIVATE ${OW_WARNINGS})
+    target_compile_definitions(test_gltf_material_maps PRIVATE
+        OW_ASSET_DIR="${CMAKE_CURRENT_SOURCE_DIR}/tests/assets"
+    )
+    ow_test(test_gltf_material_maps test_gltf_material_maps)
+
     # 示例自动化冒烟：启动 60 帧后自动退出，断言无崩溃（需要显示环境）
     ow_test(test_example_first_person ow_first_person --frames 60 --no-validation)
     ow_test(test_example_forest_demo ow_forest_demo --frames 60 --no-validation)
@@ -922,6 +983,27 @@ if(BUILD_TESTING)
     target_link_libraries(test_mesh_batcher PRIVATE ow_engine)
     target_compile_options(test_mesh_batcher PRIVATE ${OW_WARNINGS})
     ow_test(test_mesh_batcher test_mesh_batcher)
+
+    add_executable(test_mesh_lod tests/test_mesh_lod.cpp)
+    target_link_libraries(test_mesh_lod PRIVATE ow_engine)
+    target_compile_options(test_mesh_lod PRIVATE ${OW_WARNINGS})
+    ow_test(test_mesh_lod test_mesh_lod)
+
+    add_executable(test_shader_library tests/test_shader_library.cpp)
+    target_link_libraries(test_shader_library PRIVATE ow_engine)
+    target_compile_options(test_shader_library PRIVATE ${OW_WARNINGS})
+    target_compile_definitions(test_shader_library PRIVATE
+        OW_SHADER_DIR="${OW_SHADER_DIR}"
+        OW_SHADER_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}/shaders"
+    )
+    ow_test(test_shader_library test_shader_library)
+
+    # LOD 工具冒烟：加载 OBJ → 减面 → 写 GLB/清单，退出码非 0 即失败
+    add_test(NAME test_lodgen
+             COMMAND $<TARGET_FILE:ow_lodgen>
+                     ${CMAKE_CURRENT_SOURCE_DIR}/examples/assets/torus.obj
+                     --out-dir ${CMAKE_CURRENT_BINARY_DIR}/lodgen_test
+                     --levels 2 --ratio 0.5 --force)
 
     add_executable(test_mesh_loading tests/test_mesh_loading.cpp)
     target_link_libraries(test_mesh_loading PRIVATE ow_engine)

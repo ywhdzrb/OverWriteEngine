@@ -39,7 +39,7 @@ layout(location = 3) out vec3 out_color;
 void main() {
     mat4 model = mat4(in_model_0, in_model_1, in_model_2, in_model_3);
     vec4 world_position = model * vec4(in_position, 1.0);
-    // 风摆：params2.w = 强度（0 = 静止），时间在 sun_color.w（与逐物体路径一致）
+    // 风摆：params2.w = 强度（0 = 静止；负值为 PBR 探针捕获），时间在 sun_color.w
     const float wind = pc.params2.w;
     if (wind > 0.0) {
         const float time = frame.sun_color.w;

@@ -98,14 +98,20 @@ tools/             开发脚本（示例资产生成、CPU 基准）
 - 不透明实体按网格+材质分组，同一组用实例缓冲一次画完；透明实体按组距降序、独立实例缓冲。
 - 蒙皮实例按骨架+剪辑+1/60s 量化共享关节槽，淡化中的实例不共享。
 - LOD 链按距离选级，切换带占上限前 15%；近/远级各画一份，用 8x8 Bayer 互补 discard 做 dither 过渡。过渡项带唯一 tag 退出实例化，避免 push constant 冲突。
+- 阴影 pass 也按主相机距离选 LOD，并保留阴影专用的 alpha test（0.5）与双面光栅化；单级联分辨率可在 2048/4096 间切换。
+- 天空直接按视线方向采样 equirect HDRI；全局 IBL 用 6 级 GGX 预过滤图集，cube 探针捕获后也用同一套 GPU prefilter 逐面/mip 渲染，不再依赖普通 box mip。
+- 自动 LOD：`gfx::generateMeshLods` 用 QEM 边折叠生成减面链（meshoptimizer 后端，UV/法线参与误差，边界默认锁定）；alpha 卡片模式先按 island 面积丢弃小叶片，再 QEM。`ow_lodgen` 离线批量输出 LOD 与距离清单，高模植被不需要在 Blender 手工减面。
+- 远景 billboard impostor：MeshComponent 提供 impostor 贴图/尺寸/切换距离，超过距离后由 billboard.vert 生成相机朝向 quad，object.frag 做 alpha test 与光照；不参与阴影和 SDF。
+- 着色器：构建期 `glslc` 生成 SPIR-V；`gfx::ShaderLibrary` 额外支持运行时编译 GLSL、反射 set/binding/push constant/顶点输入，并按内容哈希做内存与磁盘缓存。反射结果只用于查询和填 `PipelineDesc`，描述符布局仍是 RHI 固定契约。
 
 ### 光照与后处理
 
 - 方向光 + 4 级 CSM（2048/级、4096 图集、光空间纹素对齐），默认覆盖 80m。
 - PBR：GGX + Smith + Schlick，IBL 用 radiance mip 按 roughness 采样；探针 cube 也生成完整 mip。
 - 地形 splat：R/G 权重混合 layer1/layer2，Lambert 路径。
-- 风摆：顶点着色器按高度加权 + 相位正弦，强度经 `params2.w`。
-- 后处理：亮部提取 → 双向模糊 Bloom → ACES → 暗角；场景颜色可走 `Rgba16Float`。
+- 风摆：顶点着色器按高度加权 + 相位正弦，强度经 `params2.w`，Lambert/PBR/Toon 共用；PBR 探针捕获把 w 覆盖为 -1 跳过风摆。
+- 后处理：亮部提取 → 双向模糊 Bloom → 曝光 → 白平衡 → ACES → 暗角；场景颜色可走 `Rgba16Float`。
+- 局部光：帧 UBO 携带最多 8 盏点光/聚光灯，PBR 与 Lambert 逐光源计算；`cast_shadow_` 用场景 SDF 沿光线短步进做软阴影（alpha 卡片不在 SDF 内）。
 - GI：`SceneSdfClipmap` 后台构建场景 SDF；`GiPass` 用深度重建表面，在 SDF 里软光追 1-4 次反弹，再重投影历史做时间累积。材质通过 set13 读 SDF 做 AO，set15 读屏幕 GI 累积结果。
 - 世界 GI 缓存：`GiPass::render` 末尾把屏幕累积 GI 写进固定世界包围盒（128×64×128m、64³）的 3D 纹理，两段 compute 完成深度→体素索引和体素写入；材质 set16 采样，只在屏幕 GI 接近 0（屏外）时回退使用，强度减半。纹理按帧槽独立，写入与旧值混合 0.12 抑制闪烁。
 - 动态 SDF：实例移动/增删走 `buildSceneSdfWithDeltaReuse` 局部重算；需要并行摊开时用 `updateSdfBricks` 把砖块（如 8³）分给 `TaskScheduler::parallelFor`，砖块互不重叠，结果与全量重建逐位一致。

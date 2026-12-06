@@ -72,12 +72,21 @@ public:
 
     // 时间（秒）：写入帧 UBO 的 sun_color.w，供顶点风摆等时间驱动效果使用
     void setTime(float seconds) noexcept;
+    // 距离雾：density 每米消光系数，height_falloff 高度衰减（1/m），start 起始距离。
+    // density <= 0 关闭（默认）。雾色在线性空间。
+    void setFog(const glm::vec3& color, float density, float height_falloff, float start) noexcept;
     [[nodiscard]] float time() const noexcept;
 
     // CSM 覆盖距离（世界单位）：级联 splits 与相机 far 解耦，far 之外不投影。
     // 默认 80；降低提高近处阴影分辨率，提高扩大覆盖范围。
     void setShadowDistance(float distance);
     [[nodiscard]] float shadowDistance() const noexcept;
+    // 单级联阴影分辨率（默认 2048，图集 2x2 共 4096）。提高到 4096 可把
+    // 80m 覆盖下的纹素从约 4cm 降到约 2cm；显存占用变为 4 倍。需在渲染循环外调用。
+    void setShadowResolution(std::uint32_t cascade_resolution);
+    [[nodiscard]] std::uint32_t shadowResolution() const noexcept {
+        return shadow_cascade_resolution_;
+    }
     // 最近一帧的级联末端距离（x/y/z/w，世界单位；调试/测试用）
     [[nodiscard]] glm::vec4 cascadeSplits() const noexcept;
 
@@ -91,9 +100,28 @@ public:
     [[nodiscard]] float sunIntensity() const noexcept;
     [[nodiscard]] const glm::vec3& ambient() const noexcept;
 
+    // 点光/聚光：position 世界坐标，radius 影响半径，color 线性颜色，
+    // intensity 为峰值亮度。最多 8 个；超出部分忽略。cast_shadow_ 用场景 SDF 做软阴影。
+    struct PointLight {
+        glm::vec3 position_{0.0f};
+        float radius_ = 10.0f;
+        glm::vec3 color_{1.0f};
+        float intensity_ = 1.0f;
+        // spot_angle_degrees_ > 0 时作为聚光灯：direction_ 为光锥朝向（从灯指向场景），
+        // 内锥取外锥的 70%；0 = 普通点光
+        glm::vec3 direction_{0.0f, -1.0f, 0.0f};
+        float spot_angle_degrees_ = 0.0f;
+        // 用场景 SDF 做局部光软阴影（近似；alpha 卡片不在 SDF 里）
+        bool cast_shadow_ = false;
+    };
+    void setPointLights(std::span<const PointLight> lights);
+    void clearPointLights() noexcept;
+    [[nodiscard]] std::span<const PointLight> pointLights() const noexcept;
+
     // 环境贴图（IBL）：radiance 为等距柱状 HDR，irradiance 为 CPU 卷积的漫反射环境。
     // 传空指针恢复默认灰色环境；Environment 的纹理由调用方持有。
-    void setEnvironment(std::shared_ptr<Texture> radiance, std::shared_ptr<Texture> irradiance);
+    void setEnvironment(std::shared_ptr<Texture> radiance, std::shared_ptr<Texture> irradiance,
+                        std::shared_ptr<Texture> prefiltered = nullptr);
 
     // 环境反射探针：半径内最近的探针覆盖全局环境（equirect 辐射/辐照度）。
     // 简化实现：探针直接引用环境贴图，不捕获 cubemap（RHI 无 cube 纹理）；
@@ -230,8 +258,16 @@ private:
         glm::vec4 gi_params_;        // x = 每像素 SDF 间接光缩放（有累积 GI 纹理时为 0）
         glm::vec4 world_gi_bounds_min_;  // 世界 GI 缓存包围盒最小
         glm::vec4 world_gi_bounds_size_; // 世界 GI 缓存包围盒尺寸
+        glm::vec4 point_light_count_;    // x = 有效点光数量
+        // 每盏灯四个 vec4：[位置 xyz, 半径]，[颜色 rgb, 强度]，
+        // [聚光方向 xyz, cos 外锥角]（w < 0 = 点光），[SDF 阴影开关, 0,0,0]
+        std::array<glm::vec4, 32> point_lights_{};
+        glm::vec4 environment_params_;  // x = 是否存在 GGX 预过滤环境
+        // 距离雾：rgb = 雾色（线性），params = {密度, 基准高度, 高度衰减, 起始距离}
+        glm::vec4 fog_color_;
+        glm::vec4 fog_params_;
     };
-    static_assert(sizeof(FrameUniforms) == 496, "帧 uniform 必须按 std140 对齐");
+    static_assert(sizeof(FrameUniforms) == 1072, "帧 uniform 必须按 std140 对齐");
 
     // 每实体推送常量（112 字节，低于 Vulkan 保底 128）
     // 不同着色模型复用同一布局：
@@ -270,6 +306,9 @@ private:
         float lod_fade_ = -1.0f;
         bool lod_second_ = false;      // true = 该 item 画远级（淡入）
         std::uintptr_t lod_tag_ = 0;   // 过渡 item 的唯一 tag（禁止实例化）
+        // 非空 = 远景 impostor：mesh_ 指向共享 quad，贴图/尺寸来自 MeshComponent
+        Texture* impostor_texture_ = nullptr;
+        glm::vec2 impostor_size_{1.0f, 1.0f};
     };
 
     // 每种着色模型一套实例化管线（不透明 + 透明单/双面）
@@ -396,13 +435,16 @@ private:
 
     // GPU 蒙皮：每实体一个槽位（最多 256 骨骼 / 16KB），帧槽双缓冲
     static constexpr std::uint32_t kCascadeCount = 4;
-    static constexpr std::uint32_t kShadowCascadeResolution = 2048;
-    static constexpr std::uint32_t kShadowAtlasSize = 4096;
+    static constexpr std::uint32_t kDefaultShadowCascadeResolution = 2048;
+    std::uint32_t shadow_cascade_resolution_ = kDefaultShadowCascadeResolution;
+    std::uint32_t shadow_atlas_size_ = kDefaultShadowCascadeResolution * 2;
     static constexpr std::uint32_t kMaxJoints = 256;
     static constexpr std::uint32_t kJointSlotBytes = kMaxJoints * 64;
     static constexpr std::uint32_t kSkinnedSlots = 64;
 
     rhi::Device& device_;
+    std::string shader_dir_;
+    bool shadow_resources_ready_ = false;
     std::array<PipelineSet, 3> pipelines_{};
     std::vector<std::unique_ptr<rhi::Buffer>> frame_uniforms_;
     std::shared_ptr<Texture> white_texture_;
@@ -420,6 +462,7 @@ private:
     std::shared_ptr<Texture> orm_texture_;
     std::shared_ptr<Texture> environment_texture_;
     std::shared_ptr<Texture> irradiance_texture_;
+    std::shared_ptr<Texture> prefiltered_environment_texture_;
     std::vector<EnvironmentProbe> environment_probes_;
     // 无 cube 探针时的 fallback（全白 1x1 cube），保证 set7 始终有效
     std::shared_ptr<Texture> probe_fallback_cube_;
@@ -435,6 +478,8 @@ private:
     std::unique_ptr<rhi::Pipeline> toon_outline_instanced_pipeline_;
     std::unique_ptr<rhi::Pipeline> skinned_toon_outline_pipeline_;
     std::unique_ptr<rhi::Pipeline> sky_pipeline_;
+    std::unique_ptr<rhi::Pipeline> impostor_pipeline_;
+    std::shared_ptr<Mesh> impostor_quad_;
     std::vector<std::unique_ptr<rhi::Buffer>> skinned_joint_buffers_;
     std::unique_ptr<rhi::Pipeline> skinned_pipeline_;
     std::unique_ptr<rhi::Pipeline> skinned_pipeline_double_;
@@ -456,6 +501,9 @@ private:
     std::vector<glm::mat4> transparent_skinned_instance_matrices_;
     std::unique_ptr<rhi::Pipeline> skinned_shadow_pipeline_;
     std::unique_ptr<rhi::Pipeline> shadow_instanced_pipeline_;
+    // cube 探针 GGX 预过滤（Rgba8Srgb / Bgra8Srgb 两种附件格式）
+    std::unique_ptr<rhi::Pipeline> probe_prefilter_rgba_pipeline_;
+    std::unique_ptr<rhi::Pipeline> probe_prefilter_bgra_pipeline_;
     std::vector<std::unique_ptr<rhi::Buffer>> shadow_instance_buffers_;
     std::uint32_t shadow_instance_capacity_ = 0;
     std::vector<glm::mat4> shadow_instance_matrices_;
@@ -465,6 +513,10 @@ private:
     std::vector<std::pair<std::size_t, std::size_t>> shadow_group_ranges_;  // (start, count)
     std::vector<Mesh*> shadow_item_meshes_;
     std::vector<glm::mat4> shadow_item_models_;
+    // alpha 裁剪贴图（nullptr = 不透明，绑定白纹理）；与 shadow_item_meshes_ 等长
+    std::vector<rhi::Texture*> shadow_item_albedos_;
+    // alpha cutoff 的 1x1 纹理；与 shadow_item_meshes_ 等长
+    std::vector<rhi::Texture*> shadow_item_cutoffs_;
     std::vector<bool> shadow_item_in_batch_;
     std::unordered_set<Mesh*> shadow_instanced_meshes_;
     std::vector<glm::mat4> joint_scratch_;
@@ -473,6 +525,9 @@ private:
     std::array<glm::mat4, kCascadeCount> cascade_matrices_{};
     glm::vec4 cascade_splits_{0.0f};
     float shadow_distance_ = 80.0f;
+    static constexpr std::size_t kMaxPointLights = 8;
+    std::array<PointLight, kMaxPointLights> point_lights_{};
+    std::size_t point_light_count_ = 0;
     float time_seconds_ = 0.0f;
     std::optional<rhi::RenderTargetFormat> scene_format_;
     bool shadow_ready_ = false;
@@ -482,6 +537,10 @@ private:
     glm::vec3 sun_color_{1.0f, 0.96f, 0.88f};
     float sun_intensity_ = 1.15f;
     glm::vec3 ambient_{0.16f, 0.19f, 0.24f};
+    glm::vec3 fog_color_{0.62f, 0.68f, 0.75f};
+    float fog_density_ = 0.0f;
+    float fog_height_falloff_ = 0.08f;
+    float fog_start_ = 20.0f;
 
     // 每帧复用，避免热路径分配
     std::vector<DrawItem> opaque_items_;

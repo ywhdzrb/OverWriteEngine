@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cmath>
 #include <format>
 #include <fstream>
 #include <stdexcept>
@@ -105,7 +106,7 @@ void PostProcess::createPipelines(std::string_view shader_dir) {
     composite_desc.depthWrite_ = false;
     composite_desc.cullBack_ = false;
     composite_desc.texture_ = true;
-    composite_desc.pushConstantSize_ = 16U;
+    composite_desc.pushConstantSize_ = 32U;  // params + white_balance
     composite_desc.pushConstantsToFragment_ = true;
     composite_pipeline_ = device_.createPipeline(composite_desc);
 }
@@ -160,12 +161,39 @@ void PostProcess::prepare(rhi::CommandList& commands, rhi::Texture& scene_color)
     }
 }
 
+void PostProcess::setWhiteBalanceTemperature(float kelvin) {
+    // Tanner Helland 黑体色近似；白平衡增益取倒数并把绿通道归一到 1
+    const float temperature = std::clamp(kelvin, 1000.0f, 40000.0f) / 100.0f;
+    glm::vec3 color{1.0f};
+    if (temperature <= 66.0f) {
+        color.r = 1.0f;
+        color.g = 0.3900815788f * std::log(temperature) - 0.6318414438f;
+        color.b = temperature <= 19.0f
+                      ? 0.0f
+                      : 0.5432067891f * std::log(temperature - 10.0f) - 1.1962540891f;
+    } else {
+        color.r = 1.2929361861f * std::pow(temperature - 60.0f, -0.1332047592f);
+        color.g = 1.1298908610f * std::pow(temperature - 60.0f, -0.0755148492f);
+        color.b = 1.0f;
+    }
+    color = glm::clamp(color, glm::vec3(0.01f), glm::vec3(1.0f));
+    glm::vec3 gains = glm::vec3(1.0f) / color;
+    gains /= std::max(gains.g, 1e-6f);
+    white_balance_ = gains;
+}
+
 void PostProcess::composite(rhi::CommandList& commands, rhi::Texture& scene_color) {
     commands.bindPipeline(*composite_pipeline_);
     commands.bindTexture(scene_color, rhi::TextureSlot::Albedo);
     commands.bindTexture(*bloom_a_, rhi::TextureSlot::Normal);  // set2 = Bloom
-    const float params[4] = {bloom_strength_, 0.0f, 0.0f, 0.0f};
-    commands.pushConstants(params, 16);
+    const struct {
+        float params[4];
+        float white_balance[4];
+    } push{
+        {bloom_strength_, exposure_, 0.0f, 0.0f},
+        {white_balance_.r, white_balance_.g, white_balance_.b, 1.0f},
+    };
+    commands.pushConstants(&push, 32);
     commands.draw(3);
 }
 

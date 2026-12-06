@@ -181,7 +181,13 @@ int main(int argc, char** argv) {
 
     const auto environment =
         ow::gfx::Environment::load(*device, assetPath("hdri/forest_slope_2k.hdr"));
-    renderer->setEnvironment(environment->radiance(), environment->irradiance());
+    renderer->setEnvironment(environment->radiance(), environment->irradiance(),
+                             environment->prefiltered());
+    if (environment->sunIntensity() > 0.0f) {
+        renderer->setSunDirection(environment->sunDirection());
+        renderer->setSunColor(environment->sunColor(),
+                              std::clamp(environment->sunIntensity(), 1.0f, 3.0f));
+    }
 
     // ===== 世界几何 =====
     const auto start_time_geometry = std::chrono::steady_clock::now();
@@ -345,6 +351,7 @@ int main(int argc, char** argv) {
     };
     auto scene_targets = create_scene_targets();
     ow::gfx::PostProcess post_process(*device, OW_SHADER_DIR, scene_extent);
+    post_process.setExposure(environment->recommendedExposure());
 
     // ===== 调试 UI =====
     std::unique_ptr<ow::debug::DebugOverlay> overlay;

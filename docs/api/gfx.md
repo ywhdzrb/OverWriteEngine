@@ -48,8 +48,13 @@ auto white  = ow::gfx::Texture::createSolid(device, {1, 1, 1, 1});
 | `load(device, path, srgb=true)` | stb 支持的格式；失败抛 `runtime_error` |
 | `createSolid(device, color, srgb=true)` | 单色纹理 |
 | `create(device, pixels, w, h, srgb=true)` | 从 RGBA8 像素创建，异步加载回调里用 |
+| `createCompressed(device, pixels, w, h, srgb, perceptual)` | CPU 生成完整 mip 链并逐级 BC7 压缩，上传多 mip |
 
 `rhiTexture()` 拿底层纹理，`size()` 拿尺寸。颜色贴图 `srgb=true`，法线/AO/ORM 用 `false`。纹理随 `shared_ptr` 共享，必须在 Device 之前析构。
+
+显存控制：`Texture::setMaxDimension(2048)` 设置 2D 纹理上限（默认 2048），超出的贴图在 CPU 做 box 降采样，4K 贴图的显存/带宽降为 1/4；`0` 表示不限制。模型贴图默认 8x 各向异性过滤，采样器状态可在 `rhi::TextureDesc` 的 `address_u_/v_/w_` 与 `anisotropy_` 里覆盖。
+
+BC7：`Texture::setCompressionEnabled(true)` 后，`Texture::create/load` 对 >=1024 的 2D 纹理自动走 `createCompressed`；也可以显式调用。BC7 块是 16 字节/4x4，完整 mip 链由 CPU 生成后通过 `TextureDesc::mips_` 上传。sRGB 颜色用 `Bc7Srgb`，法线/ORM 用 `Bc7Unorm`；BC7 编码 CPU 成本较高，建议在异步/流送阶段开启。
 
 ## 网格
 
@@ -106,10 +111,12 @@ mat->shading_ = ow::gfx::ShadingModel::Pbr;
 | `reflectivity_` | 1 | 环境反射强度 |
 | `shading_` | Lambert | `Lambert / Pbr / Toon` |
 | `metallic_ / roughness_ / ao_` | 0 / 0.5 / 1 | PBR 参数 |
-| `wind_strength_` | 0 | 顶点风摆强度（Lambert/Toon） |
+| `wind_strength_` | 0 | 顶点风摆强度（Lambert/PBR/Toon 顶点阶段生效） |
 | `terrain_splat_` | false | 开启三层地形混合 |
 | `layer1_ / layer2_ / splat_map_` | 空 | splat 纹理；R/G 是两层权重 |
-| `emissive_` | 空 | 自发光，直接加到光照结果 |
+| `emissive_` | 空 | 自发光贴图，直接加到光照结果 |
+| `emissive_factor_` | (1,1,1) | 乘在 `emissive_` 上的线性 HDR 因子（glTF emissiveFactor × strength） |
+| `emission_` | (0,0,0) | 无贴图时的自发光颜色，同时作为 SDF/GI 的代表色 |
 | `rim_ / toon_steps_` | 0.6 / 3 | Toon 边缘光与色阶数 |
 
 `transparent()` 返回 `alpha_ < 0.999`。
@@ -126,6 +133,8 @@ auto& comp = entity->add<ow::gfx::MeshComponent>(mesh, material, "hero", "hero_m
 | `submeshes_` | 按 primitive 拆分，非空时优先于 `mesh_`，渲染和 SDF 按子网格展开 |
 | `lod_meshes_` / `lod_max_distances_` / `lod_asset_names_` | LOD 链，距离严格递增 |
 | `clusters_` | 虚拟几何 cluster，与 LOD 互斥，优先级更高 |
+| `impostor_texture_` / `impostor_asset_name_` | 远景 billboard 贴图与序列化名 |
+| `impostor_size_` / `impostor_distance_` | billboard 本地宽/高与切换距离 |
 | `asset_name_` / `material_name_` | 序列化用的资产名 |
 
 `resolveSceneAssets(scene, assets)` 与 `resolveEntityAssets(entity, assets)` 按资产名填指针，缺失时保留空指针并记警告。
@@ -163,6 +172,77 @@ auto mesh = std::make_shared<ow::gfx::Mesh>(device, merged.vertices_, merged.ind
 
 把多个静态 `(MeshData, transform)` 合并成一个大网格，N 个 draw call 变 1 个。变换在合并时烘焙进顶点，法线用逆转置变换。只适合静态物体，动态/蒙皮网格不要合并。
 
+## 自动 LOD
+
+头文件：`ow/gfx/mesh_lod.hpp`
+
+```cpp
+ow::gfx::MeshLodOptions options;
+options.ratios_ = {0.5f, 0.25f, 0.125f};  // 相对源三角形
+options.target_error_ = 0.02f;            // 相对包围盒
+ow::gfx::MeshLodChain chain = ow::gfx::generateMeshLods(mesh_data, options);
+for (const ow::gfx::MeshLodLevel& level : chain.levels_) {
+    auto mesh = std::make_shared<ow::gfx::Mesh>(
+        device, level.geometry_.vertices_, level.geometry_.indices_);
+    // 填入 MeshComponent::lod_meshes_，距离与 lod_asset_names_ 等长
+}
+```
+
+QEM 减面，法线和 UV 参与误差度量，边界默认锁定。纯 CPU、无全局状态，可以在
+`TaskScheduler` 的后台线程调用。百万级资产用 `tools/lodgen.cpp` 离线生成，
+流程见 [资产管线](../asset_pipeline.md)。
+
+## 着色器库
+
+头文件：`ow/gfx/shader.hpp`
+
+从 GLSL 源或预编译 SPIR-V 加载，运行时用 `glslc` 编译，并反射描述符、push constant、顶点输入和 compute local size。模块按内容哈希缓存，GLSL 编译结果另有磁盘缓存。
+
+```cpp
+ow::gfx::ShaderLibraryOptions options;
+options.cache_dir_ = "build/shader-cache";     // 空 = XDG cache
+ow::gfx::ShaderLibrary shaders(options);
+
+auto vs = shaders.load("shaders/object.vert");                  // 阶段按扩展名推断
+auto fs = shaders.load("shaders/pbr.frag");
+auto cs = shaders.load("shaders/hzb.comp");
+
+// 直接喂现有 RHI 管线；push constant 大小取自反射
+rhi::PipelineDesc desc{};
+desc.vertexShader_ = vs->spirv();
+desc.fragmentShader_ = fs->spirv();
+desc.pushConstantSize_ =
+    ow::gfx::combinedPushConstantSize(*vs, *fs);
+auto pipeline = device.createPipeline(desc);
+
+// 反射查询
+const auto* frame = fs->reflection().findDescriptor(0, 0);
+if (frame != nullptr) {
+    // frame->type_ == DescriptorType::UniformBuffer
+}
+for (const auto& input : vs->reflection().vertex_inputs_) {
+    // input.location_ / component_count_ / integer_
+}
+```
+
+`ShaderReflection` 包含：
+
+| 字段 | 内容 |
+| --- | --- |
+| `descriptors_` | set/binding、类型、数组长度、变量名 |
+| `vertex_inputs_` | location、分量数、位宽、整数标记（仅顶点阶段） |
+| `push_constant_members_` | 每个成员的 offset/size/名字 |
+| `push_constant_size_` | 可直接填 `PipelineDesc::pushConstantSize_` |
+| `local_size_` | compute `local_size_x/y/z` |
+
+缓存接口：`stats()` 返回内存命中、磁盘命中、实际编译次数和当前模块数；`clear()` 清内存缓存（磁盘保留）。源文件修改后哈希变化，自动重新编译；`load` 返回的 `ShaderModule` 不可变，可以被多个管线共享。
+
+限制：
+
+- 需要运行时有 `glslc`；只加载 `.spv` 时不需要
+- 缓存键只包含源文件内容与编译参数，不追踪 `#include` 的间接依赖
+- 描述符布局仍由 RHI 固定契约决定，反射用于查询和校验，不会自动创建新的 descriptor set layout
+
 ## 环境贴图
 
 头文件：`ow/gfx/environment.hpp`
@@ -170,10 +250,19 @@ auto mesh = std::make_shared<ow::gfx::Mesh>(device, merged.vertices_, merged.ind
 ```cpp
 auto env = ow::gfx::Environment::load(device, "assets/sky.hdr");
 auto fallback = ow::gfx::Environment::createDefault(device);
-renderer.setEnvironment(env->radiance(), env->irradiance());
+renderer.setEnvironment(env->radiance(), env->irradiance(), env->prefiltered());
 ```
 
-`load` 读等距柱状 HDR，CPU 卷积出漫反射 irradiance；`createDefault` 生成程序化天空/地面，不依赖资产。
+`load` 读等距柱状 HDR，CPU 卷积漫反射 irradiance，并生成 6 级 GGX 预过滤反射图集；`createDefault` 生成程序化天空/地面。`prefiltered()` 可空，传入后 `pbr.frag` 用真实 GGX 预过滤替代普通 box mip，粗糙金属反射不再糊。
+
+HDR 分析接口：
+
+| 字段 | 说明 |
+| --- | --- |
+| `sunDirection()` | 从最亮区域估计的指向太阳方向，可直接喂 `setSunDirection` |
+| `sunColor()` / `sunIntensity()` | 归一化主光颜色与峰值亮度 |
+| `averageLuminance()` | 立体角加权平均亮度 |
+| `recommendedExposure()` | `log2(0.18 / averageLuminance)`，可直接给 `PostProcess::setExposure` |
 
 ## 渲染器
 
@@ -184,7 +273,19 @@ ow::gfx::Renderer renderer(device, "shaders",
                            ow::rhi::RenderTargetFormat::Rgba16Float);  // HDR 场景
 renderer.setSunDirection({0.4f, -1.0f, 0.3f});   // 指向太阳
 renderer.setSunColor({1.0f, 0.96f, 0.9f}, 3.0f);
-renderer.setEnvironment(env->radiance(), env->irradiance());
+renderer.setEnvironment(env->radiance(), env->irradiance(), env->prefiltered());
+renderer.setShadowResolution(2048);              // 4096 可把纹素减半（显存 4x）
+renderer.setShadowDistance(60.0f);
+// 点光（最多 8 盏，无阴影）
+const ow::gfx::Renderer::PointLight lamp{
+    .position_ = {0.0f, 2.0f, 0.0f}, .radius_ = 8.0f,
+    .color_ = {1.0f, 0.85f, 0.65f}, .intensity_ = 4.0f,
+    .direction_ = {0.0f, -1.0f, 0.0f},  // 聚光朝向；spot_angle_degrees_ > 0 时生效
+    .spot_angle_degrees_ = 35.0f};
+renderer.setPointLights(std::span(&lamp, 1));
+// 后处理曝光/白平衡
+post.setExposure(env->recommendedExposure());
+post.setWhiteBalanceTemperature(5600.0f);
 renderer.renderShadow(cmd, scene, camera);
 cmd.beginPass(scene_pass);
 renderer.drawSky(cmd);
@@ -199,11 +300,13 @@ cmd.endPass();
 | `render(cmd, extent, scene, camera)` | 在已开启的 pass 内绘制；返回本帧统计 |
 | `setTime(seconds)` | 写入帧 UBO，供风摆等时间效果 |
 | `setShadowDistance(float)` | CSM 覆盖距离，默认 80 |
+| `setShadowResolution(uint32_t)` | 单级联分辨率，默认 2048；4096 显存 4x、纹素减半 |
 | `cascadeSplits()` | 最近一帧的级联末端距离 |
 | `setSunDirection/SunColor/Ambient` | 定向光与环境光 |
-| `setEnvironment(radiance, irradiance)` | IBL；传空恢复默认灰环境 |
+| `setPointLights(span<PointLight>)` | 最多 8 盏点光/聚光，PBR/Lambert 生效；`cast_shadow_` 开启 SDF 软阴影 |
+| `setEnvironment(radiance, irradiance, prefiltered=null)` | IBL；prefiltered 为 GGX 反射图集 |
 | `addEnvironmentProbe/clearEnvironmentProbes` | 半径内最近的探针覆盖全局环境 |
-| `captureEnvironmentProbe(...)` | 渲染 6 个 cube 面，返回带 mip 的 cube 探针 |
+| `captureEnvironmentProbe(...)` | 渲染 6 个 cube 面，再用 GPU GGX prefilter 生成完整 mip 链 |
 | `setSceneSdf(tex, bounds_min, bounds_max)` | 材质用场景 SDF 做 AO/间接光 |
 | `clearSceneSdf()` | 恢复 1x1 远距离纹理 |
 | `setGiTexture(rhi::Texture*)` | 屏幕空间 GI，设置后关闭每像素 SDF 间接光 |
@@ -214,7 +317,7 @@ cmd.endPass();
 | `renderShadow(cmd, scene, camera)` | 4 级 CSM；在场景 pass 之前调用 |
 | `generateClusterHzb(cmd, depth, size)` | 生成 32×32 HZB，供遮挡剔除 |
 | `prepareClusterCulling(cmd, scene, camera)` | 在 pass 开启前记录 compute dispatch |
-| `drawSky(cmd)` | 场景 pass 内、几何之前；未设环境时是空操作 |
+| `drawSky(cmd)` | 场景 pass 内、几何之前；按视线方向采样 equirect HDR，未设环境时是空操作 |
 | `reloadShaders(shader_dir)` | 重建全部管线，失败恢复旧管线并抛异常 |
 | `invalidateCollectCache()` | 静态标记或场景结构变化后强制重建收集缓存 |
 
@@ -233,7 +336,7 @@ device.beginSwapchainPass();
 post.composite(cmd, *scene_color);      // 交换链 pass 内
 ```
 
-`prepare` 做亮部提取 + 双向模糊 Bloom，`composite` 做 ACES 色调映射和暗角。尺寸变化时调 `resize`。
+`prepare` 做亮部提取 + 双向模糊 Bloom，`composite` 做曝光、白平衡、ACES 色调映射和暗角。`setExposure(stops)` 按档调整；`setWhiteBalance(rgb)` 或 `setWhiteBalanceTemperature(kelvin)` 统一不同 HDR 的色温。尺寸变化时调 `resize`。
 
 `FullscreenPass` 是更基础的全屏三角形：构造时指定片元着色器名，`draw(cmd, source)` 在当前 pass 内画一张输入纹理。
 

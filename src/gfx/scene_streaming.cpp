@@ -354,6 +354,11 @@ void SceneStreamer::submitPrepare(std::size_t index) {
                     struct State {
                         std::size_t next_ = 0;
                         std::shared_ptr<Mesh> mesh_;
+                        // 分帧材质上传：material_ 非空时 texture_stage_ 指向下一张贴图
+                        std::shared_ptr<Material> material_;
+                        std::size_t material_part_ = 0;
+                        std::size_t texture_stage_ = 0;
+                        bool model_material_ = false;
                     };
                     auto state = std::make_shared<State>();
                     *prepared_assets = [jobs, state, primitive_device, primitive_pool, specs](
@@ -375,6 +380,11 @@ void SceneStreamer::submitPrepare(std::size_t index) {
                                            : material_base;
                             };
                             for (std::size_t i = 0; i < part_count; ++i) {
+                                // 正在分帧上传的材质属于 material_part_；
+                                // 之前的 part 资产已注册，直接跳过
+                                if (state->material_ != nullptr && i < state->material_part_) {
+                                    continue;
+                                }
                                 const PartJob& part = job.parts_[i];
                                 const std::string mesh_name = part_mesh_name(i);
                                 if (assets.find<Mesh>(mesh_name) == nullptr) {
@@ -400,73 +410,149 @@ void SceneStreamer::submitPrepare(std::size_t index) {
                                 }
                                 const std::string material_name = part_material_name(i);
                                 if (assets.find<Material>(material_name) == nullptr) {
-                                    auto material = std::make_shared<Material>();
-                                    material->base_color_ = glm::vec3(0.8f);
-                                    // 识别加载器的默认空材质（OBJ 无 MTL 时）：
-                                    // 空名 + 白色 + 默认 PBR 参数 + 无贴图
-                                    const bool has_model_material =
-                                        part.material_ != nullptr &&
-                                        (!part.material_->name_.empty() ||
-                                         part.material_->albedo_image_ != nullptr ||
-                                         part.material_->normal_image_ != nullptr ||
-                                         (part.material_->base_color_ !=
-                                          glm::vec4(1.0f)) ||
-                                         part.material_->metallic_ != 0.0f ||
-                                         part.material_->roughness_ != 0.5f ||
-                                         part.material_->alpha_cutoff_ != 0.0f);
-                                    if (has_model_material) {
-                                        const ModelMaterial& source = *part.material_;
-                                        material->base_color_ = glm::vec3(source.base_color_);
-                                        material->metallic_ = source.metallic_;
-                                        material->roughness_ = source.roughness_;
-                                        material->alpha_cutoff_ = source.alpha_cutoff_;
-                                        material->double_sided_ = source.double_sided_;
-                                        const auto make_texture =
-                                            [&](const std::shared_ptr<ModelImage>& image,
-                                                bool srgb) {
-                                                if (image == nullptr ||
-                                                    image->pixels_.empty()) {
-                                                    return std::shared_ptr<Texture>();
-                                                }
-                                                return Texture::create(
-                                                    *primitive_device, image->pixels_,
-                                                    image->width_, image->height_, srgb);
-                                            };
-                                        const auto register_texture =
-                                            [&](const char* suffix,
-                                                std::shared_ptr<Texture> texture) {
-                                                if (texture == nullptr) {
-                                                    return;
-                                                }
-                                                assets.add<Texture>(
-                                                    material_name + suffix, texture);
-                                            };
-                                        material->albedo_ =
-                                            make_texture(source.albedo_image_, true);
-                                        register_texture(".albedo", material->albedo_);
-                                        material->normal_ =
-                                            make_texture(source.normal_image_, false);
-                                        register_texture(".normal", material->normal_);
-                                        material->metallic_roughness_ = make_texture(
-                                            source.metallic_roughness_image_, false);
-                                        register_texture(".orm",
-                                                         material->metallic_roughness_);
-                                        material->occlusion_ =
-                                            make_texture(source.occlusion_image_, false);
-                                        register_texture(".occlusion",
-                                                         material->occlusion_);
-                                        material->emissive_ =
-                                            make_texture(source.emissive_image_, true);
-                                        register_texture(".emissive",
-                                                         material->emissive_);
-                                    } else if (material_name.rfind("color:", 0) == 0) {
-                                        float channels[3] = {0.8f, 0.8f, 0.8f};
-                                        std::sscanf(material_name.c_str() + 6, "%f,%f,%f",
-                                                    &channels[0], &channels[1], &channels[2]);
-                                        material->base_color_ =
-                                            glm::vec3(channels[0], channels[1], channels[2]);
+                                    if (state->material_ == nullptr) {
+                                        state->material_ = std::make_shared<Material>();
+                                        state->material_->base_color_ = glm::vec3(0.8f);
+                                        state->material_part_ = i;
+                                        state->texture_stage_ = 0;
+                                        // 识别加载器的默认空材质（OBJ 无 MTL 时）：
+                                        // 空名 + 白色 + 默认 PBR 参数 + 无贴图
+                                        const bool has_model_material =
+                                            part.material_ != nullptr &&
+                                            (!part.material_->name_.empty() ||
+                                             part.material_->albedo_image_ != nullptr ||
+                                             part.material_->normal_image_ != nullptr ||
+                                             part.material_->metallic_roughness_image_ != nullptr ||
+                                             part.material_->emissive_image_ != nullptr ||
+                                             part.material_->emissive_color_ != glm::vec3(0.0f) ||
+                                             (part.material_->base_color_ != glm::vec4(1.0f)) ||
+                                             part.material_->metallic_ != 0.0f ||
+                                             part.material_->roughness_ != 0.5f ||
+                                             part.material_->alpha_cutoff_ != 0.0f ||
+                                             part.material_->alpha_blend_);
+                                        state->model_material_ = has_model_material;
+                                        if (has_model_material) {
+                                            const ModelMaterial& source = *part.material_;
+                                            auto material = state->material_;
+                                            material->base_color_ = glm::vec3(source.base_color_);
+                                            material->metallic_ = source.metallic_;
+                                            material->roughness_ = source.roughness_;
+                                            material->alpha_cutoff_ = source.alpha_cutoff_;
+                                            material->double_sided_ = source.double_sided_;
+                                            // glTF BLEND：alpha 必须小于 1 才会走透明 pass；
+                                            // 贴图 alpha 由着色器乘进输出
+                                            if (source.alpha_blend_) {
+                                                material->alpha_ =
+                                                    std::min(source.base_color_.a, 0.99f);
+                                            }
+                                            if (source.emissive_image_ != nullptr) {
+                                                material->emissive_factor_ =
+                                                    source.emissive_color_;
+                                            } else if (source.emissive_color_ != glm::vec3(0.0f)) {
+                                                // 无贴图：renderer 会用 emission_ 生成 1x1 HDR 纹理
+                                                material->emission_ = source.emissive_color_;
+                                            }
+                                        } else if (material_name.rfind("color:", 0) == 0) {
+                                            float channels[3] = {0.8f, 0.8f, 0.8f};
+                                            std::sscanf(material_name.c_str() + 6, "%f,%f,%f",
+                                                        &channels[0], &channels[1], &channels[2]);
+                                            state->material_->base_color_ =
+                                                glm::vec3(channels[0], channels[1], channels[2]);
+                                        }
+                                    }
+                                    auto material = state->material_;
+                                    const ModelMaterial* source = part.material_.get();
+                                    const auto stage_texture =
+                                        [&](const std::shared_ptr<ModelImage>& image, bool srgb,
+                                            std::shared_ptr<Texture>& target,
+                                            const char* suffix) -> bool {
+                                            if (!state->model_material_ || source == nullptr ||
+                                                target != nullptr || image == nullptr ||
+                                                image->pixels_.empty()) {
+                                                return false;
+                                            }
+                                            target = Texture::create(
+                                                *primitive_device, image->pixels_, image->width_,
+                                                image->height_, srgb);
+                                            assets.add<Texture>(material_name + suffix, target);
+                                            return true;
+                                        };
+                                    bool uploaded_texture = false;
+                                    while (state->texture_stage_ < 5 && !uploaded_texture) {
+                                        const std::size_t stage = state->texture_stage_++;
+                                        if (!state->model_material_ || source == nullptr) {
+                                            continue;
+                                        }
+                                        switch (stage) {
+                                        case 0:
+                                            uploaded_texture = stage_texture(
+                                                source->albedo_image_, true, material->albedo_,
+                                                ".albedo");
+                                            break;
+                                        case 1:
+                                            uploaded_texture = stage_texture(
+                                                source->normal_image_, false, material->normal_,
+                                                ".normal");
+                                            break;
+                                        case 2:
+                                            uploaded_texture = stage_texture(
+                                                source->metallic_roughness_image_, false,
+                                                material->metallic_roughness_, ".orm");
+                                            break;
+                                        case 3:
+                                            uploaded_texture = stage_texture(
+                                                source->occlusion_image_, false,
+                                                material->occlusion_, ".occlusion");
+                                            break;
+                                        case 4:
+                                            uploaded_texture = stage_texture(
+                                                source->emissive_image_, true, material->emissive_,
+                                                ".emissive");
+                                            break;
+                                        default:
+                                            break;
+                                        }
+                                    }
+                                    if (uploaded_texture) {
+                                        return false;  // 下一帧继续下一张贴图
+                                    }
+                                    // 材质贴图全部就绪：计算 SDF 代表色并注册
+                                    if (state->model_material_ && source != nullptr &&
+                                        source->emissive_image_ != nullptr) {
+                                        const ModelImage& image = *source->emissive_image_;
+                                        const std::size_t pixels = image.pixels_.size() / 4;
+                                        glm::vec3 average{0.0f};
+                                        if (pixels > 0) {
+                                            // 只采样最多 64K 个像素做 SDF 代表色，
+                                            // 避免 4K 自发光贴图在主线程逐像素扫描
+                                            const std::size_t step =
+                                                std::max<std::size_t>(1, pixels / 65536);
+                                            double red = 0.0;
+                                            double green = 0.0;
+                                            double blue = 0.0;
+                                            std::size_t sampled = 0;
+                                            for (std::size_t p = 0;
+                                                 p < image.pixels_.size(); p += 4 * step) {
+                                                red += std::to_integer<int>(image.pixels_[p]);
+                                                green += std::to_integer<int>(image.pixels_[p + 1]);
+                                                blue += std::to_integer<int>(image.pixels_[p + 2]);
+                                                ++sampled;
+                                            }
+                                            const double scale =
+                                                1.0 / (static_cast<double>(sampled) * 255.0);
+                                            average = glm::vec3(
+                                                static_cast<float>(red * scale),
+                                                static_cast<float>(green * scale),
+                                                static_cast<float>(blue * scale));
+                                        }
+                                        material->emission_ =
+                                            average * source->emissive_color_;
                                     }
                                     assets.add<Material>(material_name, material);
+                                    state->material_.reset();
+                                    state->texture_stage_ = 0;
+                                    state->model_material_ = false;
+                                    return false;  // 每个新材质让出一次
                                 }
                             }
                             if (part_count > 1) {

@@ -180,7 +180,14 @@ int main(int argc, char** argv) {
     // IBL 环境（HDRI）与 PBR 材质贴图
     const auto environment =
         ow::gfx::Environment::load(*device, assetPath("hdri/forest_slope_2k.hdr"));
-    renderer.setEnvironment(environment->radiance(), environment->irradiance());
+    renderer.setEnvironment(environment->radiance(), environment->irradiance(),
+                            environment->prefiltered());
+    if (environment->sunIntensity() > 0.0f) {
+        renderer.setSunDirection(environment->sunDirection());
+        renderer.setSunColor(environment->sunColor(),
+                             std::clamp(environment->sunIntensity(), 1.0f, 3.0f));
+    }
+    post_process.setExposure(environment->recommendedExposure());
     const auto brass_normal =
         ow::gfx::Texture::load(*device, assetPath("pbr/brass_normal.jpg"), /*srgb=*/false);
     const auto brass_arm =

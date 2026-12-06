@@ -26,10 +26,13 @@
 
 #include <algorithm>
 #include <array>
+#include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <exception>
 #include <filesystem>
+#include <format>
+#include <fstream>
 #include <memory>
 #include <vector>
 
@@ -919,18 +922,23 @@ int main() {
                 const auto detail_probe = renderer.captureEnvironmentProbe(
                     detail_scene, glm::vec3(0.0f), *detail_color, *detail_depth, 128);
 
+                // 用球体而不是立方体：球面法线连续，样本区域不会跨到不同立方体面，
+                // 粗糙度 mip 差异只由预过滤质量决定，不受几何朝向影响。
+                const auto portal_sphere = ow::gfx::Mesh::createSphere(*device, 0.8f, 32, 24);
                 ow::scene::Scene portal_scene;
                 const auto make_portal_sphere = [&](float x, float roughness) {
                     const auto mat = std::make_shared<ow::gfx::Material>();
                     mat->shading_ = ow::gfx::ShadingModel::Pbr;
                     mat->base_color_ = glm::vec3(0.5f);
-                    mat->metallic_ = 0.0f;
+                    // 全金属让 IBL 反射占主导，避免漫反射明暗梯度淹没 mip 差异
+                    mat->metallic_ = 1.0f;
                     mat->roughness_ = roughness;
                     mat->reflectivity_ = 1.0f;
+                    mat->wind_strength_ = 0.0f;
                     const auto handle = portal_scene.createEntity();
                     ow::scene::Entity* entity = portal_scene.getEntity(handle);
                     entity->transform().position_ = glm::vec3(x, 0.0f, 0.0f);
-                    entity->add<ow::gfx::MeshComponent>(cube, mat, "cube", "red");
+                    entity->add<ow::gfx::MeshComponent>(portal_sphere, mat, "sphere", "red");
                 };
                 make_portal_sphere(-1.5f, 0.05f);
                 make_portal_sphere(1.5f, 0.95f);
@@ -964,7 +972,7 @@ int main() {
                     double sum = 0.0;
                     double sum_sq = 0.0;
                     int count = 0;
-                    for (int y = 110; y < 146; ++y) {
+                    for (int y = 108; y < 148; ++y) {
                         for (int x = x0; x < x1; ++x) {
                             const std::size_t index = (static_cast<std::size_t>(y) * 256 + x) * 4;
                             const double value = static_cast<double>(pixels[index]);
@@ -976,8 +984,8 @@ int main() {
                     const double mean = sum / static_cast<double>(count);
                     return std::sqrt(sum_sq / static_cast<double>(count) - mean * mean);
                 };
-                const double smooth_stddev = region_stddev(70, 106);
-                const double rough_stddev = region_stddev(150, 186);
+                const double smooth_stddev = region_stddev(30, 72);
+                const double rough_stddev = region_stddev(184, 226);
                 check(smooth_stddev > 5.0, "光滑球反射棋盘细节（方差明显）");
                 check(smooth_stddev > rough_stddev * 1.3,
                       "粗糙球按高 mip 模糊（对比度低于光滑球）");
@@ -1059,6 +1067,72 @@ int main() {
                   "自发光显著提升亮度（无 emissive 对照更暗）");
             std::printf("[OK] render_smoke 自发光：有 emissive R=%d，无 emissive R=%d\n",
                         emissive_red, dark_red);
+        }
+
+        // 点光：无太阳/环境时，点光源应照亮 PBR 物体
+        {
+            const glm::vec3 saved_sun_color = renderer.sunColor();
+            const float saved_sun_intensity = renderer.sunIntensity();
+            const glm::vec3 saved_ambient = renderer.ambient();
+            renderer.setSunColor(saved_sun_color, 0.0f);
+            renderer.setAmbient(glm::vec3(0.0f));
+            renderer.clearPointLights();
+
+            ow::scene::Scene light_scene;
+            {
+                const auto mat = std::make_shared<ow::gfx::Material>();
+                mat->shading_ = ow::gfx::ShadingModel::Pbr;
+                mat->base_color_ = glm::vec3(0.8f);
+                mat->metallic_ = 0.0f;
+                mat->roughness_ = 0.6f;
+                const auto handle = light_scene.createEntity();
+                ow::scene::Entity* entity = light_scene.getEntity(handle);
+                entity->transform().position_ = glm::vec3(0.0f);
+                entity->add<ow::gfx::MeshComponent>(
+                    ow::gfx::Mesh::createSphere(*device, 0.8f, 24, 16), mat, "sphere", "light");
+            }
+            ow::gfx::Camera light_camera;
+            light_camera.setPerspective(45.0f, 0.1f, 100.0f);
+            light_camera.setAspectRatio(1.0f);
+            light_camera.setPosition({0.0f, 0.0f, 3.0f});
+            light_camera.setTarget({0.0f, 0.0f, 0.0f});
+            const auto render_light = [&]() {
+                device->beginFrame();
+                ow::rhi::RenderTarget* targets[] = {color_target.get()};
+                ow::rhi::RenderPassDesc pass{};
+                pass.color_targets_ = targets;
+                pass.depth_target_ = depth_target.get();
+                pass.clear_depth_ = true;
+                pass.clear_color_ = {.red_ = 0.0f, .green_ = 0.0f, .blue_ = 0.0f,
+                                     .alpha_ = 1.0f};
+                renderer.prepareClusterCulling(device->commandList(), light_scene, light_camera);
+                device->commandList().beginPass(pass);
+                (void)renderer.render(device->commandList(), {256, 256}, light_scene,
+                                      light_camera);
+                device->commandList().endPass();
+                device->endFrame();
+                device->waitIdle();
+                std::vector<std::byte> image;
+                device->readTexture(*color_target, image);
+                const std::size_t index = (128 * 256 + 128) * 4;
+                return static_cast<int>(image[index]);
+            };
+            const int unlit = render_light();
+            const ow::gfx::Renderer::PointLight point_light{
+                .position_ = {0.0f, 0.0f, 2.0f},
+                .radius_ = 6.0f,
+                .color_ = {1.0f, 0.95f, 0.9f},
+                .intensity_ = 4.0f,
+            };
+            renderer.setPointLights(std::span(&point_light, 1));
+            const int lit = render_light();
+            renderer.clearPointLights();
+            renderer.setSunColor(saved_sun_color, saved_sun_intensity);
+            renderer.setAmbient(saved_ambient);
+            // 默认环境 IBL 仍在，因此无直接光不是纯黑；点光必须显著提高亮度
+            check(unlit < 160, "无直接光时 PBR 物体不应过亮");
+            check(lit > unlit + 40, "点光应显著照亮 PBR 物体");
+            std::printf("[OK] render_smoke 点光：无光=%d 点光=%d\n", unlit, lit);
         }
 
         // 环境光遮蔽：occlusion 贴图上半 1、下半 0.2，PBR 物体下半应更暗
@@ -1309,6 +1383,73 @@ int main() {
                   "reflectivity 1 的镜面反射明显强于 reflectivity 0（params2.y 未被覆盖）");
             std::printf("[OK] render_smoke reflectivity 防回归：无反射=%lld 全反射=%lld\n",
                         no_reflect, full_reflect);
+        }
+
+        // PBR 风摆防回归：params2.w 曾被探针标志覆盖为 1，PBR 材质的 wind_strength 被吞掉。
+        // 同一场景在 t=0 与 t=2 渲染，有风摆时画面应变化；把强度清零后两帧必须一致。
+        {
+            ow::scene::Scene wind_scene;
+            const auto wind_material = std::make_shared<ow::gfx::Material>();
+            wind_material->shading_ = ow::gfx::ShadingModel::Pbr;
+            wind_material->base_color_ = glm::vec3(0.9f, 0.6f, 0.2f);
+            wind_material->metallic_ = 0.0f;
+            wind_material->roughness_ = 0.7f;
+            wind_material->wind_strength_ = 1.0f;
+            {
+                const auto handle = wind_scene.createEntity();
+                ow::scene::Entity* entity = wind_scene.getEntity(handle);
+                entity->transform().position_ = glm::vec3(0.0f, 1.0f, 0.0f);
+                entity->transform().scale_ = glm::vec3(0.6f, 2.0f, 0.6f);
+                entity->add<ow::gfx::MeshComponent>(cube, wind_material, "cube", "wind");
+            }
+            ow::gfx::Camera wind_camera;
+            wind_camera.setPerspective(45.0f, 0.1f, 100.0f);
+            wind_camera.setAspectRatio(1.0f);
+            wind_camera.setPosition({0.0f, 1.6f, 5.0f});
+            wind_camera.setTarget({0.0f, 1.0f, 0.0f});
+            const auto render_wind_frame = [&](float time, std::vector<std::byte>& output) {
+                renderer.setTime(time);
+                device->beginFrame();
+                ow::rhi::RenderTarget* targets[] = {color_target.get()};
+                ow::rhi::RenderPassDesc pass{};
+                pass.color_targets_ = targets;
+                pass.depth_target_ = depth_target.get();
+                pass.clear_color_ = {.red_ = 0.05f, .green_ = 0.06f, .blue_ = 0.08f,
+                                     .alpha_ = 1.0f};
+                renderer.prepareClusterCulling(device->commandList(), wind_scene, wind_camera);
+                device->commandList().beginPass(pass);
+                (void)renderer.render(device->commandList(), {256, 256}, wind_scene, wind_camera);
+                device->commandList().endPass();
+                device->endFrame();
+                device->waitIdle();
+                output.resize(256 * 256 * 4);
+                device->readTexture(*color_target, output);
+            };
+            const auto frame_difference = [](const std::vector<std::byte>& a,
+                                              const std::vector<std::byte>& b) {
+                std::size_t differences = 0;
+                const std::size_t count = std::min(a.size(), b.size());
+                for (std::size_t i = 0; i < count; ++i) {
+                    if (a[i] != b[i]) {
+                        ++differences;
+                    }
+                }
+                return differences;
+            };
+            std::vector<std::byte> wind_a;
+            std::vector<std::byte> wind_b;
+            render_wind_frame(0.0f, wind_a);
+            render_wind_frame(2.0f, wind_b);
+            const std::size_t moved = frame_difference(wind_a, wind_b);
+            check(moved > 50, "PBR 材质在 t=0/t=2 之间应产生风摆位移");
+            wind_material->wind_strength_ = 0.0f;
+            render_wind_frame(0.0f, wind_a);
+            render_wind_frame(2.0f, wind_b);
+            const std::size_t still = frame_difference(wind_a, wind_b);
+            check(still == 0, "风摆强度为 0 时不同时间帧应完全一致");
+            renderer.setTime(0.0f);
+            std::printf("[OK] render_smoke PBR 风摆：位移像素=%zu 静止差异=%zu\n", moved,
+                        still);
         }
 
         // 透明实例：2 个重叠的半透明红色立方体，像素应为背景与物体色的混合
@@ -1950,6 +2091,239 @@ int main() {
                 check(unlit[0] < 30, "关闭 emission_ 后直接光照归零");
             }
             std::filesystem::remove_all(cell_dir, directory_error);
+        }
+
+        // 天空按视线方向采样 equirect：上红下蓝的 1x2 环境，抬头应为红、低头应为蓝
+        {
+            const float environment_pixels[8] = {1.0f, 0.0f, 0.0f, 1.0f,
+                                                 0.0f, 0.0f, 1.0f, 1.0f};
+            ow::rhi::TextureDesc environment_desc{};
+            environment_desc.size_ = {1, 2};
+            environment_desc.format_ = ow::rhi::TextureFormat::Rgba32Float;
+            environment_desc.pixels_ =
+                std::as_bytes(std::span(environment_pixels, 8));
+            environment_desc.generateMipmaps_ = false;
+            environment_desc.address_v_ = ow::rhi::SamplerAddressMode::ClampToEdge;
+            auto environment =
+                std::make_shared<ow::gfx::Texture>(device->createTexture(environment_desc));
+            renderer.setEnvironment(environment, environment, nullptr);
+
+            ow::scene::Scene empty_scene;
+            const auto sky_color = [&](bool up) {
+                ow::gfx::Camera sky_camera;
+                sky_camera.setPerspective(90.0f, 0.1f, 100.0f);
+                sky_camera.setAspectRatio(1.0f);
+                sky_camera.setPosition({0.0f, 0.0f, 0.0f});
+                sky_camera.setUp({0.0f, 0.0f, 1.0f});
+                sky_camera.setTarget(up ? glm::vec3(0.0f, 1.0f, 0.0f)
+                                        : glm::vec3(0.0f, -1.0f, 0.0f));
+                device->beginFrame();
+                ow::rhi::RenderTarget* targets[] = {color_target.get()};
+                ow::rhi::RenderPassDesc pass{};
+                pass.color_targets_ = targets;
+                pass.depth_target_ = depth_target.get();
+                pass.clear_color_ = {.red_ = 0.0f, .green_ = 0.0f, .blue_ = 0.0f,
+                                     .alpha_ = 1.0f};
+                device->commandList().beginPass(pass);
+                (void)renderer.render(device->commandList(), {256, 256}, empty_scene,
+                                      sky_camera);
+                renderer.drawSky(device->commandList());
+                device->commandList().endPass();
+                device->endFrame();
+                device->waitIdle();
+                device->readTexture(*color_target, pixels);
+                return pixel(128, 128);
+            };
+            const auto up = sky_color(true);
+            const auto down = sky_color(false);
+            check(up[0] > 180 && up[2] < 60, "天空抬头应采样到环境顶部红色");
+            check(down[2] > 180 && down[0] < 60, "天空低头应采样到环境底部蓝色");
+            std::printf("[OK] render_smoke 天空 HDRI：抬头 R=%d B=%d，低头 R=%d B=%d\n",
+                        up[0], up[2], down[0], down[2]);
+        }
+
+        // 纹理尺寸上限：默认 2048，128x128 在 64 上限下应降采样到 64x64
+        {
+            const std::uint32_t saved_limit = ow::gfx::Texture::maxDimension();
+            ow::gfx::Texture::setMaxDimension(64);
+            std::vector<std::byte> pixels_rgba(128 * 128 * 4, std::byte{255});
+            const auto limited = ow::gfx::Texture::create(*device, pixels_rgba, 128, 128, false);
+            check(limited->size().width_ == 64 && limited->size().height_ == 64,
+                  "纹理尺寸上限未生效");
+            ow::gfx::Texture::setMaxDimension(saved_limit);
+            std::printf("[OK] render_smoke 纹理上限：128x128 → %ux%u\n",
+                        limited->size().width_, limited->size().height_);
+        }
+
+        // 阴影分辨率切换：重建 2x2 图集，再恢复默认
+        {
+            renderer.setShadowResolution(1024);
+            check(renderer.shadowResolution() == 1024, "阴影分辨率未切换");
+            renderer.setShadowResolution(2048);
+            check(renderer.shadowResolution() == 2048, "阴影分辨率未恢复");
+            std::printf("[OK] render_smoke 阴影分辨率：1024 ↔ 2048\n");
+        }
+
+        // BC7：CPU 压缩 + 多 mip 上传 + GPU 采样回读
+        {
+            const auto read_shader = [](const char* file) {
+                std::ifstream input(std::format("{}/{}", OW_SHADER_DIR, file),
+                                    std::ios::binary | std::ios::ate);
+                if (!input) {
+                    throw std::runtime_error(std::format("无法读取 {}", file));
+                }
+                const std::streamsize size = input.tellg();
+                input.seekg(0, std::ios::beg);
+                std::vector<std::byte> bytes(static_cast<std::size_t>(size));
+                input.read(reinterpret_cast<char*>(bytes.data()), size);
+                return bytes;
+            };
+            const std::vector<std::byte> fullscreen_vertex =
+                read_shader("fullscreen.vert.spv");
+            const std::vector<std::byte> preview_fragment =
+                read_shader("bc7_preview.frag.spv");
+            ow::rhi::PipelineDesc preview_desc{};
+            preview_desc.vertexShader_ = fullscreen_vertex;
+            preview_desc.fragmentShader_ = preview_fragment;
+            preview_desc.vertexLayout_ = {};
+            preview_desc.depthTest_ = false;
+            preview_desc.depthWrite_ = false;
+            preview_desc.cullBack_ = false;
+            preview_desc.texture_ = true;
+            preview_desc.pushConstantSize_ = 4;
+            preview_desc.pushConstantsToFragment_ = true;
+            preview_desc.color_format_ = ow::rhi::RenderTargetFormat::Rgba8Unorm;
+            const auto preview_pipeline = device->createPipeline(preview_desc);
+            const auto preview_target = device->createRenderTarget(
+                {.size_ = {64, 64}, .format_ = ow::rhi::RenderTargetFormat::Rgba8Unorm});
+
+            std::vector<std::byte> source(64U * 64U * 4U);
+            const auto set_pixel = [&](std::uint32_t x, std::uint32_t y, std::uint8_t r,
+                                       std::uint8_t g, std::uint8_t b) {
+                const std::size_t index =
+                    (static_cast<std::size_t>(y) * 64U + x) * 4U;
+                source[index] = static_cast<std::byte>(r);
+                source[index + 1] = static_cast<std::byte>(g);
+                source[index + 2] = static_cast<std::byte>(b);
+                source[index + 3] = std::byte{255};
+            };
+            for (std::uint32_t y = 0; y < 64; ++y) {
+                for (std::uint32_t x = 0; x < 64; ++x) {
+                    if (y < 32) {
+                        set_pixel(x, y, 255, 0, 0);  // 上左默认红
+                        if (x >= 32) {
+                            set_pixel(x, y, 0, 255, 0);  // 上右绿
+                        }
+                    } else {
+                        set_pixel(x, y, 0, 0, 255);  // 下左蓝
+                        if (x >= 32) {
+                            set_pixel(x, y, 255, 255, 255);  // 下右白
+                        }
+                    }
+                }
+            }
+            const auto bc7 = ow::gfx::Texture::createCompressed(
+                *device, source, 64, 64, false, false);
+            const auto render_lod = [&](float lod) {
+                device->beginFrame();
+                ow::rhi::RenderTarget* targets[] = {preview_target.get()};
+                ow::rhi::RenderPassDesc pass{};
+                pass.color_targets_ = targets;
+                pass.clear_color_ = {.red_ = 0.0f, .green_ = 0.0f, .blue_ = 0.0f,
+                                     .alpha_ = 1.0f};
+                device->commandList().beginPass(pass);
+                device->commandList().bindPipeline(*preview_pipeline);
+                device->commandList().bindTexture(bc7->rhiTexture(),
+                                                  ow::rhi::TextureSlot::Albedo);
+                device->commandList().pushConstants(&lod, sizeof(lod));
+                device->commandList().draw(3);
+                device->commandList().endPass();
+                device->endFrame();
+                device->waitIdle();
+                std::vector<std::byte> output;
+                device->readTexture(*preview_target, output);
+                return output;
+            };
+            const auto read_pixel = [](const std::vector<std::byte>& image, std::uint32_t x,
+                                       std::uint32_t y) {
+                const std::size_t index =
+                    (static_cast<std::size_t>(y) * 64U + x) * 4U;
+                return std::array<int, 3>{
+                    std::to_integer<int>(image[index]),
+                    std::to_integer<int>(image[index + 1]),
+                    std::to_integer<int>(image[index + 2])};
+            };
+            const auto base = render_lod(0.0f);
+            const auto red = read_pixel(base, 16, 16);
+            const auto green = read_pixel(base, 48, 16);
+            const auto blue = read_pixel(base, 16, 48);
+            const auto white = read_pixel(base, 48, 48);
+            check(std::abs(red[0] - 255) < 20 && red[1] < 20 && red[2] < 20,
+                  "BC7 左上象限应为红");
+            check(green[0] < 20 && std::abs(green[1] - 255) < 20 && green[2] < 20,
+                  "BC7 右上象限应为绿");
+            check(blue[0] < 20 && blue[1] < 20 && std::abs(blue[2] - 255) < 20,
+                  "BC7 左下象限应为蓝");
+            check(std::abs(white[0] - 255) < 20 && std::abs(white[1] - 255) < 20 &&
+                      std::abs(white[2] - 255) < 20,
+                  "BC7 右下象限应为白");
+            const auto mip = read_pixel(render_lod(6.0f), 32, 32);
+            check(mip[0] > 90 && mip[0] < 165 && mip[1] > 90 && mip[1] < 165 &&
+                      mip[2] > 90 && mip[2] < 165,
+                  "BC7 最高 mip 应接近灰");
+            std::printf("[OK] render_smoke BC7：四象限 %d/%d/%d/%d，最高 mip 灰=%d\n",
+                        red[0], green[1], blue[2], white[0], mip[0]);
+        }
+
+        // 远景 impostor：距离超过阈值后改画相机朝向 billboard
+        {
+            const auto saved_sun = renderer.sunColor();
+            const float saved_sun_intensity = renderer.sunIntensity();
+            const auto saved_ambient = renderer.ambient();
+            renderer.setSunColor({1.0f, 1.0f, 1.0f}, 1.0f);
+            renderer.setAmbient({0.5f, 0.5f, 0.5f});
+            ow::scene::Scene impostor_scene;
+            const auto impostor_texture =
+                ow::gfx::Texture::createSolid(*device, {0.0f, 1.0f, 0.0f, 1.0f}, false);
+            auto impostor_material = std::make_shared<ow::gfx::Material>();
+            impostor_material->base_color_ = glm::vec3(1.0f);
+            impostor_material->alpha_cutoff_ = 0.5f;
+            const auto handle = impostor_scene.createEntity();
+            auto* entity = impostor_scene.getEntity(handle);
+            entity->transform().position_ = {0.0f, 0.0f, 0.0f};
+            auto component = ow::gfx::MeshComponent(
+                ow::gfx::Mesh::createCube(*device), impostor_material, "cube", "mat");
+            component.impostor_texture_ = impostor_texture;
+            component.impostor_size_ = {2.0f, 2.0f};
+            component.impostor_distance_ = 0.0f;
+            entity->add<ow::gfx::MeshComponent>(std::move(component));
+            ow::gfx::Camera impostor_camera;
+            impostor_camera.setPerspective(45.0f, 0.1f, 100.0f);
+            impostor_camera.setAspectRatio(1.0f);
+            impostor_camera.setPosition({0.0f, 1.0f, 4.0f});
+            impostor_camera.setTarget({0.0f, 1.0f, 0.0f});
+            device->beginFrame();
+            ow::rhi::RenderTarget* targets[] = {color_target.get()};
+            ow::rhi::RenderPassDesc pass{};
+            pass.color_targets_ = targets;
+            pass.depth_target_ = depth_target.get();
+            pass.clear_color_ = {.red_ = 0.0f, .green_ = 0.0f, .blue_ = 0.0f, .alpha_ = 1.0f};
+            device->commandList().beginPass(pass);
+            (void)renderer.render(device->commandList(), {256, 256}, impostor_scene,
+                                  impostor_camera);
+            device->commandList().endPass();
+            device->endFrame();
+            device->waitIdle();
+            std::vector<std::byte> image;
+            device->readTexture(*color_target, image);
+            const std::size_t index = (128 * 256 + 128) * 4;
+            const int r = std::to_integer<int>(image[index]);
+            const int g = std::to_integer<int>(image[index + 1]);
+            const int b = std::to_integer<int>(image[index + 2]);
+            check(g > 40 && g > r + 15 && g > b + 15, "远景 impostor 应显示绿色 billboard");
+            std::printf("[OK] render_smoke 远景 impostor：中心 RGB=%d/%d/%d\n", r, g, b);
+            renderer.setSunColor(saved_sun, saved_sun_intensity);
+            renderer.setAmbient(saved_ambient);
         }
     } catch (const std::exception& error) {
         std::fprintf(stderr, "[FAIL] 渲染冒烟异常：%s\n", error.what());

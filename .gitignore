@@ -1,5 +1,6 @@
 # 构建产物
 build/
+build-*/
 
 # 编辑器生成物
 .vscode/
