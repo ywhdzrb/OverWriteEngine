@@ -18,6 +18,7 @@
 #include "ow/gfx/mesh_component.hpp"
 #include "ow/gfx/mesh_loader.hpp"
 #include "ow/gfx/mesh_lod.hpp"
+#include "ow/gfx/particles.hpp"
 #include "ow/gfx/platform.hpp"
 #include "ow/gfx/post_process.hpp"
 #include "ow/gfx/render_batch.hpp"

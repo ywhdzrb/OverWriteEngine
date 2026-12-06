@@ -20,6 +20,7 @@
 #include "ow/gfx/mesh.hpp"
 #include "ow/gfx/mesh_component.hpp"
 #include "ow/gfx/texture.hpp"
+#include "ow/gfx/particles.hpp"
 #include "ow/log.hpp"
 #include "ow/scene/scene.hpp"
 
@@ -91,6 +92,7 @@ Renderer::Renderer(rhi::Device& device, std::string_view shader_dir,
     skinned_joint_buffers_.resize(frame_slots);
     transparent_skinned_instance_buffers_.resize(frame_slots);
     instance_buffers_.resize(frame_slots);
+    particle_instance_buffers_.resize(frame_slots);
     transparent_instance_buffers_.resize(frame_slots);
     skinned_instance_buffers_.resize(frame_slots);
     shadow_instance_buffers_.resize(frame_slots);
@@ -106,6 +108,24 @@ Renderer::Renderer(rhi::Device& device, std::string_view shader_dir,
         }};
         const std::array<std::uint32_t, 6> indices = {0, 1, 2, 0, 2, 3};
         impostor_quad_ = std::make_shared<Mesh>(device_, vertices, indices);
+    }
+    // 粒子 billboard：单位 quad + 索引（实例缓冲提供中心/尺寸/颜色）
+    {
+        const std::array<ParticleVertex, 4> vertices = {{
+            {{-0.5f, -0.5f}, {0.0f, 1.0f}},
+            {{0.5f, -0.5f}, {1.0f, 1.0f}},
+            {{0.5f, 0.5f}, {1.0f, 0.0f}},
+            {{-0.5f, 0.5f}, {0.0f, 0.0f}},
+        }};
+        const std::array<std::uint32_t, 6> indices = {0, 1, 2, 0, 2, 3};
+        rhi::BufferDesc vertex_desc{};
+        vertex_desc.usage_ = rhi::BufferUsage::Vertex;
+        vertex_desc.data_ = std::as_bytes(std::span(vertices));
+        particle_quad_buffer_ = device_.createBuffer(vertex_desc);
+        rhi::BufferDesc index_desc{};
+        index_desc.usage_ = rhi::BufferUsage::Index;
+        index_desc.data_ = std::as_bytes(std::span(indices));
+        particle_index_buffer_ = device_.createBuffer(index_desc);
     }
     white_texture_ = Texture::createSolid(device, glm::vec4{1.0f}, /*srgb=*/false);
     normal_texture_ = Texture::createSolid(device, {0.5f, 0.5f, 1.0f, 1.0f}, /*srgb=*/false);
@@ -495,6 +515,9 @@ RendererStats Renderer::render(rhi::CommandList& commands, rhi::Extent2D extent,
                                const scene::Scene& scene, const Camera& camera) {
     RendererStats stats{};
     if (extent.width_ == 0 || extent.height_ == 0) {
+        // 提前返回也要清掉本帧粒子指针，避免调用方随后销毁系统留下悬垂
+        particle_system_ = nullptr;
+        particle_texture_ = nullptr;
         return stats;
     }
 
@@ -989,8 +1012,20 @@ RendererStats Renderer::render(rhi::CommandList& commands, rhi::Extent2D extent,
     // 透明蒙皮：在普通透明之后绘制，从远到近
     drawTransparentSkinnedItems(commands, stats);
 
+    // 粒子：透明之后绘制；系统由调用方每帧 update，指针只在本次 render 内有效
+    if (particle_system_ != nullptr) {
+        drawParticles(commands, camera, stats);
+    }
+    particle_system_ = nullptr;
+    particle_texture_ = nullptr;
+
     last_stats_ = stats;
     return stats;
+}
+
+void Renderer::setParticles(const ParticleSystem& system, Texture* texture) {
+    particle_system_ = &system;
+    particle_texture_ = texture;
 }
 
 void Renderer::setInstancingEnabled(bool enabled) noexcept {
@@ -1006,6 +1041,72 @@ Renderer::InstanceTransform Renderer::makeInstanceTransform(const glm::mat4& mod
     transform.model_ = model;
     transform.normal_ = glm::transpose(glm::inverse(model));
     return transform;
+}
+
+void Renderer::ensureParticleInstanceCapacity(std::uint32_t instance_count) {
+    if (instance_count <= particle_instance_capacity_) {
+        return;
+    }
+    std::uint32_t capacity = std::max(particle_instance_capacity_, kParticleCapacityInitial);
+    while (capacity < instance_count) {
+        capacity *= 2;
+    }
+    device_.waitIdle();
+    const std::vector<std::byte> placeholder(static_cast<std::size_t>(capacity) *
+                                             sizeof(ParticleInstance));
+    for (auto& buffer : particle_instance_buffers_) {
+        rhi::BufferDesc desc{};
+        desc.usage_ = rhi::BufferUsage::Vertex;
+        desc.data_ = placeholder;
+        desc.dynamic_ = true;
+        buffer = device_.createBuffer(desc);
+    }
+    particle_instance_capacity_ = capacity;
+}
+
+void Renderer::drawParticles(rhi::CommandList& commands, const Camera& camera,
+                             RendererStats& stats) {
+    if (particle_pipeline_ == nullptr || particle_system_ == nullptr) {
+        return;
+    }
+    const auto particles = particle_system_->particles();
+    if (particles.empty()) {
+        return;
+    }
+    // 粒子实例数组复用成员缓冲，避免每帧堆分配
+    auto& instances = particle_instances_scratch_;
+    instances.clear();
+    instances.reserve(particles.size());
+    for (const Particle& particle : particles) {
+        const float t =
+            std::clamp(particle.age_ / std::max(particle.lifetime_, 1e-4f), 0.0f, 1.0f);
+        ParticleInstance instance{};
+        instance.center_ = particle.position_;
+        instance.size_ = glm::mix(particle.size_start_, particle.size_end_, t);
+        instance.color_ = glm::mix(particle.color_start_, particle.color_end_, t);
+        instances.push_back(instance);
+    }
+    ensureParticleInstanceCapacity(static_cast<std::uint32_t>(instances.size()));
+    auto& instance_buffer = particle_instance_buffers_[device_.frameSlot()];
+    instance_buffer->update(std::as_bytes(std::span(instances)));
+
+    const glm::mat4 inverse_view = glm::inverse(camera.viewMatrix());
+    ParticlePushConstants push{};
+    push.camera_right_ = glm::vec4(glm::normalize(glm::vec3(inverse_view[0])), 0.0f);
+    push.camera_up_ = glm::vec4(glm::normalize(glm::vec3(inverse_view[1])), 0.0f);
+
+    commands.bindPipeline(*particle_pipeline_);
+    commands.bindUniformBuffer(*frame_uniforms_[device_.frameSlot()]);
+    commands.pushConstants(&push, static_cast<std::uint32_t>(sizeof(push)));
+    commands.bindTexture(particle_texture_ != nullptr ? particle_texture_->rhiTexture()
+                                                      : white_texture_->rhiTexture(),
+                         rhi::TextureSlot::Albedo);
+    commands.bindVertexBuffer(*particle_quad_buffer_);
+    commands.bindInstanceBuffer(*instance_buffer, 0);
+    commands.bindIndexBuffer(*particle_index_buffer_);
+    commands.drawIndexedInstanced(6, static_cast<std::uint32_t>(instances.size()));
+    ++stats.draw_calls_;
+    ++stats.transparent_;
 }
 
 void Renderer::ensureInstanceCapacity(std::uint32_t instance_count) {
@@ -3237,6 +3338,51 @@ void Renderer::createPipelines(rhi::Device& device, std::string_view shader_dir)
             desc.color_format_ = *scene_format_;
         }
         impostor_pipeline_ = device.createPipeline(desc);
+    }
+
+    // 粒子 billboard：实例化 quad、alpha 混合、深度测试开/写关
+    {
+        const std::vector<std::byte> particle_vertex =
+            readBinaryFile(std::format("{}/particle.vert.spv", shader_dir));
+        const std::vector<std::byte> particle_fragment =
+            readBinaryFile(std::format("{}/particle.frag.spv", shader_dir));
+        const rhi::VertexAttribute particle_attributes[] = {
+            {.location_ = 0,
+             .offset_ = static_cast<std::uint32_t>(offsetof(ParticleVertex, position_)),
+             .componentCount_ = 2},
+            {.location_ = 1,
+             .offset_ = static_cast<std::uint32_t>(offsetof(ParticleVertex, uv_)),
+             .componentCount_ = 2},
+            {.location_ = 2, .offset_ = 0, .componentCount_ = 3, .binding_ = 1},
+            {.location_ = 3,
+             .offset_ = static_cast<std::uint32_t>(offsetof(ParticleInstance, size_)),
+             .componentCount_ = 1,
+             .binding_ = 1},
+            {.location_ = 4,
+             .offset_ = static_cast<std::uint32_t>(offsetof(ParticleInstance, color_)),
+             .componentCount_ = 4,
+             .binding_ = 1},
+        };
+        rhi::PipelineDesc desc{};
+        desc.vertexShader_ = particle_vertex;
+        desc.fragmentShader_ = particle_fragment;
+        desc.vertexLayout_ = {
+            .stride_ = static_cast<std::uint32_t>(sizeof(ParticleVertex)),
+            .attributes_ = particle_attributes,
+            .instance_stride_ = static_cast<std::uint32_t>(sizeof(ParticleInstance)),
+        };
+        desc.depthTest_ = true;
+        desc.depthWrite_ = false;
+        desc.cullBack_ = false;
+        desc.pushConstantSize_ = static_cast<std::uint32_t>(sizeof(ParticlePushConstants));
+        desc.pushConstantsToFragment_ = false;
+        desc.uniformBuffer_ = true;
+        desc.texture_ = true;
+        desc.blend_ = true;
+        if (scene_format_.has_value()) {
+            desc.color_format_ = *scene_format_;
+        }
+        particle_pipeline_ = device.createPipeline(desc);
     }
 
     // GPU 蒙皮：skinned.vert + 默认 Lambert 片元（关节矩阵走 set0 binding1 动态 UBO）

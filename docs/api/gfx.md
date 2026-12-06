@@ -174,6 +174,28 @@ auto mesh = std::make_shared<ow::gfx::Mesh>(device, merged.vertices_, merged.ind
 
 把多个静态 `(MeshData, transform)` 合并成一个大网格，N 个 draw call 变 1 个。变换在合并时烘焙进顶点，法线用逆转置变换。只适合静态物体，动态/蒙皮网格不要合并。
 
+## 粒子
+
+头文件：`ow/gfx/particles.hpp`
+
+CPU 模拟 + 实例化 billboard 渲染：
+
+```cpp
+ow::gfx::ParticleEmitter emitter;
+emitter.position_ = {0.0f, 1.4f, 0.0f};
+emitter.direction_ = {0.0f, 1.0f, 0.0f};
+emitter.emission_rate_ = 80.0f;
+emitter.lifetime_ = 1.2f;
+emitter.color_start_ = {1.0f, 0.75f, 0.25f, 1.0f};
+emitter.color_end_ = {1.0f, 0.08f, 0.0f, 0.0f};
+
+ow::gfx::ParticleSystem particles;
+particles.update(dt, emitter);              // 每帧推进
+renderer.setParticles(particles, texture);  // render 前设置；texture 可空 = 白色
+```
+
+`Renderer` 用实例化 unit quad 绘制，alpha 混合、深度测试开/写关；粒子位置/尺寸/颜色由实例缓冲提供。粒子系统不排序、没有软粒子/碰撞，CPU 模拟适合数千级；`setParticles` 的指针只在本次 `render` 内使用，render 结束自动清空。
+
 ## 自动 LOD
 
 头文件：`ow/gfx/mesh_lod.hpp`

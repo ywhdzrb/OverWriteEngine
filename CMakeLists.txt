@@ -132,6 +132,7 @@ add_library(ow_engine STATIC
     src/gfx/mesh_component.cpp
     src/gfx/texture.cpp
     src/gfx/image_decode.cpp
+    src/gfx/particles.cpp
     src/gfx/environment.cpp
     src/gfx/post_process.cpp
     src/gfx/mesh_batcher.cpp
@@ -232,7 +233,8 @@ foreach(shader_file shaders/object.vert shaders/object.frag shaders/skinned.vert
         shaders/clear_counters.comp shaders/mrt_forward.frag
         shaders/gi_screen.frag shaders/gi_reproject.frag
         shaders/gi_world_voxel.comp shaders/gi_world_store.comp
-        shaders/prefilter_cube.frag shaders/bc7_preview.frag shaders/billboard.vert)
+        shaders/prefilter_cube.frag shaders/bc7_preview.frag shaders/billboard.vert
+        shaders/particle.vert shaders/particle.frag)
     get_filename_component(shader_name ${shader_file} NAME)
     set(spirv_file ${OW_SHADER_DIR}/${shader_name}.spv)
     add_custom_command(
@@ -545,6 +547,19 @@ if(BUILD_TESTING)
         OW_SHADER_DIR="${OW_SHADER_DIR}"
     )
     ow_test(test_sdf_reflection test_sdf_reflection)
+
+    add_executable(test_particles tests/test_particles.cpp)
+    target_link_libraries(test_particles PRIVATE ow_engine)
+    target_compile_options(test_particles PRIVATE ${OW_WARNINGS})
+    ow_test(test_particles test_particles)
+
+    add_executable(test_particle_render tests/test_particle_render.cpp)
+    target_link_libraries(test_particle_render PRIVATE ow_engine)
+    target_compile_options(test_particle_render PRIVATE ${OW_WARNINGS})
+    target_compile_definitions(test_particle_render PRIVATE
+        OW_SHADER_DIR="${OW_SHADER_DIR}"
+    )
+    ow_test(test_particle_render test_particle_render)
 
     add_executable(test_physics_shapes_joints tests/test_physics_shapes_joints.cpp)
     target_link_libraries(test_physics_shapes_joints PRIVATE ow_engine)

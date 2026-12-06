@@ -38,6 +38,7 @@ class Scene;
 namespace ow::gfx {
 
 struct MeshComponent;  // 大场景 collect 缓存持有组件指针（仅前向声明）
+class ParticleSystem;
 
 
 class Camera;
@@ -76,6 +77,10 @@ public:
     // density <= 0 关闭（默认）。雾色在线性空间。
     void setFog(const glm::vec3& color, float density, float height_falloff, float start) noexcept;
     [[nodiscard]] float time() const noexcept;
+
+    // 本帧粒子：调用方每帧 update 后设置；texture 可空（白色），alpha 混合。
+    // 指针只在本次 render 内使用，render 结束自动清空。
+    void setParticles(const ParticleSystem& system, Texture* texture = nullptr);
 
     // CSM 覆盖距离（世界单位）：级联 splits 与相机 far 解耦，far 之外不投影。
     // 默认 80；降低提高近处阴影分辨率，提高扩大覆盖范围。
@@ -243,6 +248,21 @@ public:
     }
 
 private:
+    // 粒子 billboard：顶点 quad + 实例（中心/世界尺寸/颜色）
+    struct ParticleVertex {
+        glm::vec2 position_;
+        glm::vec2 uv_;
+    };
+    struct ParticleInstance {
+        glm::vec3 center_;
+        float size_ = 0.0f;
+        glm::vec4 color_{1.0f};
+    };
+    struct ParticlePushConstants {
+        glm::vec4 camera_right_;
+        glm::vec4 camera_up_;
+    };
+
     // 帧级 uniform（std140 布局，128 字节）
     struct FrameUniforms {
         glm::mat4 view_projection_;
@@ -432,6 +452,8 @@ private:
     void drawInstancedTransparentBatches(rhi::CommandList& commands, RendererStats& stats);
     void ensureTransparentInstanceCapacity(std::uint32_t instance_count);
     void ensureShadowInstanceCapacity(std::uint32_t instance_count);
+    void drawParticles(rhi::CommandList& commands, const Camera& camera, RendererStats& stats);
+    void ensureParticleInstanceCapacity(std::uint32_t instance_count);
 
     // GPU 蒙皮：每实体一个槽位（最多 256 骨骼 / 16KB），帧槽双缓冲
     static constexpr std::uint32_t kCascadeCount = 4;
@@ -635,6 +657,16 @@ private:
     std::array<InstancedPipelineSet, 3> instanced_pipelines_{};
     std::vector<std::unique_ptr<rhi::Buffer>> instance_buffers_;
     std::uint32_t instance_capacity_ = 0;
+    // 粒子：共享单位 quad/索引 + 每帧槽实例缓冲
+    std::unique_ptr<rhi::Pipeline> particle_pipeline_;
+    std::unique_ptr<rhi::Buffer> particle_quad_buffer_;
+    std::unique_ptr<rhi::Buffer> particle_index_buffer_;
+    std::vector<std::unique_ptr<rhi::Buffer>> particle_instance_buffers_;
+    std::uint32_t particle_instance_capacity_ = 0;
+    std::vector<ParticleInstance> particle_instances_scratch_;
+    static constexpr std::uint32_t kParticleCapacityInitial = 256;
+    const ParticleSystem* particle_system_ = nullptr;
+    Texture* particle_texture_ = nullptr;
     std::vector<InstanceKey> instance_keys_;
     std::vector<InstanceGroup> instance_groups_;
     // 实例变换：模型矩阵 + 逆转置法线矩阵（非均匀缩放正确）

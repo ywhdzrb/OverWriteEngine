@@ -11,6 +11,7 @@
 #include <ow/gfx/material.hpp>
 #include <ow/gfx/mesh.hpp>
 #include <ow/gfx/mesh_component.hpp>
+#include <ow/gfx/particles.hpp>
 #include <ow/gfx/platform.hpp>
 #include <ow/gfx/renderer.hpp>
 #include <ow/gfx/texture.hpp>
@@ -26,6 +27,9 @@
 #include <glm/gtc/quaternion.hpp>
 
 #include <chrono>
+#include <algorithm>
+#include <cmath>
+#include <cstddef>
 #include <cstdio>
 #include <cstdlib>
 #include <format>
@@ -33,6 +37,7 @@
 #include <string>
 #include <string_view>
 #include <thread>
+#include <vector>
 
 #ifndef OW_SHADER_DIR
 #error "OW_SHADER_DIR 未定义：请通过 CMake 构建（着色器路径由构建系统注入）"
@@ -89,6 +94,7 @@ int main(int argc, char** argv) {
     ow::gfx::Camera camera;
     camera.setPerspective(60.0f, 0.1f, 100.0f);
     camera.setPosition({0.0f, 1.2f, 3.0f});
+    camera.setTarget({0.0f, 0.8f, 0.0f});
 
     // 4. 绑定虚拟摄像机到窗口（投影宽高比随窗口尺寸自动变化）
     camera.bindToWindow(window);
@@ -120,9 +126,44 @@ int main(int argc, char** argv) {
     renderer.setSunColor({1.0f, 0.95f, 0.86f}, 1.15f);
     renderer.setAmbient({0.16f, 0.19f, 0.24f});
 
+    // 粒子：立方体上方的火花（CPU 模拟 + 实例化 billboard）
+    ow::gfx::ParticleEmitter emitter;
+    emitter.position_ = {0.0f, 1.6f, 0.0f};
+    emitter.direction_ = {0.0f, 1.0f, 0.0f};
+    emitter.emission_rate_ = 80.0f;
+    emitter.lifetime_ = 0.9f;
+    emitter.speed_min_ = 0.3f;
+    emitter.speed_max_ = 0.7f;
+    emitter.cone_degrees_ = 30.0f;
+    emitter.gravity_ = {0.0f, -1.0f, 0.0f};
+    emitter.size_start_ = 0.09f;
+    emitter.size_end_ = 0.01f;
+    emitter.color_start_ = {1.0f, 0.75f, 0.25f, 1.0f};
+    emitter.color_end_ = {1.0f, 0.08f, 0.0f, 0.0f};
+    emitter.max_particles_ = 256;
+    ow::gfx::ParticleSystem particles;
+
+    // 圆点粒子贴图：白色 RGB + 径向 alpha，避免方块边缘
+    std::vector<std::byte> dot_pixels(32U * 32U * 4U);
+    for (std::uint32_t y = 0; y < 32U; ++y) {
+        for (std::uint32_t x = 0; x < 32U; ++x) {
+            const float dx = (static_cast<float>(x) + 0.5f) / 16.0f - 1.0f;
+            const float dy = (static_cast<float>(y) + 0.5f) / 16.0f - 1.0f;
+            const float radius = std::sqrt(dx * dx + dy * dy);
+            const float alpha = std::clamp((1.0f - radius) * 8.0f, 0.0f, 1.0f);
+            const std::size_t index = (static_cast<std::size_t>(y) * 32U + x) * 4U;
+            dot_pixels[index] = std::byte{255};
+            dot_pixels[index + 1] = std::byte{255};
+            dot_pixels[index + 2] = std::byte{255};
+            dot_pixels[index + 3] = static_cast<std::byte>(alpha * 255.0f);
+        }
+    }
+    const auto dot_texture = ow::gfx::Texture::create(*device, dot_pixels, 32, 32, false);
+
     // 6. 主循环
     ow::input::Input input;
     const auto start_time = std::chrono::steady_clock::now();
+    float last_seconds = 0.0f;
     int frame = 0;
 
     while (!window.closeRequested()) {
@@ -141,6 +182,9 @@ int main(int argc, char** argv) {
         // 7. 其他：物体自转
         const float seconds =
             std::chrono::duration<float>(std::chrono::steady_clock::now() - start_time).count();
+        const float dt = std::clamp(seconds - last_seconds, 0.0f, 0.1f);
+        last_seconds = seconds;
+        particles.update(dt, emitter);
         if (ow::scene::Entity* entity = scene.getEntity(cube)) {
             entity->transform().rotation_ = glm::angleAxis(
                 seconds * 0.8f, glm::normalize(glm::vec3(0.3f, 1.0f, 0.2f)));
@@ -152,6 +196,7 @@ int main(int argc, char** argv) {
             continue;
         }
         renderer.prepareClusterCulling(device->commandList(), scene, camera);
+        renderer.setParticles(particles, dot_texture.get());
         device->beginSwapchainPass();
         (void)renderer.render(device->commandList(), device->extent(), scene, camera);
         device->endSwapchainPass();
