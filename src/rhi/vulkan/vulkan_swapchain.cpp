@@ -146,7 +146,9 @@ bool Swapchain::beginFrame(const ClearColor& clear_color) {
     to_attachment.srcAccessMask = 0;
     to_attachment.dstAccessMask = use_msaa ? VK_ACCESS_TRANSFER_WRITE_BIT
                                            : VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;
-    vkCmdPipelineBarrier(frame.commands_, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT,
+    // 交换链图像来自 present 引擎，acquire 信号在 COLOR_ATTACHMENT_OUTPUT 等待；
+    // 布局转换的 srcStage 必须覆盖该阶段，否则转换可能先于 acquire 完成
+    vkCmdPipelineBarrier(frame.commands_, VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
                          use_msaa ? VK_PIPELINE_STAGE_TRANSFER_BIT
                                   : VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
                          0, 0, nullptr, 0, nullptr, 1, &to_attachment);

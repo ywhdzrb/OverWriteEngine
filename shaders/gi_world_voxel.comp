@@ -32,8 +32,9 @@ void main() {
             world /= world.w;
             const vec3 local =
                 (world.xyz - push.bounds_min.xyz) / push.bounds_size.xyz;
+            // 体素坐标取 [0,1)：local==1.0 会算出 resolution 并越界写 3D 纹理
             if (all(greaterThanEqual(local, vec3(0.0))) &&
-                all(lessThanEqual(local, vec3(1.0)))) {
+                all(lessThan(local, vec3(1.0)))) {
                 const ivec3 voxel =
                     ivec3(local * float(push.resolution));
                 index = uint((voxel.z * int(push.resolution) + voxel.y) *

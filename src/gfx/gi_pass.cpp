@@ -133,6 +133,10 @@ void GiPass::createTargets() {
     world_desc.depth_ = resolution;
     world_desc.storage_ = true;
     world_desc.generateMipmaps_ = false;
+    // 材质按 [0,1] 包围盒 UV 采样，重复寻址会把边界 uv=1 回绕到 0 采错体素
+    world_desc.address_u_ = rhi::SamplerAddressMode::ClampToEdge;
+    world_desc.address_v_ = rhi::SamplerAddressMode::ClampToEdge;
+    world_desc.address_w_ = rhi::SamplerAddressMode::ClampToEdge;
     world_gi_textures_.resize(frame_slots);
     world_voxel_buffers_.resize(frame_slots);
     for (std::uint32_t slot = 0; slot < frame_slots; ++slot) {
