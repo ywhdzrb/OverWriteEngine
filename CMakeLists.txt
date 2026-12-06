@@ -135,6 +135,7 @@ add_library(ow_engine STATIC
     src/gfx/particles.cpp
     src/gfx/taa.cpp
     src/gfx/ssr.cpp
+    src/gfx/terrain.cpp
     src/gfx/environment.cpp
     src/gfx/post_process.cpp
     src/gfx/mesh_batcher.cpp
@@ -306,6 +307,15 @@ add_dependencies(ow_sandbox ow_shaders)
 target_compile_definitions(ow_sandbox PRIVATE
     OW_SHADER_DIR="${OW_SHADER_DIR}"
     OW_ASSET_DIR="${CMAKE_CURRENT_SOURCE_DIR}/examples/assets"
+)
+
+# 地形/植被示例：高度图分块 LOD + 植被撒点 + 风摆
+add_executable(ow_terrain_demo examples/terrain_demo/main.cpp)
+target_link_libraries(ow_terrain_demo PRIVATE ow_engine)
+target_compile_options(ow_terrain_demo PRIVATE ${OW_WARNINGS})
+add_dependencies(ow_terrain_demo ow_shaders)
+target_compile_definitions(ow_terrain_demo PRIVATE
+    OW_SHADER_DIR="${OW_SHADER_DIR}"
 )
 
 # 第一人称示例：纹理/光照/透明 + 物理 + 旋转 + 音频 + 脚本 + 调试 UI + 场景存读
@@ -579,6 +589,11 @@ if(BUILD_TESTING)
     )
     ow_test(test_ssr test_ssr)
 
+    add_executable(test_terrain tests/test_terrain.cpp)
+    target_link_libraries(test_terrain PRIVATE ow_engine)
+    target_compile_options(test_terrain PRIVATE ${OW_WARNINGS})
+    ow_test(test_terrain test_terrain)
+
     add_executable(test_physics_shapes_joints tests/test_physics_shapes_joints.cpp)
     target_link_libraries(test_physics_shapes_joints PRIVATE ow_engine)
     target_compile_options(test_physics_shapes_joints PRIVATE ${OW_WARNINGS})
@@ -834,10 +849,11 @@ if(BUILD_TESTING)
     ow_test(test_example_virtual_world_long_soak ow_virtual_world_demo --frames 2000)
     ow_test(test_example_tech_tour ow_tech_tour --frames 120)
     ow_test(test_example_offscreen ow_offscreen --frames 60)
+    ow_test(test_example_terrain ow_terrain_demo --frames 60)
     set_tests_properties(test_example_first_person test_example_forest_demo
         test_example_gi_demo test_example_virtual_world
         test_example_virtual_world_soak test_example_virtual_world_long_soak
-        test_example_tech_tour test_example_offscreen
+        test_example_tech_tour test_example_offscreen test_example_terrain
         PROPERTIES
         TIMEOUT 900
         PASS_REGULAR_EXPRESSION "关闭|closed|退出"

@@ -33,5 +33,6 @@
 #include "ow/gfx/ssr.hpp"
 #include "ow/gfx/streamed_mesh_pool.hpp"
 #include "ow/gfx/taa.hpp"
+#include "ow/gfx/terrain.hpp"
 #include "ow/gfx/texture.hpp"
 #include "ow/gfx/window.hpp"

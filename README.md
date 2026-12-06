@@ -7,7 +7,7 @@
 | 模块 | 内容 |
 | --- | --- |
 | 平台 | SDL3 / Wayland，Vulkan 1.3 动态渲染，自研 RHI |
-| 渲染 | Lambert / PBR / Toon、HDRI 天空、GGX 预过滤 IBL、4 级 CSM（alpha test / LOD / PCSS 软阴影）、点光与聚光、Bloom/ACES/曝光/白平衡、TAA、SSR、实例化与 LOD、billboard impostor、CPU 粒子、地形 splat、顶点风摆 |
+| 渲染 | Lambert / PBR / Toon、HDRI 天空、GGX 预过滤 IBL、4 级 CSM（alpha test / LOD / PCSS 软阴影）、点光与聚光、Bloom/ACES/曝光/白平衡、TAA、SSR、实例化与 LOD、billboard impostor、CPU 粒子、地形/植被（高度图分块 LOD + 风摆）、地形 splat、顶点风摆 |
 | 着色器 | GLSL 运行时编译（glslc）、SPIR-V 反射（set/binding、push constant、顶点输入）、内存/磁盘缓存 |
 | 虚拟几何 | cluster 拆分、GPU 视锥剔除、HZB 遮挡剔除、间接绘制 |
 | 全局光照 | 场景 SDF 裁剪图 + 屏幕空间软光追 GI + 世界空间 GI 缓存，时间累积与重投影 |

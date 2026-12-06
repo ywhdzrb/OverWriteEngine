@@ -262,6 +262,35 @@ miss 时 alpha=0 回退 IBL/SDF 反射；仅 PBR 材质采样；显式 cube 探�
 `resolve()` 用上一帧 VP 采样上一帧颜色/深度，之后必须用本帧相机调用
 `setCurrentView()` 记录下一帧 VP。offscreen_demo 已接入。
 
+## 地形与植被
+
+头文件：`ow/gfx/terrain.hpp`
+
+高度图分块地形（CPU 构建，LOD + 裙边）和确定性植被撒点：
+
+```cpp
+ow::gfx::Terrain terrain(257, 256.0f, std::move(heights));
+const std::uint32_t steps[] = {1, 2, 4};
+auto chunks = terrain.buildChunks(4, 32, steps, 2.0f);
+for (const auto& chunk : chunks) {
+    // lods_ 的局部坐标从 chunk 左下角开始（0..chunk_size）。
+    // 把顶点减去半块、实体放到 chunk 中心，LOD 距离才会按中心计算：
+    const glm::vec3 center = chunk.origin_ + glm::vec3(
+        terrain.size() / 8.0f, 0.0f, terrain.size() / 8.0f);
+    // MeshComponent::lod_meshes_ 填全部 LOD，lod_max_distances_ 等长递增，
+    // 距离基准是实体位置（这里即 chunk 中心）。
+}
+
+ow::gfx::VegetationScatterConfig config;
+config.count_ = 900;
+config.min_normal_y_ = 0.72f;
+auto placements = ow::gfx::scatterVegetation(terrain, config);
+```
+
+`heightAt`/`normalAt` 用双线性采样和中心差分；分块网格带向下裙边隐藏 LOD
+接缝；植被用抖动网格均匀撒点，可按坡度/高度过滤，同种子结果确定。
+demo 见 `examples/terrain_demo`。
+
 ## 着色器库
 
 头文件：`ow/gfx/shader.hpp`
