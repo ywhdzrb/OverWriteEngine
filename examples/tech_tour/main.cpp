@@ -543,7 +543,9 @@ int run(const Options& options) {
             world_gi_enabled = !world_gi_enabled;
         }
         if (relative_mouse) {
-            yaw += input.mouseDelta().x * 0.0032f;
+            // forward = (sin(yaw), 0, cos(yaw))：右移鼠标应减小 yaw，
+            // 视线才向屏幕右方转
+            yaw -= input.mouseDelta().x * 0.0032f;
             pitch -= input.mouseDelta().y * 0.0032f;
             pitch = std::clamp(pitch, -1.45f, 1.45f);
         }
@@ -564,7 +566,10 @@ int run(const Options& options) {
             forward_flat = {0.0f, 0.0f, -1.0f};
         }
         forward_flat = glm::normalize(forward_flat);
-        const glm::vec3 right_flat = {forward_flat.z, 0.0f, -forward_flat.x};
+        // 屏幕右方向 = forward × up = (-cos(yaw), 0, sin(yaw))；
+        // 之前写成 (z, 0, -x)，A/D 与鼠标水平方向一起反了
+        const glm::vec3 right_flat =
+            glm::normalize(glm::cross(forward_flat, glm::vec3(0.0f, 1.0f, 0.0f)));
 
         glm::vec3 move{0.0f};
         if (options.frames_ > 0) {
