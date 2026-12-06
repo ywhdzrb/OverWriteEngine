@@ -38,6 +38,10 @@ const uint kHzbSize = 32;
 // 屏幕空间遮挡测试：把 cluster 世界球投影成 NDC AABB，取 HZB 区域最大深度，
 // 与球最近点深度比较。保守：只剔除「最近点仍比该区域最远表面更远」的簇。
 bool occluded(vec3 center, float radius) {
+    // planes[6].w = HZB 就绪标志；未生成过 HZB 时不做遮挡测试
+    if (planes[6].w < 0.5) {
+        return false;
+    }
     const vec4 clip = push.view_projection * vec4(center, 1.0);
     if (clip.w <= 0.0) {
         return false;  // 相机背后：交给视锥测试，避免误剔

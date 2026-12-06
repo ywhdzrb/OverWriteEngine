@@ -2128,6 +2128,7 @@ void Renderer::generateClusterHzb(rhi::CommandList& commands, rhi::Texture& dept
     const std::uint32_t groups = (kClusterHzbSize + 7U) / 8U;
     commands.dispatch(groups, groups, 1);
     commands.computeBarrier();
+    cluster_hzb_ready_ = true;
 }
 
 void Renderer::prepareClusterCulling(rhi::CommandList& commands, const scene::Scene& scene,
@@ -2149,7 +2150,8 @@ void Renderer::prepareClusterCulling(rhi::CommandList& commands, const scene::Sc
     std::copy(view_frustum.planes_.begin(), view_frustum.planes_.end(),
               plane_data.begin());
     plane_data[6] = glm::vec4(std::abs(projection[0][0]), std::abs(projection[1][1]),
-                              projection[3][2] / projection[2][2], 0.0f);
+                              projection[3][2] / projection[2][2],
+                              cluster_hzb_ready_ ? 1.0f : 0.0f);
     planes.updateRange(std::as_bytes(std::span(plane_data)), 0);
 
     commands.bindComputePipeline(*cluster_cull_pipeline_);
@@ -2190,7 +2192,10 @@ void Renderer::prepareClusterCulling(rhi::CommandList& commands, const scene::Sc
             };
             const ClusterCullPush cull_push{view_projection, model};
             commands.pushConstants(&cull_push, static_cast<std::uint32_t>(sizeof(cull_push)));
-            commands.dispatch(1, 1, 1);
+            // 每 64 簇一个工作组：单个实体的簇数可能远超 64（高密度地面/网格）
+            const std::uint32_t groups =
+                (static_cast<std::uint32_t>(clusters.size()) + 63U) / 64U;
+            commands.dispatch(groups, 1, 1);
             ++slot;
         };
         if (!component->submeshes_.empty()) {

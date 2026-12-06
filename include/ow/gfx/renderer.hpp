@@ -370,6 +370,8 @@ private:
     std::unique_ptr<rhi::Pipeline> cluster_cull_pipeline_;
     std::unique_ptr<rhi::Pipeline> cluster_hzb_pipeline_;
     std::unique_ptr<rhi::Buffer> cluster_hzb_buffer_;
+    // HZB 至少生成过一帧才允许遮挡剔除；未生成时做遮挡测试会误剔
+    bool cluster_hzb_ready_ = false;
     std::shared_ptr<Texture> sdf_texture_;          // 当前场景 SDF
     std::shared_ptr<Texture> default_sdf_texture_;  // 1x1x1 远距离（无遮蔽）
     glm::vec3 sdf_bounds_min_{0.0f};

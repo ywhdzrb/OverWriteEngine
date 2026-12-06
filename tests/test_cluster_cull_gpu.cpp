@@ -141,7 +141,12 @@ int main() {
         cluster_desc.data_ = std::as_bytes(std::span(gpu_clusters));
         const auto cluster_buffer = device->createBuffer(cluster_desc);
 
-        std::vector<glm::vec4> planes(frustum.planes_.begin(), frustum.planes_.end());
+        // 前 6 个是视锥平面，第 7 个存相机参数（与 Renderer::prepareClusterCulling 一致）
+        std::vector<glm::vec4> planes(8, glm::vec4(0.0f));
+        std::copy(frustum.planes_.begin(), frustum.planes_.end(), planes.begin());
+        const glm::mat4 projection = camera.projectionMatrix();
+        planes[6] = glm::vec4(std::abs(projection[0][0]), std::abs(projection[1][1]),
+                              projection[3][2] / projection[2][2], 1.0f);
         rhi::BufferDesc plane_desc{};
         plane_desc.usage_ = rhi::BufferUsage::Storage;
         plane_desc.data_ = std::as_bytes(std::span(planes));

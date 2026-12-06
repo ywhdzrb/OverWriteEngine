@@ -329,6 +329,15 @@ target_compile_definitions(ow_virtual_world_demo PRIVATE
     OW_SHADER_DIR="${OW_SHADER_DIR}"
 )
 
+# 技术漫游：第一人称 + cluster 几何 + GPU 剔除 + SDF clipmap + GI + Jolt 物理
+add_executable(ow_tech_tour examples/tech_tour/main.cpp)
+target_link_libraries(ow_tech_tour PRIVATE ow_engine imgui)
+target_compile_options(ow_tech_tour PRIVATE ${OW_WARNINGS})
+add_dependencies(ow_tech_tour ow_shaders)
+target_compile_definitions(ow_tech_tour PRIVATE
+    OW_SHADER_DIR="${OW_SHADER_DIR}"
+)
+
 add_executable(ow_offscreen examples/offscreen_demo/main.cpp)
 target_link_libraries(ow_offscreen PRIVATE ow_engine imgui)
 target_compile_options(ow_offscreen PRIVATE ${OW_WARNINGS})
@@ -717,9 +726,11 @@ if(BUILD_TESTING)
     ow_test(test_example_virtual_world ow_virtual_world_demo --frames 90)
     ow_test(test_example_virtual_world_soak ow_virtual_world_demo --frames 240)
     ow_test(test_example_virtual_world_long_soak ow_virtual_world_demo --frames 2000)
+    ow_test(test_example_tech_tour ow_tech_tour --frames 120)
     set_tests_properties(test_example_first_person test_example_forest_demo
         test_example_gi_demo test_example_virtual_world
         test_example_virtual_world_soak test_example_virtual_world_long_soak
+        test_example_tech_tour
         PROPERTIES
         TIMEOUT 900
         PASS_REGULAR_EXPRESSION "关闭|closed|退出"
