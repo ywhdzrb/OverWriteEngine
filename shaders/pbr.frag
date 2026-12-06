@@ -280,12 +280,43 @@ float shadowFactor(vec3 world_position, vec3 normal) {
         proj.z < 0.0 || proj.z > 1.0) {
         return 1.0;
     }
-    float bias = frame.shadow_params.y;
-    float texel = frame.shadow_params.z;
+    const float bias = frame.shadow_params.y;
+    const float texel = frame.shadow_params.z;
+    // 级联按 2x2 排进图集；采样内缩 3 texel，避免 PCSS 偏移跨到相邻级联
+    const vec2 quadrant_origin =
+        vec2(float(cascade & 1), float((cascade >> 1) & 1)) * 0.5;
+    const vec2 uv_min = quadrant_origin + texel * 3.0;
+    const vec2 uv_max = quadrant_origin + 0.5 - texel * 3.0;
+    // PCSS：先估计遮挡物平均深度（blocker search），再按半影大小做 PCF。
+    // 搜索半径与最大半影一致，避免边缘漏掉 blocker。
+    const float search_radius = texel * 3.0;
+    float blocker_depth = 0.0;
+    float blocker_count = 0.0;
+    for (int y = -1; y <= 1; ++y) {
+        for (int x = -1; x <= 1; ++x) {
+            const vec2 sample_uv =
+                clamp(proj.xy + vec2(x, y) * search_radius, uv_min, uv_max);
+            const float depth = texture(shadow_texture, sample_uv).r;
+            if (depth < proj.z - bias) {
+                blocker_depth += depth;
+                blocker_count += 1.0;
+            }
+        }
+    }
+    if (blocker_count < 0.5) {
+        return 1.0;
+    }
+    blocker_depth /= blocker_count;
+    const float light_size = 0.045;
+    const float penumbra = clamp(
+        (proj.z - blocker_depth) / max(blocker_depth, 1e-4) * light_size,
+        texel, texel * 3.0);
     float sum = 0.0;
     for (int y = -1; y <= 1; ++y) {
         for (int x = -1; x <= 1; ++x) {
-            float depth = texture(shadow_texture, proj.xy + vec2(x, y) * texel).r;
+            const vec2 sample_uv =
+                clamp(proj.xy + vec2(x, y) * penumbra, uv_min, uv_max);
+            const float depth = texture(shadow_texture, sample_uv).r;
             sum += (proj.z - bias <= depth) ? 1.0 : 0.0;
         }
     }
