@@ -37,6 +37,69 @@ void ParticleSystem::clear() {
     rng_state_ = 0x9E3779B9u;
 }
 
+void ParticleSystem::setColliders(std::span<const ParticleCollider> colliders) {
+    colliders_.assign(colliders.begin(), colliders.end());
+}
+
+void ParticleSystem::resolveCollisions(Particle& particle) const {
+    if (colliders_.empty()) {
+        return;
+    }
+    const float life = std::max(particle.lifetime_, 1e-6f);
+    const float t = std::clamp(particle.age_ / life, 0.0f, 1.0f);
+    float particle_radius = glm::mix(particle.size_start_, particle.size_end_, t) * 0.5f;
+    if (!std::isfinite(particle_radius) || particle_radius < 0.0f) {
+        particle_radius = 0.0f;
+    }
+    // 非有限参数按默认值/退化处理，避免 NaN/Inf 传播到粒子状态
+    const auto sanitize_factor = [](float value, float fallback) {
+        return std::isfinite(value) ? std::clamp(value, 0.0f, 1.0f) : fallback;
+    };
+    for (const ParticleCollider& collider : colliders_) {
+        const float restitution = sanitize_factor(collider.restitution_, 0.3f);
+        const float friction = sanitize_factor(collider.friction_, 0.2f);
+        if (collider.kind_ == ParticleCollider::Kind::Plane) {
+            const glm::vec3 normal = normalizedOr(collider.normal_, glm::vec3(0.0f));
+            const bool finite_normal = std::isfinite(normal.x) && std::isfinite(normal.y) &&
+                                       std::isfinite(normal.z);
+            if (!finite_normal || glm::dot(normal, normal) < 0.5f) {
+                continue;  // 零/非有限法线：忽略该碰撞体
+            }
+            const float distance =
+                glm::dot(particle.position_ - collider.position_, normal) - particle_radius;
+            if (distance >= 0.0f) {
+                continue;
+            }
+            // distance 为负：沿法线推出表面
+            particle.position_ -= normal * distance;
+            const float normal_speed = glm::dot(particle.velocity_, normal);
+            if (normal_speed < 0.0f) {
+                const glm::vec3 tangential = particle.velocity_ - normal * normal_speed;
+                particle.velocity_ =
+                    tangential * friction - normal * (normal_speed * restitution);
+            }
+        } else {
+            const float sphere_radius =
+                std::isfinite(collider.radius_) ? std::max(0.0f, collider.radius_) : 0.0f;
+            const glm::vec3 offset = particle.position_ - collider.position_;
+            const float min_distance = sphere_radius + particle_radius;
+            const float distance = glm::length(offset);
+            if (!std::isfinite(distance) || distance >= min_distance) {
+                continue;
+            }
+            const glm::vec3 normal = distance > 1e-5f ? offset / distance
+                                                       : glm::vec3(0.0f, 1.0f, 0.0f);
+            particle.position_ = collider.position_ + normal * min_distance;
+            const float normal_speed = glm::dot(particle.velocity_, normal);
+            if (normal_speed < 0.0f) {
+                const glm::vec3 tangential = particle.velocity_ - normal * normal_speed;
+                particle.velocity_ =
+                    tangential * friction - normal * (normal_speed * restitution);
+            }
+        }
+    }
+}
+
 void ParticleSystem::update(float dt, const ParticleEmitter& emitter) {
     if (!seeded_) {
         rng_state_ = emitter.seed_ != 0U ? emitter.seed_ : 0x9E3779B9u;
@@ -55,6 +118,7 @@ void ParticleSystem::update(float dt, const ParticleEmitter& emitter) {
         }
         particle.velocity_ += emitter.gravity_ * dt;
         particle.position_ += particle.velocity_ * dt;
+        resolveCollisions(particle);
         ++i;
     }
 

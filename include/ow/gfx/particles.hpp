@@ -43,11 +43,29 @@ struct Particle {
     glm::vec4 color_end_{1.0f};
 };
 
+// 粒子碰撞体：世界空间无限平面或球体。粒子半径取当前尺寸的一半。
+// 碰撞在 update() 的积分后执行：推出表面 + 法向反弹 + 切向摩擦。
+struct ParticleCollider {
+    enum class Kind : std::uint8_t { Plane, Sphere };
+    Kind kind_ = Kind::Plane;
+    glm::vec3 position_{0.0f};              // 平面：面上一点；球体：球心
+    glm::vec3 normal_{0.0f, 1.0f, 0.0f};    // 仅平面；零向量时忽略该碰撞体
+    float radius_ = 1.0f;                   // 仅球体（负数按 0）
+    float restitution_ = 0.3f;              // 法向反弹系数，夹到 0..1
+    float friction_ = 0.2f;                 // 切向速度保留比例，夹到 0..1（1 = 无摩擦）
+};
+
 class ParticleSystem {
 public:
     // 推进模拟：更新已有粒子、回收过期粒子，再按 emission_rate 发射新粒子。
     // dt 内部限制在 0.1s，避免卡顿后粒子瞬移。
     void update(float dt, const ParticleEmitter& emitter);
+
+    // 覆盖碰撞体集合（拷贝保存）；传空 span 关闭碰撞。
+    void setColliders(std::span<const ParticleCollider> colliders);
+    [[nodiscard]] std::span<const ParticleCollider> colliders() const noexcept {
+        return colliders_;
+    }
 
     void clear();
 
@@ -60,10 +78,13 @@ public:
 
 private:
     void emit(const ParticleEmitter& emitter);
+    // 对单个粒子执行碰撞响应（推出表面、速度反弹/摩擦）
+    void resolveCollisions(Particle& particle) const;
     [[nodiscard]] std::uint32_t nextRandom() noexcept;
     [[nodiscard]] float random01() noexcept;
 
     std::vector<Particle> particles_;
+    std::vector<ParticleCollider> colliders_;
     float emission_accumulator_ = 0.0f;
     std::uint32_t rng_state_ = 0x9E3779B9u;
     std::uint32_t emitted_count_ = 0;
