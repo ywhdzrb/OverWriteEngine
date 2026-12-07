@@ -176,6 +176,31 @@ auto messages = channel.receive(*packet);  // 本次按序可交付的消息
 `droppedCount() > 0` 或确认存在不可恢复缺口时，应重建 `ReliableChannel` 并重新同步。
 接收窗口丢弃的包不单独计数。
 
+## 实体所有权与生命周期事件
+
+头文件：`ow/net/ownership.hpp`
+
+服务器权威的实体归属表，以及相邻快照之间实体出现/消失的显式事件：
+
+```cpp
+ow::net::OwnershipTable ownership;
+ownership.setOwner(entity_id, peer_id);      // peer 0 = 服务器
+ownership.canWrite(entity_id, peer_id);      // 服务器永远 true；客户端仅限自己拥有的实体
+auto events = ow::net::makeEntityEvents(previous, current, ownership);
+auto bytes = ow::net::encodeEntityEvents({tick, events});
+```
+
+`ownerOf` 对未登记实体返回 `nullopt`；`isOwnedBy` 是严格登记查询（未登记实体即使
+peer 为 0 也返回 false），而 `canWrite(entity, 0)` 对服务器永远为 true。
+`makeEntityEvents` 只比较实体 ID 集合：
+新出现为 `Spawned`（owner 取归属表，未登记视为服务器），消失为 `Destroyed`；
+顺序是 Spawned（按当前快照顺序）在前、Destroyed（按前一快照顺序）在后。
+事件包为固定小端布局（12B 头 + 每事件 9B：kind/entity_id/owner），
+单包上限 100 条（912B，适配可靠通道 1024B payload）；重复实体、未知 kind、
+`Destroyed` 携带非零 owner 在编码时抛 `std::invalid_argument`，解码遇到同样情形
+返回 `nullopt`。事件如何驱动音效/UI/销毁逻辑由应用决定，服务器通过可靠通道发送
+事件包可保证到达。归属变更（换手）本身不产生事件，由应用在 `setOwner` 返回 true 时处理。
+
 ## 限制
 
 - 可靠消息通道只覆盖小消息，没有拥塞控制、加密或鉴权；快照走不可靠 UDP，
@@ -185,7 +210,8 @@ auto messages = channel.receive(*packet);  // 本次按序可交付的消息
   变换，没有内置命中盒/骨骼命中，命中判定由应用完成。可靠消息通道 `ReliableChannel`
   提供 ack/重传/选择确认/按序投递（累计 ack + 32 位窗口，payload ≤1024B），
   但无拥塞控制和加密。
-- 出生/销毁用增量里的实体出现/消失隐式表达，没有显式事件、优先级或实体所有权；
+- 实体所有权是服务器权威的纯数据表（`OwnershipTable`），没有内置的输入/属性复制路由；
+  出生/销毁可由 `makeEntityEvents` 生成显式事件，但事件包单包上限 100 条；
   增量编码单包仍受 65507B 限制（1488 个全字段出生需要回退全量/分片）。
 - 实体数上限 1488（一包不超过 IPv4 UDP 65507 字节）；更大的世界需要分片/可靠传输。
 - sequence 与 tick 都是 32 位不回绕；长时间会话需要上层复位/清空快照缓冲。

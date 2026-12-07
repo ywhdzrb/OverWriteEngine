@@ -142,6 +142,7 @@ add_library(ow_engine STATIC
     src/net/reliable.cpp
     src/net/lag_compensation.cpp
     src/net/delta.cpp
+    src/net/ownership.cpp
     src/physics/terrain_collision.cpp
     src/gfx/environment.cpp
     src/gfx/post_process.cpp
@@ -630,6 +631,11 @@ if(BUILD_TESTING)
     target_link_libraries(test_delta PRIVATE ow_engine)
     target_compile_options(test_delta PRIVATE ${OW_WARNINGS})
     ow_test(test_delta test_delta)
+
+    add_executable(test_ownership tests/test_ownership.cpp)
+    target_link_libraries(test_ownership PRIVATE ow_engine)
+    target_compile_options(test_ownership PRIVATE ${OW_WARNINGS})
+    ow_test(test_ownership test_ownership)
 
     add_executable(test_transparent_sort tests/test_transparent_sort.cpp)
     target_link_libraries(test_transparent_sort PRIVATE ow_engine)
