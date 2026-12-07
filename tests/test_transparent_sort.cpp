@@ -16,6 +16,7 @@
 #include "ow/gfx/mesh_loader.hpp"
 #include "ow/gfx/platform.hpp"
 #include "ow/gfx/renderer.hpp"
+#include "ow/gfx/skinned_mesh.hpp"
 #include "ow/gfx/window.hpp"
 #include "ow/rhi/rhi.hpp"
 #include "ow/rhi/vulkan.hpp"
@@ -157,6 +158,117 @@ int main() {
               "透明批次与单物体 draw 数（1 组 + 1 单）");
         check(device->validationErrorCount() == 0, "透明排序无 Vulkan 验证错误");
         std::printf("[INFO] 中心 R=%d B=%d\n", red_channel, blue_channel);
+
+        // 跨类别：透明蒙皮与普通透明统一按距离排序。
+        // 单骨骼 rest 姿态的蒙皮 quad，几何可控；材质/位置与普通 quad 交错。
+        const auto makeSkinnedQuad = [](float z_offset, float half_size) {
+            gfx::SkinnedPart part;
+            const glm::vec3 normal(0.0f, 0.0f, 1.0f);
+            const glm::vec2 uvs[4] = {{0.0f, 1.0f}, {1.0f, 1.0f}, {1.0f, 0.0f}, {0.0f, 0.0f}};
+            const glm::vec3 positions[4] = {{-half_size, -half_size, z_offset},
+                                            {half_size, -half_size, z_offset},
+                                            {half_size, half_size, z_offset},
+                                            {-half_size, half_size, z_offset}};
+            for (int index = 0; index < 4; ++index) {
+                gfx::SkinnedVertex vertex;
+                vertex.position_ = positions[index];
+                vertex.normal_ = normal;
+                vertex.uv_ = uvs[index];
+                vertex.joints_ = {0, 0, 0, 0};
+                vertex.weights_ = {1.0f, 0.0f, 0.0f, 0.0f};
+                part.vertices_.push_back(vertex);
+            }
+            part.indices_ = {0, 1, 2, 0, 2, 3};
+            return part;
+        };
+        auto skin_model = std::make_shared<gfx::SkeletalModel>();
+        skin_model->skeleton_ = anim::Skeleton({anim::Bone{.name_ = "root"}});
+        const auto skinned_quad = gfx::SkinnedMesh::create(*device, makeSkinnedQuad(0.0f, 4.0f));
+
+        const auto renderCrossScene = [&](scene::Scene& scene, const gfx::Camera& camera,
+                                          gfx::RendererStats* out_stats) {
+            gfx::Renderer renderer(*device, OW_SHADER_DIR);
+            renderer.setAmbient({1.0f, 1.0f, 1.0f});
+            renderer.setSunColor({0.0f, 0.0f, 0.0f}, 0.0f);
+            renderer.setSunDirection({0.0f, -1.0f, 0.0f});
+            device->beginFrame();
+            {
+                rhi::CommandList& commands = device->commandList();
+                rhi::RenderTarget* targets[] = {color_target.get()};
+                rhi::RenderPassDesc pass{};
+                pass.color_targets_ = targets;
+                pass.depth_target_ = depth_target.get();
+                pass.clear_depth_ = true;
+                pass.clear_color_enabled_ = true;
+                pass.clear_color_ = {.red_ = 0.0f, .green_ = 0.0f, .blue_ = 0.0f, .alpha_ = 1.0f};
+                renderer.prepareClusterCulling(commands, scene, camera);
+                commands.beginPass(pass);
+                (void)renderer.render(commands, {64, 64}, scene, camera);
+                commands.endPass();
+            }
+            device->endFrame();
+            device->waitIdle();
+            if (out_stats != nullptr) {
+                *out_stats = renderer.lastStats();
+            }
+            std::vector<std::byte> cross_pixels;
+            device->readTexture(*color_target, cross_pixels);
+            const std::size_t center = (32U * 64U + 32U) * 4U;
+            return std::to_integer<int>(cross_pixels[center]) |
+                   (std::to_integer<int>(cross_pixels[center + 2U]) << 8);
+        };
+
+        // 场景 A：普通红近（世界 z=-2），蒙皮蓝远（世界 z=-4）→ 近处红压蓝
+        {
+            scene::Scene cross_scene;
+            const auto near_entity = cross_scene.createEntity();
+            cross_scene.getEntity(near_entity)->transform().position_ = {0.0f, 0.0f, -5.0f};
+            cross_scene.getEntity(near_entity)
+                ->add<gfx::MeshComponent>(quad_near, red, "near", "red");
+            const auto skin_entity = cross_scene.createEntity();
+            cross_scene.getEntity(skin_entity)->transform().position_ = {0.0f, 0.0f, -4.0f};
+            gfx::SkinnedMeshComponent skin_component;
+            skin_component.mesh_ = skinned_quad;
+            skin_component.model_ = skin_model;
+            skin_component.material_ = blue;
+            cross_scene.getEntity(skin_entity)
+                ->add<gfx::SkinnedMeshComponent>(std::move(skin_component));
+            gfx::RendererStats cross_stats{};
+            const int packed = renderCrossScene(cross_scene, camera, &cross_stats);
+            const int cross_red = packed & 0xFF;
+            const int cross_blue = packed >> 8;
+            std::printf("[INFO] 跨类别 A: R=%d B=%d\n", cross_red, cross_blue);
+            check(cross_red > cross_blue + 10,
+                  "蒙皮远/普通近：普通透明压在蒙皮之上");
+            check(cross_stats.draw_calls_ == 2 && cross_stats.transparent_ == 2,
+                  "跨类别 A draw 数（普通 1 + 蒙皮 1）");
+        }
+
+        // 场景 B：蒙皮红近（世界 z=-2），普通蓝远（世界 z=-4）→ 近处红压蓝
+        {
+            scene::Scene cross_scene;
+            const auto skin_entity = cross_scene.createEntity();
+            cross_scene.getEntity(skin_entity)->transform().position_ = {0.0f, 0.0f, -2.0f};
+            gfx::SkinnedMeshComponent skin_component;
+            skin_component.mesh_ = skinned_quad;
+            skin_component.model_ = skin_model;
+            skin_component.material_ = red;
+            cross_scene.getEntity(skin_entity)
+                ->add<gfx::SkinnedMeshComponent>(std::move(skin_component));
+            const auto far_entity = cross_scene.createEntity();
+            cross_scene.getEntity(far_entity)->transform().position_ = {0.0f, 0.0f, -4.0f};
+            cross_scene.getEntity(far_entity)
+                ->add<gfx::MeshComponent>(quad_far, blue, "far", "blue");
+            gfx::RendererStats cross_stats{};
+            const int packed = renderCrossScene(cross_scene, camera, &cross_stats);
+            const int cross_red = packed & 0xFF;
+            const int cross_blue = packed >> 8;
+            std::printf("[INFO] 跨类别 B: R=%d B=%d\n", cross_red, cross_blue);
+            check(cross_red > cross_blue + 10,
+                  "普通远/蒙皮近：蒙皮压在普通透明之上");
+            check(cross_stats.draw_calls_ == 2 && cross_stats.transparent_ == 2,
+                  "跨类别 B draw 数（蒙皮 1 + 普通 1）");
+        }
 
         if (g_failures == 0) {
             std::printf("[OK] 透明排序测试通过\n");

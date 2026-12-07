@@ -90,7 +90,6 @@ Renderer::Renderer(rhi::Device& device, std::string_view shader_dir,
     const std::uint32_t frame_slots = device_.frameSlotCount();
     frame_uniforms_.resize(frame_slots);
     skinned_joint_buffers_.resize(frame_slots);
-    transparent_skinned_instance_buffers_.resize(frame_slots);
     instance_buffers_.resize(frame_slots);
     particle_instance_buffers_.resize(frame_slots);
     transparent_instance_buffers_.resize(frame_slots);
@@ -1010,12 +1009,12 @@ RendererStats Renderer::render(rhi::CommandList& commands, rhi::Extent2D extent,
         }
     }
 
-    // 透明 pass：从远到近，避免 alpha 叠加顺序错误；按模型与双面/单面切换管线。
-    // 实例化批次只在连续同 key 的区段生成，因此可以按 items_ 顺序与单物体交错绘制。
-    if (!transparent_items_.empty()) {
-        ShadingModel transparent_model = ShadingModel::Lambert;
-        bool transparent_double_sided = true;
-        bool transparent_bound = false;
+    // 透明 pass：普通网格（含实例化组）与透明蒙皮统一按距离从远到近绘制，
+    // 避免跨类别顺序错误；粒子仍在之后单独绘制。
+    // 实例化组作为整体参与排序（组内已降序），组内项与其它项不再交错。
+    collectTransparentSkinned();
+    if (!transparent_items_.empty() || !transparent_skinned_.empty()) {
+        transparent_units_.clear();
         std::size_t item_index = 0;
         std::size_t group_cursor = 0;
         while (item_index < transparent_items_.size()) {
@@ -1029,32 +1028,69 @@ RendererStats Renderer::render(rhi::CommandList& commands, rhi::Extent2D extent,
                 if (group_cursor < transparent_instance_groups_.size() &&
                     transparent_instance_groups_[group_cursor].items_.front() == item_index) {
                     group = &transparent_instance_groups_[group_cursor++];
+                    TransparentUnit unit;
+                    unit.kind_ = TransparentUnit::Kind::InstancedGroup;
+                    unit.index_ = static_cast<std::size_t>(
+                        group - transparent_instance_groups_.data());
+                    unit.distance_ = transparent_items_[item_index].sort_distance_;
+                    transparent_units_.push_back(unit);
                     item_index += group->items_.size();
+                    continue;
                 }
             }
-            if (group != nullptr) {
-                drawTransparentInstanceGroup(commands, *group, stats);
-                transparent_bound = false;
-                continue;
-            }
-            const DrawItem& item = transparent_items_[item_index];
-            if (!transparent_bound || item.material_->shading_ != transparent_model ||
-                item.material_->double_sided_ != transparent_double_sided) {
-                transparent_model = item.material_->shading_;
-                transparent_double_sided = item.material_->double_sided_;
-                bindPipeline(commands, transparent_model, /*transparent=*/true,
-                             transparent_double_sided);
-                transparent_bound = true;
-            }
-            drawItem(commands, item);
-            ++stats.draw_calls_;
-            ++stats.transparent_;
+            TransparentUnit unit;
+            unit.kind_ = TransparentUnit::Kind::Item;
+            unit.index_ = item_index;
+            unit.distance_ = transparent_items_[item_index].sort_distance_;
+            transparent_units_.push_back(unit);
             ++item_index;
         }
+        for (std::size_t skinned_index = 0; skinned_index < transparent_skinned_.size();
+             ++skinned_index) {
+            TransparentUnit unit;
+            unit.kind_ = TransparentUnit::Kind::Skinned;
+            unit.index_ = skinned_index;
+            unit.distance_ = transparent_skinned_[skinned_index]->sort_distance_;
+            transparent_units_.push_back(unit);
+        }
+        std::stable_sort(transparent_units_.begin(), transparent_units_.end(),
+                         [](const TransparentUnit& left, const TransparentUnit& right) {
+                             return left.distance_ > right.distance_;
+                         });
+        ShadingModel transparent_model = ShadingModel::Lambert;
+        bool transparent_double_sided = true;
+        bool transparent_bound = false;
+        for (const TransparentUnit& unit : transparent_units_) {
+            switch (unit.kind_) {
+            case TransparentUnit::Kind::InstancedGroup: {
+                drawTransparentInstanceGroup(commands, transparent_instance_groups_[unit.index_],
+                                             stats);
+                transparent_bound = false;
+                break;
+            }
+            case TransparentUnit::Kind::Skinned: {
+                drawTransparentSkinnedItem(commands, *transparent_skinned_[unit.index_], stats);
+                transparent_bound = false;
+                break;
+            }
+            case TransparentUnit::Kind::Item: {
+                const DrawItem& item = transparent_items_[unit.index_];
+                if (!transparent_bound || item.material_->shading_ != transparent_model ||
+                    item.material_->double_sided_ != transparent_double_sided) {
+                    transparent_model = item.material_->shading_;
+                    transparent_double_sided = item.material_->double_sided_;
+                    bindPipeline(commands, transparent_model, /*transparent=*/true,
+                                 transparent_double_sided);
+                    transparent_bound = true;
+                }
+                drawItem(commands, item);
+                ++stats.draw_calls_;
+                ++stats.transparent_;
+                break;
+            }
+            }
+        }
     }
-
-    // 透明蒙皮：在普通透明之后绘制，从远到近
-    drawTransparentSkinnedItems(commands, stats);
 
     // 粒子：透明之后绘制；系统由调用方每帧 update，指针只在本次 render 内有效
     if (particle_system_ != nullptr) {
@@ -1180,28 +1216,6 @@ void Renderer::ensureInstanceCapacity(std::uint32_t instance_count) {
     instance_capacity_ = capacity;
     OW_LOG_INFO("实例缓冲扩容：{} 个实例（{} KB）", capacity,
                 (capacity * sizeof(InstanceTransform)) / 1024);
-}
-
-void Renderer::ensureTransparentSkinnedInstanceCapacity(std::uint32_t instance_count) {
-    if (instance_count <= transparent_skinned_instance_capacity_) {
-        return;
-    }
-    std::uint32_t capacity =
-        std::max(transparent_skinned_instance_capacity_, kInstanceCapacityInitial);
-    while (capacity < instance_count) {
-        capacity *= 2;
-    }
-    device_.waitIdle();
-    const std::vector<std::byte> placeholder(static_cast<std::size_t>(capacity) *
-                                             sizeof(glm::mat4));
-    for (auto& buffer : transparent_skinned_instance_buffers_) {
-        rhi::BufferDesc desc{};
-        desc.usage_ = rhi::BufferUsage::Vertex;
-        desc.data_ = placeholder;
-        desc.dynamic_ = true;
-        buffer = device_.createBuffer(desc);
-    }
-    transparent_skinned_instance_capacity_ = capacity;
 }
 
 void Renderer::ensureSkinnedInstanceCapacity(std::uint32_t instance_count) {
@@ -2137,126 +2151,39 @@ void Renderer::drawSkinnedItems(rhi::CommandList& commands, RendererStats& stats
     }
 }
 
-void Renderer::drawTransparentSkinnedItems(rhi::CommandList& commands, RendererStats& stats) {
+void Renderer::collectTransparentSkinned() {
     transparent_skinned_.clear();
     for (const SkinnedDrawItem& item : skinned_items_) {
         if (item.ready_ && item.transparent_) {
             transparent_skinned_.push_back(&item);
         }
     }
-    if (transparent_skinned_.empty()) {
-        return;
-    }
-    // 从远到近排序；分组后组内也是这个顺序（近似透明排序，与透明实例化路径一致）
+    // 从远到近；与普通透明项的统一排序在 render() 的透明单元里完成
     std::sort(transparent_skinned_.begin(), transparent_skinned_.end(),
               [](const SkinnedDrawItem* a, const SkinnedDrawItem* b) {
                   return a->sort_distance_ > b->sort_distance_;
               });
+}
 
-    // 分组键：网格 + 材质 + 关节槽位（共享骨架/动画状态才能同组实例化）
-    struct Group {
-        SkinnedMesh* mesh_ = nullptr;
-        const Material* material_ = nullptr;
-        std::uint32_t slot_ = 0;
-        std::vector<const SkinnedDrawItem*> items_;
-    };
-    std::vector<Group> groups;
-    for (const SkinnedDrawItem* item : transparent_skinned_) {
-        const Material* material = item->component_->material_ != nullptr
-                                       ? item->component_->material_.get()
-                                       : &default_material_;
-        bool found = false;
-        for (Group& group : groups) {
-            if (group.mesh_ == item->component_->mesh_.get() && group.material_ == material &&
-                group.slot_ == item->slot_) {
-                group.items_.push_back(item);
-                found = true;
-                break;
-            }
-        }
-        if (!found) {
-            Group group;
-            group.mesh_ = item->component_->mesh_.get();
-            group.material_ = material;
-            group.slot_ = item->slot_;
-            group.items_.push_back(item);
-            groups.push_back(std::move(group));
-        }
-    }
-
-    // 多实例组上传到透明专用实例缓冲（独立于不透明蒙皮批次，避免同帧覆盖）
-    std::size_t total_instances = 0;
-    for (const Group& group : groups) {
-        if (instancing_enabled_ && group.items_.size() >= 2) {
-            total_instances += group.items_.size();
-        }
-    }
-    std::vector<std::uint32_t> group_starts(groups.size(), 0);
-    if (total_instances > 0) {
-        ensureTransparentSkinnedInstanceCapacity(static_cast<std::uint32_t>(total_instances));
-        transparent_skinned_instance_matrices_.resize(total_instances);
-        std::size_t cursor = 0;
-        for (std::size_t group_index = 0; group_index < groups.size(); ++group_index) {
-            const Group& group = groups[group_index];
-            if (!instancing_enabled_ || group.items_.size() < 2) {
-                continue;
-            }
-            group_starts[group_index] = static_cast<std::uint32_t>(cursor);
-            for (const SkinnedDrawItem* item : group.items_) {
-                transparent_skinned_instance_matrices_[cursor++] = item->model_;
-            }
-        }
-        transparent_skinned_instance_buffers_[device_.frameSlot()]->updateRange(
-            std::as_bytes(std::span(transparent_skinned_instance_matrices_)), 0);
-    }
-
-    bool pipeline_bound = false;
-    bool bound_double_sided = true;
-    bool bound_instanced = false;
-    for (std::size_t group_index = 0; group_index < groups.size(); ++group_index) {
-        const Group& group = groups[group_index];
-        const Material& material = *group.material_;
-        const bool double_sided = material.double_sided_;
-        const bool instantiate = instancing_enabled_ && group.items_.size() >= 2;
-        if (!pipeline_bound || double_sided != bound_double_sided ||
-            instantiate != bound_instanced) {
-            if (instantiate) {
-                commands.bindPipeline(double_sided ? *skinned_instanced_transparent_
-                                                   : *skinned_instanced_transparent_culled_);
-            } else {
-                commands.bindPipeline(double_sided ? *skinned_transparent_
-                                                   : *skinned_transparent_culled_);
-            }
-            pipeline_bound = true;
-            bound_double_sided = double_sided;
-            bound_instanced = instantiate;
-        }
-        commands.bindUniformBuffer(*frame_uniforms_[device_.frameSlot()]);
-        commands.bindVertexBuffer(group.mesh_->vertexBuffer());
-        commands.bindIndexBuffer(group.mesh_->indexBuffer());
-        commands.bindJointBuffer(*skinned_joint_buffers_[device_.frameSlot()],
-                                 group.slot_ * kJointSlotBytes);
-        bindMaterialTextures(commands, material);
-        if (instantiate) {
-            commands.bindInstanceBuffer(
-                *transparent_skinned_instance_buffers_[device_.frameSlot()],
-                group_starts[group_index] * static_cast<std::uint32_t>(sizeof(glm::mat4)));
-            const PushConstants push = makePushConstants(material, glm::mat4(1.0f));
-            commands.pushConstants(&push, static_cast<std::uint32_t>(sizeof(push)));
-            commands.drawIndexedInstanced(group.mesh_->indexCount(),
-                                          static_cast<std::uint32_t>(group.items_.size()));
-            ++stats.draw_calls_;
-            stats.transparent_ += group.items_.size();
-        } else {
-            for (const SkinnedDrawItem* item : group.items_) {
-                const PushConstants push = makePushConstants(material, item->model_);
-                commands.pushConstants(&push, static_cast<std::uint32_t>(sizeof(push)));
-                commands.drawIndexed(group.mesh_->indexCount());
-                ++stats.draw_calls_;
-                ++stats.transparent_;
-            }
-        }
-    }
+void Renderer::drawTransparentSkinnedItem(rhi::CommandList& commands,
+                                          const SkinnedDrawItem& item,
+                                          RendererStats& stats) {
+    const Material& material = item.component_->material_ != nullptr
+                                   ? *item.component_->material_
+                                   : default_material_;
+    commands.bindPipeline(material.double_sided_ ? *skinned_transparent_
+                                                 : *skinned_transparent_culled_);
+    commands.bindUniformBuffer(*frame_uniforms_[device_.frameSlot()]);
+    commands.bindVertexBuffer(item.component_->mesh_->vertexBuffer());
+    commands.bindIndexBuffer(item.component_->mesh_->indexBuffer());
+    commands.bindJointBuffer(*skinned_joint_buffers_[device_.frameSlot()],
+                             item.slot_ * kJointSlotBytes);
+    bindMaterialTextures(commands, material);
+    const PushConstants push = makePushConstants(material, item.model_);
+    commands.pushConstants(&push, static_cast<std::uint32_t>(sizeof(push)));
+    commands.drawIndexed(item.component_->mesh_->indexCount());
+    ++stats.draw_calls_;
+    ++stats.transparent_;
 }
 
 void Renderer::drawItem(rhi::CommandList& commands, const DrawItem& item) {
@@ -3572,12 +3499,7 @@ void Renderer::createPipelines(rhi::Device& device, std::string_view shader_dir)
         skinned_instanced_ = device.createPipeline(make_skinned_instanced_desc(true, false));
         skinned_instanced_double_ =
             device.createPipeline(make_skinned_instanced_desc(false, false));
-        skinned_instanced_transparent_ =
-            device.createPipeline(make_skinned_instanced_desc(false, true));
-        skinned_instanced_transparent_culled_ =
-            device.createPipeline(make_skinned_instanced_desc(true, true));
         ensureSkinnedInstanceCapacity(kInstanceCapacityInitial);
-        ensureTransparentSkinnedInstanceCapacity(kInstanceCapacityInitial);
     }
 
     // 实例化：顶点属性 binding 0，实例模型矩阵 4 列走 binding 1（PER_INSTANCE）

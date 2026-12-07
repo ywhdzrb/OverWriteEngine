@@ -354,6 +354,15 @@ private:
         bool ready_ = false;  // 矩阵已上传且槽位有效
     };
 
+    // 透明绘制单元：普通单物体、实例化组、蒙皮各占一项，按距离统一降序绘制。
+    // 实例化组是连续区段，组内仍按距离降序（近似组级排序）。
+    struct TransparentUnit {
+        enum class Kind : std::uint8_t { Item, InstancedGroup, Skinned };
+        Kind kind_ = Kind::Item;
+        std::size_t index_ = 0;
+        float distance_ = 0.0f;
+    };
+
     void createPipelines(rhi::Device& device, std::string_view shader_dir);
     void createShadowResources(rhi::Device& device, std::string_view shader_dir);
     void createShadowPipelines(rhi::Device& device, std::string_view shader_dir);
@@ -449,9 +458,11 @@ private:
     bool prepareSkinnedSlot(const SkinnedDrawItem& item, std::uint32_t slot,
                             std::uint32_t& offset);
     void drawSkinnedItems(rhi::CommandList& commands, RendererStats& stats);
-    void drawTransparentSkinnedItems(rhi::CommandList& commands, RendererStats& stats);
+    // 透明蒙皮收集 + 逐项绘制（与普通透明项统一排序，不再合批）
+    void collectTransparentSkinned();
+    void drawTransparentSkinnedItem(rhi::CommandList& commands, const SkinnedDrawItem& item,
+                                    RendererStats& stats);
     void ensureSkinnedInstanceCapacity(std::uint32_t instance_count);
-    void ensureTransparentSkinnedInstanceCapacity(std::uint32_t instance_count);
     void ensureInstanceCapacity(std::uint32_t instance_count);
     void buildInstanceBatches();
     void drawInstancedBatches(rhi::CommandList& commands, RendererStats& stats);
@@ -519,18 +530,11 @@ private:
     std::unique_ptr<rhi::Pipeline> skinned_transparent_culled_;
     std::unique_ptr<rhi::Pipeline> skinned_instanced_;
     std::unique_ptr<rhi::Pipeline> skinned_instanced_double_;
-    // 透明蒙皮实例化：与透明蒙皮管线同样的混合/深度状态，顶点走 skinned_instanced.vert
-    std::unique_ptr<rhi::Pipeline> skinned_instanced_transparent_;
-    std::unique_ptr<rhi::Pipeline> skinned_instanced_transparent_culled_;
     std::unique_ptr<rhi::Pipeline> skinned_pbr_;
     std::unique_ptr<rhi::Pipeline> skinned_pbr_double_;
     std::vector<std::unique_ptr<rhi::Buffer>> skinned_instance_buffers_;
     std::uint32_t skinned_instance_capacity_ = 0;
     std::vector<glm::mat4> skinned_instance_matrices_;
-    // 透明蒙皮使用独立实例缓冲：同帧不透明/透明批次各自上传，避免相互覆盖
-    std::vector<std::unique_ptr<rhi::Buffer>> transparent_skinned_instance_buffers_;
-    std::uint32_t transparent_skinned_instance_capacity_ = 0;
-    std::vector<glm::mat4> transparent_skinned_instance_matrices_;
     std::unique_ptr<rhi::Pipeline> skinned_shadow_pipeline_;
     std::unique_ptr<rhi::Pipeline> shadow_instanced_pipeline_;
     // cube 探针 GGX 预过滤（Rgba8Srgb / Bgra8Srgb 两种附件格式）
@@ -650,6 +654,7 @@ private:
     std::uintptr_t next_lod_tag_ = 1;
     std::vector<SkinnedDrawItem> skinned_items_;
     std::vector<const SkinnedDrawItem*> transparent_skinned_;
+    std::vector<TransparentUnit> transparent_units_;
 
     // 实例化：每帧分组、实例矩阵缓冲（帧槽双缓冲，按需扩容）
     static constexpr std::uint32_t kInstanceCapacityInitial = 8192;

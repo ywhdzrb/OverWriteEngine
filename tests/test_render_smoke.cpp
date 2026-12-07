@@ -1686,11 +1686,12 @@ int main() {
                 }
             }
             check(non_background > 1000, "透明蒙皮实例可见");
-            check(instanced_stats.draw_calls_ < per_object_stats.draw_calls_,
-                  "透明蒙皮多实例走实例化（draw call 更少）");
+            // 透明蒙皮逐项绘制（与普通透明统一排序），不再合批；实例化开关只影响不透明蒙皮
+            check(instanced_stats.draw_calls_ == per_object_stats.draw_calls_ &&
+                      instanced_stats.draw_calls_ == 3,
+                  "透明蒙皮逐项绘制（每实例一次 draw，统一排序）");
             check(instanced_stats.transparent_ == 3, "三个透明蒙皮实例都被统计");
-            // 两条路径的透明排序都按距离降序，像素应几乎一致；留少量容差吸收
-            // GPU 同 draw 内实例光栅化顺序差异
+            // 两条路径都是逐项绘制，像素应完全一致（保留少量容差以防驱动差异）
             long long total_diff = 0;
             int max_diff = 0;
             int diff_pixels = 0;
