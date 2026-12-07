@@ -311,6 +311,12 @@ bool Renderer::ensureCollectCache(const scene::Scene& scene) {
     return true;
 }
 
+glm::mat4 Renderer::worldMatrixOf(const scene::Entity& entity,
+                                  life::Handle<scene::Entity> handle) const {
+    return active_scene_ != nullptr ? active_scene_->worldMatrix(handle)
+                                    : entity.transform().matrix();
+}
+
 void Renderer::appendCachedItem(const scene::Entity& entity,
                                 life::Handle<scene::Entity> handle) {
     if (entity.get<SkinnedMeshComponent>() != nullptr) {
@@ -324,7 +330,7 @@ void Renderer::appendCachedItem(const scene::Entity& entity,
     const Material* material = mesh_component->material_ != nullptr
                                    ? mesh_component->material_.get()
                                    : &default_material_;
-    const glm::mat4 model = entity.transform().matrix();
+    const glm::mat4 model = worldMatrixOf(entity, handle);
     const glm::vec3 local_center = mesh_component->mesh_->boundsCenter();
     const float local_radius = mesh_component->mesh_->boundsRadius();
     const glm::vec3 world_center = glm::vec3(model * glm::vec4(local_center, 1.0f));
@@ -339,21 +345,29 @@ void Renderer::appendCachedItem(const scene::Entity& entity,
         handle, &entity, mesh_component, mesh_component->mesh_.get(), material,
         transform.position_, transform.rotation_, transform.scale_,
         model, world_center, local_radius * world_scale, coarse_radius});
-    // 静态与动态实体统一按空间网格分桶（相机视锥只覆盖少量单元）
-    const GridKey key = cellKeyFor(transform.position_);
-    GridCell& cell = static_grid_[key];
-    cell.center_ = (glm::vec3(static_cast<float>(key.x_), static_cast<float>(key.y_),
-                              static_cast<float>(key.z_)) +
-                    0.5f) * grid_cell_size_;
-    cell.handles_.push_back(handle);
-    cell.max_radius_ = std::max(cell.max_radius_, coarse_radius);
+    // 层级实体不进入空间网格：世界位置随父级变化，簇中每帧单独用 worldMatrix 处理。
+    // 根实体仍按本地位置分桶（本地 = 世界）。
+    const bool has_parent =
+        active_scene_ != nullptr && active_scene_->parentOf(handle).has_value();
     CachedItem& item = collect_cache_.back();
-    item.cell_x_ = key.x_;
-    item.cell_y_ = key.y_;
-    item.cell_z_ = key.z_;
-    item.gridded_ = true;
-    if (!entity.isStatic()) {
-        dynamic_entities_.push_back(handle);  // 每帧检查是否跨单元
+    if (!has_parent) {
+        const GridKey key = cellKeyFor(transform.position_);
+        GridCell& cell = static_grid_[key];
+        cell.center_ = (glm::vec3(static_cast<float>(key.x_), static_cast<float>(key.y_),
+                                  static_cast<float>(key.z_)) +
+                        0.5f) * grid_cell_size_;
+        cell.handles_.push_back(handle);
+        cell.max_radius_ = std::max(cell.max_radius_, coarse_radius);
+        item.cell_x_ = key.x_;
+        item.cell_y_ = key.y_;
+        item.cell_z_ = key.z_;
+        item.gridded_ = true;
+        if (!entity.isStatic()) {
+            dynamic_entities_.push_back(handle);  // 每帧检查是否跨单元
+        }
+    } else {
+        item.gridded_ = false;
+        hierarchy_cached_entities_.push_back(handle);
     }
 }
 
@@ -385,6 +399,7 @@ void Renderer::removeFromStaticGrid(const glm::vec3& position,
 
 void Renderer::removeCachedItem(life::Handle<scene::Entity> handle) {
     eraseClusterResources(handle);
+    std::erase(hierarchy_cached_entities_, handle);
     for (auto it = skinned_entities_.begin(); it != skinned_entities_.end(); ++it) {
         if (*it == handle) {
             *it = skinned_entities_.back();
@@ -458,6 +473,7 @@ void Renderer::updateDynamicGrid() {
 void Renderer::rebuildCollectCache(const scene::Scene& scene) {
     collect_cache_.clear();
     collect_cache_index_.clear();
+    hierarchy_cached_entities_.clear();
     skinned_entities_.clear();
     cluster_resources_.clear();
     static_grid_.clear();
@@ -491,7 +507,7 @@ bool Renderer::refreshCachedItem(CachedItem& item) {
     item.position_ = transform.position_;
     item.rotation_ = transform.rotation_;
     item.scale_ = transform.scale_;
-    item.model_ = transform.matrix();
+    item.model_ = worldMatrixOf(*item.entity_, item.handle_);
     const glm::vec3 local_center = mesh_component->mesh_->boundsCenter();
     const float local_radius = mesh_component->mesh_->boundsRadius();
     item.world_center_ = glm::vec3(item.model_ * glm::vec4(local_center, 1.0f));
@@ -515,6 +531,7 @@ bool Renderer::refreshCachedItem(CachedItem& item) {
 
 RendererStats Renderer::render(rhi::CommandList& commands, rhi::Extent2D extent,
                                const scene::Scene& scene, const Camera& camera) {
+    active_scene_ = &scene;
     RendererStats stats{};
     if (extent.width_ == 0 || extent.height_ == 0) {
         // 提前返回也要清掉本帧粒子指针，避免调用方随后销毁系统留下悬垂
@@ -552,7 +569,7 @@ RendererStats Renderer::render(rhi::CommandList& commands, rhi::Extent2D extent,
             }
             SkinnedDrawItem item{};
             item.component_ = skinned;
-            item.model_ = entity->transform().matrix();
+            item.model_ = scene.worldMatrix(handle);
             item.distance_ = glm::length(glm::vec3(item.model_[3]) - camera_position);
             const Material* material = skinned->material_ != nullptr
                                            ? skinned->material_.get()
@@ -572,18 +589,44 @@ RendererStats Renderer::render(rhi::CommandList& commands, rhi::Extent2D extent,
             const bool unchanged = transform.position_ == cached.position_ &&
                                    transform.rotation_ == cached.rotation_ &&
                                    transform.scale_ == cached.scale_;
+            // 层级实体（!gridded_）：父级可能每帧变化或销毁，始终重算世界矩阵与
+            // 剔除球并写回缓存；unchanged 快路径只适用于根实体。
+            const bool hierarchical = !cached.gridded_;
+            const glm::mat4 model =
+                hierarchical ? scene.worldMatrix(cached.handle_)
+                             : (unchanged ? cached.model_ : transform.matrix());
+            const glm::vec3 world_center =
+                hierarchical
+                    ? glm::vec3(model * glm::vec4(cached_mesh.boundsCenter(), 1.0f))
+                    : (unchanged ? cached.world_center_
+                                 : glm::vec3(model * glm::vec4(cached_mesh.boundsCenter(), 1.0f)));
+            const float world_scale =
+                std::max({glm::length(glm::vec3(model[0])),
+                          glm::length(glm::vec3(model[1])),
+                          glm::length(glm::vec3(model[2]))});
+            const float world_radius =
+                hierarchical ? cached_mesh.boundsRadius() * world_scale : cached.world_radius_;
+            const float coarse_radius =
+                hierarchical
+                    ? (cached_mesh.boundsRadius() +
+                       glm::length(cached_mesh.boundsCenter())) * world_scale
+                    : cached.coarse_radius_;
+            const glm::vec3 cull_center = hierarchical ? glm::vec3(model[3])
+                                                       : transform.position_;
+            if (hierarchical) {
+                cached.model_ = model;
+                cached.world_center_ = world_center;
+                cached.world_radius_ = world_radius;
+                cached.coarse_radius_ = coarse_radius;
+            }
             // 粗剔除：实体原点球（旋转无关），不可见实体不构造模型矩阵。
             // 静态场景尤其受益：未变检测直接复用缓存矩阵。
-            if (!view_frustum.intersectsSphere(transform.position_, cached.coarse_radius_)) {
+            if (!view_frustum.intersectsSphere(cull_center, coarse_radius)) {
                 ++stats.culled_;
                 return;
             }
-            const glm::mat4 model = unchanged ? cached.model_ : transform.matrix();
-            const glm::vec3 world_center =
-                unchanged ? cached.world_center_
-                          : glm::vec3(model * glm::vec4(cached_mesh.boundsCenter(), 1.0f));
             const float distance = glm::length(glm::vec3(model[3]) - camera_position);
-            if (!view_frustum.intersectsSphere(world_center, cached.world_radius_)) {
+            if (!view_frustum.intersectsSphere(world_center, world_radius)) {
                 ++stats.culled_;
                 return;
             }
@@ -709,6 +752,13 @@ RendererStats Renderer::render(rhi::CommandList& commands, rhi::Extent2D extent,
             }
         }
     }
+    // 层级实体：不进空间网格，每帧用世界矩阵处理
+    for (const life::Handle<scene::Entity> handle : hierarchy_cached_entities_) {
+        const auto index_it = collect_cache_index_.find(handle);
+        if (index_it != collect_cache_index_.end()) {
+            process_cached_item(collect_cache_[index_it->second]);
+        }
+    }
 
     } else {
         scene.forEachEntity([&](life::Handle<scene::Entity> handle, const scene::Entity& entity) {
@@ -720,7 +770,7 @@ RendererStats Renderer::render(rhi::CommandList& commands, rhi::Extent2D extent,
             if (skinned->mesh_ != nullptr && skinned->model_ != nullptr) {
                 SkinnedDrawItem item{};
                 item.component_ = skinned;
-                item.model_ = entity.transform().matrix();
+                item.model_ = scene.worldMatrix(handle);
                 item.distance_ = glm::length(glm::vec3(item.model_[3]) - camera_position);
                 const Material* material =
                     skinned->material_ != nullptr ? skinned->material_.get() : &default_material_;
@@ -740,7 +790,7 @@ RendererStats Renderer::render(rhi::CommandList& commands, rhi::Extent2D extent,
         item.handle_ = handle;
         item.mesh_ = mesh_component->mesh_.get();
         item.material_ = material;
-        item.model_ = entity.transform().matrix();
+        item.model_ = scene.worldMatrix(handle);
         // LOD/impostor 用模型原点距离；透明排序在收集后改用包围盒中心
         item.distance_ = glm::length(glm::vec3(item.model_[3]) - camera_position);
         if (mesh_component->impostor_texture_ != nullptr &&
@@ -1154,6 +1204,7 @@ void Renderer::ensureParticleInstanceCapacity(std::uint32_t instance_count) {
 
 void Renderer::renderVelocity(rhi::CommandList& commands, rhi::RenderTarget& target,
                               const scene::Scene& scene, const Camera& camera) {
+    active_scene_ = &scene;
     if (velocity_pipeline_ == nullptr) {
         return;
     }
@@ -1193,7 +1244,7 @@ void Renderer::renderVelocity(rhi::CommandList& commands, rhi::RenderTarget& tar
         if (material->transparent()) {
             return;
         }
-        const glm::mat4 model = entity.transform().matrix();
+        const glm::mat4 model = scene.worldMatrix(handle);
         const std::uint64_t key =
             (static_cast<std::uint64_t>(handle.generation) << 32U) |
             static_cast<std::uint64_t>(handle.index);
@@ -2554,6 +2605,7 @@ void Renderer::generateClusterHzb(rhi::CommandList& commands, rhi::Texture& dept
 
 void Renderer::prepareClusterCulling(rhi::CommandList& commands, const scene::Scene& scene,
                                      const Camera& camera) {
+    active_scene_ = &scene;
     if (!gpu_cluster_culling_ || cluster_cull_pipeline_ == nullptr) {
         return;
     }
@@ -2585,7 +2637,7 @@ void Renderer::prepareClusterCulling(rhi::CommandList& commands, const scene::Sc
         if (component == nullptr) {
             return;
         }
-        const glm::mat4 model = entity.transform().matrix();
+        const glm::mat4 model = scene.worldMatrix(handle);
         const auto dispatch = [&](const ClusterResourceKey& key, const Mesh* mesh,
                                   const std::vector<MeshCluster>& clusters) {
             if (clusters.empty() || mesh == nullptr || slot >= kMaxGpuClusterEntities) {
@@ -2883,6 +2935,7 @@ void Renderer::createShadowResources(rhi::Device& device, std::string_view shade
 
 void Renderer::renderShadow(rhi::CommandList& commands, const scene::Scene& scene,
                             const Camera& camera) {
+    active_scene_ = &scene;
     if (shadow_target_ == nullptr || shadow_pipeline_ == nullptr) {
         shadow_ready_ = false;
         return;
@@ -2943,20 +2996,46 @@ void Renderer::renderShadow(rhi::CommandList& commands, const scene::Scene& scen
             if (cached.material_->alpha_ < 1.0f) {
                 return;
             }
-            if (!view_frustum.intersectsSphere(cached.position_, cached.coarse_radius_)) {
-                return;
-            }
             const scene::Transform& transform = cached.entity_->transform();
             const bool unchanged = transform.position_ == cached.position_ &&
                                    transform.rotation_ == cached.rotation_ &&
                                    transform.scale_ == cached.scale_;
-            const glm::mat4 model = unchanged ? cached.model_ : transform.matrix();
+            const bool hierarchical = !cached.gridded_;
+            const glm::mat4 model =
+                hierarchical ? scene.worldMatrix(cached.handle_)
+                             : (unchanged ? cached.model_ : transform.matrix());
             const glm::vec3 center =
-                unchanged
-                    ? cached.world_center_
-                    : glm::vec3(model * glm::vec4(cached.mesh_component_->mesh_->boundsCenter(),
-                                                  1.0f));
-            if (!view_frustum.intersectsSphere(center, cached.world_radius_)) {
+                hierarchical
+                    ? glm::vec3(model * glm::vec4(
+                          cached.mesh_component_->mesh_->boundsCenter(), 1.0f))
+                    : (unchanged ? cached.world_center_
+                                 : glm::vec3(model * glm::vec4(
+                                       cached.mesh_component_->mesh_->boundsCenter(), 1.0f)));
+            const float world_scale =
+                std::max({glm::length(glm::vec3(model[0])),
+                          glm::length(glm::vec3(model[1])),
+                          glm::length(glm::vec3(model[2]))});
+            const float world_radius =
+                hierarchical
+                    ? cached.mesh_component_->mesh_->boundsRadius() * world_scale
+                    : cached.world_radius_;
+            const float coarse_radius =
+                hierarchical
+                    ? (cached.mesh_component_->mesh_->boundsRadius() +
+                       glm::length(cached.mesh_component_->mesh_->boundsCenter())) *
+                          world_scale
+                    : cached.coarse_radius_;
+            const glm::vec3 cull_center = hierarchical ? glm::vec3(model[3]) : cached.position_;
+            if (hierarchical) {
+                cached.model_ = model;
+                cached.world_center_ = center;
+                cached.world_radius_ = world_radius;
+                cached.coarse_radius_ = coarse_radius;
+            }
+            if (!view_frustum.intersectsSphere(cull_center, coarse_radius)) {
+                return;
+            }
+            if (!view_frustum.intersectsSphere(center, world_radius)) {
                 return;
             }
             if (!cached.mesh_component_->submeshes_.empty()) {
@@ -3018,9 +3097,17 @@ void Renderer::renderShadow(rhi::CommandList& commands, const scene::Scene& scen
             }
         }
     }
+    // 层级实体：不进空间网格，每帧用世界矩阵处理
+    for (const life::Handle<scene::Entity> handle : hierarchy_cached_entities_) {
+        const auto index_it = collect_cache_index_.find(handle);
+        if (index_it != collect_cache_index_.end()) {
+            process_cached_item(collect_cache_[index_it->second]);
+        }
+    }
 
     } else {
-        scene.forEachEntity([&](life::Handle<scene::Entity>, const scene::Entity& entity) {
+        scene.forEachEntity([&](life::Handle<scene::Entity> handle,
+                                const scene::Entity& entity) {
             if (!entity.visible()) {
                 return;
             }
@@ -3032,7 +3119,7 @@ void Renderer::renderShadow(rhi::CommandList& commands, const scene::Scene& scen
             if (material != nullptr && material->alpha_ < 1.0f) {
                 return;
             }
-            const glm::mat4 model = entity.transform().matrix();
+            const glm::mat4 model = scene.worldMatrix(handle);
             const glm::vec3 center =
                 glm::vec3(model * glm::vec4(mesh_component->mesh_->boundsCenter(), 1.0f));
             const float scale =
@@ -3134,19 +3221,20 @@ void Renderer::renderShadow(rhi::CommandList& commands, const scene::Scene& scen
             for (const life::Handle<scene::Entity> handle : skinned_entities_) {
                 const scene::Entity* entity = scene.getEntity(handle);
                 if (entity != nullptr) {
-                    visit(*entity);
+                    visit(*entity, handle);
                 }
             }
         } else {
             scene.forEachEntity(
-                [&](life::Handle<scene::Entity>, const scene::Entity& entity) {
+                [&](life::Handle<scene::Entity> handle, const scene::Entity& entity) {
                     if (entity.get<SkinnedMeshComponent>() != nullptr) {
-                        visit(entity);
+                        visit(entity, handle);
                     }
                 });
         }
     };
-    visit_skinned([&](const scene::Entity& entity) {
+    visit_skinned([&](const scene::Entity& entity,
+                      life::Handle<scene::Entity> handle) {
         const auto* skinned = entity.get<SkinnedMeshComponent>();
         if (skinned == nullptr || skinned->mesh_ == nullptr || skinned->model_ == nullptr) {
             return;
@@ -3163,7 +3251,7 @@ void Renderer::renderShadow(rhi::CommandList& commands, const scene::Scene& scen
         }
         SkinnedDrawItem item{};
         item.component_ = skinned;
-        item.model_ = entity.transform().matrix();
+        item.model_ = scene.worldMatrix(handle);
         std::uint32_t offset = 0;
         if (!prepareSkinnedSlot(item, skinned_slot, offset)) {
             return;

@@ -11,6 +11,18 @@
 namespace ow::scene {
 namespace {
 
+std::uint64_t handleKey(life::Handle<Entity> handle) noexcept {
+    return (static_cast<std::uint64_t>(handle.generation) << 32U) |
+           static_cast<std::uint64_t>(handle.index);
+}
+
+life::Handle<Entity> handleFromKey(std::uint64_t key) noexcept {
+    life::Handle<Entity> handle;
+    handle.index = static_cast<std::uint32_t>(key & 0xFFFFFFFFULL);
+    handle.generation = static_cast<std::uint32_t>(key >> 32U);
+    return handle;
+}
+
 struct Entry {
     const char* name_;
     std::unique_ptr<Component> (*factory_)();
@@ -133,16 +145,87 @@ void Scene::destroyEntity(life::Handle<Entity> handle) {
     ++revision_;
     changes_.push_back(SceneChange{SceneChangeType::Destroyed, handle});
     entities_.destroy(handle);
+    // 子实体解除父子关系（本地变换不变）；自身作为子也清理
+    const std::uint64_t key = handleKey(handle);
+    std::erase_if(parents_, [this, key](const auto& entry) {
+        return entry.first == key || handleKey(entry.second) == key;
+    });
 }
 
 void Scene::collect() {
     entities_.collect();
+    // 清理指向已回收实体的父引用
+    std::erase_if(parents_, [this](const auto& entry) {
+        return entities_.get(handleFromKey(entry.first)) == nullptr ||
+               entities_.get(entry.second) == nullptr;
+    });
 }
 
 void Scene::clear() {
     ++revision_;
     changes_.push_back(SceneChange{SceneChangeType::Cleared, {}});
     entities_.clear();
+    parents_.clear();
+}
+
+bool Scene::setParent(life::Handle<Entity> child, life::Handle<Entity> parent) {
+    if (child == parent || entities_.get(child) == nullptr ||
+        entities_.get(parent) == nullptr) {
+        return false;
+    }
+    // 防环：沿 parent 链查找 child
+    std::optional<life::Handle<Entity>> cursor = parent;
+    std::size_t guard = 0;
+    while (cursor.has_value() && guard < 4096) {
+        if (*cursor == child) {
+            return false;
+        }
+        const auto found = parents_.find(handleKey(*cursor));
+        cursor = found != parents_.end() ? std::optional<life::Handle<Entity>>(found->second)
+                                         : std::nullopt;
+        ++guard;
+    }
+    parents_[handleKey(child)] = parent;
+    ++revision_;  // 层级变化让渲染收集缓存失效
+    return true;
+}
+
+void Scene::clearParent(life::Handle<Entity> child) {
+    if (parents_.erase(handleKey(child)) > 0U) {
+        ++revision_;
+    }
+}
+
+std::optional<life::Handle<Entity>> Scene::parentOf(life::Handle<Entity> child) const {
+    const auto found = parents_.find(handleKey(child));
+    if (found == parents_.end()) {
+        return std::nullopt;
+    }
+    return found->second;
+}
+
+glm::mat4 Scene::worldMatrix(life::Handle<Entity> handle) const {
+    const Entity* entity = entities_.get(handle);
+    if (entity == nullptr) {
+        return glm::mat4(1.0f);
+    }
+    glm::mat4 matrix = entity->transform().matrix();
+    life::Handle<Entity> cursor = handle;
+    std::size_t guard = 0;
+    while (guard < 4096) {
+        const auto found = parents_.find(handleKey(cursor));
+        if (found == parents_.end()) {
+            break;
+        }
+        const Entity* parent_entity = entities_.get(found->second);
+        if (parent_entity == nullptr) {
+            break;
+        }
+        matrix = parent_entity->transform().matrix() * matrix;
+        cursor = found->second;
+        ++guard;
+    }
+    return matrix;
 }
 
 Entity* Scene::getEntity(life::Handle<Entity> handle) noexcept {

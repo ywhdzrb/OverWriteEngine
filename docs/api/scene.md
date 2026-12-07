@@ -46,8 +46,17 @@ entity->setStatic(true);       // 告诉渲染器这个实体不再移动
 | `revision()` | 场景修订号，任何增删都会涨 |
 | `changes()` | 自上次 `clearChanges()` 以来的变更日志（Created/Destroyed/Cleared） |
 | `forEachEntity(fn)` | 遍历存活实体 |
+| `setParent(child, parent)` | 建立父子层级；自指/成环/无效句柄返回 false |
+| `clearParent(child)` | 解除父子关系（本地变换不变） |
+| `parentOf(handle)` | 查询父句柄（optional） |
+| `worldMatrix(handle)` | 沿父链累乘的世界矩阵（根即本地矩阵） |
 
 `Scene` 内部是 `life::Pool<Entity>`，遍历中销毁是安全的，但要记得 `collect()` 才会真正析构。
+
+层级：实体默认是根；`setParent` 后子实体的世界矩阵为 `parent.worldMatrix * local`，渲染/SDF/阴影
+等使用 `worldMatrix`。销毁父实体会让子实体自动解绑（本地变换不变，世界位置会跳变），
+流送/`clear()` 会清理父引用。序列化按实体数组序号保存 `parent`，版本 1 的旧文件没有该字段，
+加载后全部为根。
 
 ## 组件注册
 

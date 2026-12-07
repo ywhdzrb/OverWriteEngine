@@ -601,6 +601,31 @@ int main(int argc, char** argv) {
                         transform.rotation_ = glm::quat(glm::radians(euler));
                     }
                     ImGui::DragFloat3("缩放", &transform.scale_.x, 0.02f, 0.01f, 100.0f);
+                    // 父级：子实体世界矩阵叠加在父级上；"无"清除层级
+                    const auto current_parent = scene.parentOf(*selection.primary());
+                    const std::string parent_label =
+                        current_parent.has_value()
+                            ? std::format("#{}", current_parent->index)
+                            : "无";
+                    if (ImGui::BeginCombo("父级", parent_label.c_str())) {
+                        if (ImGui::Selectable("无", !current_parent.has_value())) {
+                            scene.clearParent(*selection.primary());
+                        }
+                        scene.forEachEntity([&](ow::life::Handle<ow::scene::Entity> handle,
+                                                const ow::scene::Entity&) {
+                            if (handle == *selection.primary()) {
+                                return;
+                            }
+                            const bool current = current_parent.has_value() &&
+                                                 *current_parent == handle;
+                            char label[64];
+                            std::snprintf(label, sizeof(label), "#%u", handle.index);
+                            if (ImGui::Selectable(label, current)) {
+                                scene.setParent(*selection.primary(), handle);
+                            }
+                        });
+                        ImGui::EndCombo();
+                    }
                     bool visible = entity->visible();
                     if (ImGui::Checkbox("可见", &visible)) {
                         entity->setVisible(visible);

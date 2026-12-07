@@ -56,9 +56,31 @@ std::string saveScene(const Scene& scene) {
     document["version"] = SCENE_FORMAT_VERSION;
     Json entities = Json::array();
 
-    scene.forEachEntity([&](life::Handle<Entity>, const Entity& entity) {
+    // 先建立句柄→数组序号映射（parent 按序号保存，避免依赖句柄数值）
+    std::unordered_map<std::uint64_t, std::size_t> index_by_handle;
+    std::size_t entity_index = 0;
+    scene.forEachEntity([&](life::Handle<Entity> handle, const Entity&) {
+        const std::uint64_t key =
+            (static_cast<std::uint64_t>(handle.generation) << 32U) |
+            static_cast<std::uint64_t>(handle.index);
+        index_by_handle[key] = entity_index++;
+    });
+
+    scene.forEachEntity([&](life::Handle<Entity> handle, const Entity& entity) {
         Json node;
         node["visible"] = entity.visible();
+        // 父级：实体数组序号；-1 = 根
+        std::int64_t parent_index = -1;
+        if (const auto parent = scene.parentOf(handle); parent.has_value()) {
+            const std::uint64_t parent_key =
+                (static_cast<std::uint64_t>(parent->generation) << 32U) |
+                static_cast<std::uint64_t>(parent->index);
+            const auto found = index_by_handle.find(parent_key);
+            if (found != index_by_handle.end()) {
+                parent_index = static_cast<std::int64_t>(found->second);
+            }
+        }
+        node["parent"] = parent_index;
 
         const Transform& transform = entity.transform();
         node["transform"] = {
@@ -125,11 +147,14 @@ void loadScene(Scene& scene, std::string_view json_text) {
     scene.clear();
 
     std::size_t loaded = 0;
+    std::vector<life::Handle<Entity>> handles;
+    handles.reserve(entities->size());
     for (const Json& node : *entities) {
         if (!node.is_object()) {
             throw std::runtime_error("场景实体节点必须是对象");
         }
         const life::Handle<Entity> handle = scene.createEntity();
+        handles.push_back(handle);
         Entity* entity = scene.getEntity(handle);
         if (entity == nullptr) {
             throw std::runtime_error("创建实体失败");
@@ -172,6 +197,21 @@ void loadScene(Scene& scene, std::string_view json_text) {
             }
         }
         ++loaded;
+    }
+
+    // 第二遍：父子关系（父序号指向实体数组；非法/成环由 setParent 拒绝）
+    for (std::size_t index = 0; index < handles.size(); ++index) {
+        const Json& node = (*entities)[index];
+        const auto parent = node.find("parent");
+        if (parent == node.end() || !parent->is_number_integer()) {
+            continue;
+        }
+        const std::int64_t parent_index = parent->get<std::int64_t>();
+        if (parent_index < 0 || static_cast<std::size_t>(parent_index) >= handles.size() ||
+            static_cast<std::size_t>(parent_index) == index) {
+            continue;
+        }
+        scene.setParent(handles[index], handles[static_cast<std::size_t>(parent_index)]);
     }
 
     OW_LOG_INFO("场景已加载：{} 个实体（版本 {}）", loaded, version->get<int>());

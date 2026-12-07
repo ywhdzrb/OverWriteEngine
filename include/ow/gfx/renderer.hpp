@@ -385,6 +385,9 @@ private:
     void createShadowPipelines(rhi::Device& device, std::string_view shader_dir);
     void uploadFrameUniforms(const Camera& camera);
     void drawItem(rhi::CommandList& commands, const DrawItem& item);
+    // 世界矩阵：有激活场景时沿父链累乘，否则回退本地矩阵（收集缓存路径用）
+    [[nodiscard]] glm::mat4 worldMatrixOf(const scene::Entity& entity,
+                                          life::Handle<scene::Entity> handle) const;
     void bindPipeline(rhi::CommandList& commands, ShadingModel model, bool transparent,
                       bool double_sided);
     [[nodiscard]] PushConstants makePushConstants(const Material& material,
@@ -672,6 +675,10 @@ private:
     std::vector<SkinnedDrawItem> skinned_items_;
     std::vector<const SkinnedDrawItem*> transparent_skinned_;
     std::vector<TransparentUnit> transparent_units_;
+    // 当前 collect 使用的场景（仅 render/renderShadow/prepareClusterCulling/renderVelocity 期间有效）
+    const scene::Scene* active_scene_ = nullptr;
+    // 收集缓存中带父级的实体（不进入空间网格，每帧用世界矩阵单独处理）
+    std::vector<life::Handle<scene::Entity>> hierarchy_cached_entities_;
 
     // 实例化：每帧分组、实例矩阵缓冲（帧槽双缓冲，按需扩容）
     static constexpr std::uint32_t kInstanceCapacityInitial = 8192;

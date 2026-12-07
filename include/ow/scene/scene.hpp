@@ -13,6 +13,7 @@
 
 #include <cstddef>
 #include <memory>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <type_traits>
@@ -175,6 +176,16 @@ public:
     [[nodiscard]] Entity* getEntity(life::Handle<Entity> handle) noexcept;
     [[nodiscard]] const Entity* getEntity(life::Handle<Entity> handle) const noexcept;
     [[nodiscard]] std::size_t entityCount() const noexcept;
+
+    // 父子层级：子实体的世界矩阵 = 父世界矩阵 * 本地矩阵。
+    // setParent 校验句柄有效、非自指、不成环；失败返回 false（不改动现有关系）。
+    bool setParent(life::Handle<Entity> child, life::Handle<Entity> parent);
+    // 解除父子关系（子实体的本地变换不变；世界位置会跳变）
+    void clearParent(life::Handle<Entity> child);
+    [[nodiscard]] std::optional<life::Handle<Entity>> parentOf(
+        life::Handle<Entity> child) const;
+    // 世界矩阵：沿父链累乘；父链中失效的句柄按根处理
+    [[nodiscard]] glm::mat4 worldMatrix(life::Handle<Entity> handle) const;
     // 场景修订号：实体增删/清空时递增（Renderer 大场景收集缓存的有效性依据）
     [[nodiscard]] std::uint64_t revision() const noexcept { return revision_; }
 
@@ -196,6 +207,8 @@ public:
 
 private:
     life::Pool<Entity> entities_;
+    // child key -> parent；键 = generation<<32 | index（与实体池句柄一致）
+    std::unordered_map<std::uint64_t, life::Handle<Entity>> parents_;
     std::uint64_t revision_ = 1;
     // mutable：变更日志的消费（clearChanges）不改变场景内容，允许 const Scene 上增量更新缓存
     mutable std::vector<SceneChange> changes_;

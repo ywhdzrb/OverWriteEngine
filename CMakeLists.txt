@@ -1108,6 +1108,19 @@ if(BUILD_TESTING)
     target_compile_options(test_water_plugin PRIVATE ${OW_WARNINGS})
     ow_test(test_water_plugin test_water_plugin)
 
+    add_executable(test_scene_hierarchy tests/test_scene_hierarchy.cpp)
+    target_link_libraries(test_scene_hierarchy PRIVATE ow_engine)
+    target_compile_options(test_scene_hierarchy PRIVATE ${OW_WARNINGS})
+    ow_test(test_scene_hierarchy test_scene_hierarchy)
+
+    add_executable(test_scene_hierarchy_gpu tests/test_scene_hierarchy_gpu.cpp)
+    target_link_libraries(test_scene_hierarchy_gpu PRIVATE ow_engine)
+    target_compile_options(test_scene_hierarchy_gpu PRIVATE ${OW_WARNINGS})
+    target_compile_definitions(test_scene_hierarchy_gpu PRIVATE
+        OW_SHADER_DIR="${OW_SHADER_DIR}"
+    )
+    ow_test(test_scene_hierarchy_gpu test_scene_hierarchy_gpu)
+
     add_executable(test_serialize tests/test_serialize.cpp)
     target_link_libraries(test_serialize PRIVATE ow_engine)
     target_compile_options(test_serialize PRIVATE ${OW_WARNINGS})

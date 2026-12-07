@@ -1258,9 +1258,9 @@ std::vector<SdfMeshInstance> collectSceneSdfInstances(const scene::Scene& scene)
                                                : glm::vec3(0.0f);
                 const std::uint64_t submesh_id =
                     entity_id ^ (0x9e3779b97f4a7c15ULL * (submesh_index + 1U));
-                instances.push_back({sub_vertices, sub_indices, entity.transform().matrix(),
-                                     albedo, submesh.mesh_, submesh.mesh_->revision(),
-                                     submesh_id, emission});
+                instances.push_back({sub_vertices, sub_indices,
+                                     scene.worldMatrix(handle), albedo, submesh.mesh_,
+                                     submesh.mesh_->revision(), submesh_id, emission});
             }
             return;
         }
@@ -1280,7 +1280,7 @@ std::vector<SdfMeshInstance> collectSceneSdfInstances(const scene::Scene& scene)
         const glm::vec3 emission = component->material_ != nullptr
                                        ? component->material_->emission_
                                        : glm::vec3(0.0f);
-        instances.push_back({vertices, indices, entity.transform().matrix(), albedo,
+        instances.push_back({vertices, indices, scene.worldMatrix(handle), albedo,
                              component->mesh_, component->mesh_->revision(), entity_id,
                              emission});
     });
