@@ -196,7 +196,12 @@ particles.update(dt, emitter);              // 每帧推进
 renderer.setParticles(particles, texture);  // render 前设置；texture 可空 = 白色
 ```
 
-`Renderer` 用实例化 unit quad 绘制，alpha 混合、深度测试开/写关；粒子位置/尺寸/颜色由实例缓冲提供。粒子系统不排序、没有软粒子/深度淡出，支持 CPU 平面/球体碰撞（见下），适合数千级；`setParticles` 的指针只在本次 `render` 内使用，render 结束自动清空。
+`Renderer` 用实例化 unit quad 绘制，alpha 混合、深度测试开/写关；粒子位置/尺寸/颜色由实例缓冲提供。粒子系统不排序，支持 CPU 平面/球体碰撞（见下），适合数千级；`setParticles` 的指针只在本次 `render` 内使用，render 结束自动清空。
+
+软粒子：`Renderer::setSceneSdf` 注册场景 SDF 后，粒子片元按世界位置采样 SDF，
+距离表面小于 0.35m 时按距离淡出（`alpha *= clamp(distance / 0.35, 0, 1)`），
+消除粒子与几何相交的硬边。这是 SDF 近似而非深度缓冲淡出：只有进入 SDF 包围盒的
+片元受影响，alpha 卡片（树叶等）不在 SDF 中，淡出也不会改变粒子排序。
 
 碰撞：`setColliders()` 传入 `ParticleCollider` 列表（无限平面或球体），每帧积分后把穿透的粒子推出表面，法向速度按 `restitution_` 反弹、切向速度按 `friction_` 衰减；粒子半径取当前尺寸的一半，零/非有限法线的平面、负/非有限半径的球体按退化处理，`restitution_`/`friction_` 夹到 0..1（非有限值用默认值）。碰撞体列表拷贝保存，传空列表关闭；无事件回调（粒子不销毁、不改变材质）。
 

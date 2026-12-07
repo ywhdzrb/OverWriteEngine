@@ -193,6 +193,10 @@ public:
     // 空纹理恢复默认（无遮蔽）距离纹理。
     void setSceneSdf(std::shared_ptr<Texture> texture, const glm::vec3& bounds_min,
                      const glm::vec3& bounds_max) {
+        if (texture == nullptr) {
+            clearSceneSdf();
+            return;
+        }
         sdf_texture_ = std::move(texture);
         sdf_bounds_min_ = bounds_min;
         sdf_bounds_size_ = glm::max(bounds_max - bounds_min, glm::vec3(1e-5f));
@@ -264,6 +268,10 @@ private:
     struct ParticlePushConstants {
         glm::vec4 camera_right_;
         glm::vec4 camera_up_;
+        // 软粒子：场景 SDF 包围盒（xyz），w 未用；params.x = 淡出距离，y = 启用
+        glm::vec4 sdf_bounds_min_{0.0f};
+        glm::vec4 sdf_bounds_size_{1.0f, 1.0f, 1.0f, 0.0f};
+        glm::vec4 sdf_params_{0.0f};
     };
 
     // 帧级 uniform（std140 布局，128 字节）

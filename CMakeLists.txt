@@ -588,6 +588,14 @@ if(BUILD_TESTING)
     )
     ow_test(test_particle_render test_particle_render)
 
+    add_executable(test_particle_soft tests/test_particle_soft.cpp)
+    target_link_libraries(test_particle_soft PRIVATE ow_engine)
+    target_compile_options(test_particle_soft PRIVATE ${OW_WARNINGS})
+    target_compile_definitions(test_particle_soft PRIVATE
+        OW_SHADER_DIR="${OW_SHADER_DIR}"
+    )
+    ow_test(test_particle_soft test_particle_soft)
+
     add_executable(test_taa tests/test_taa.cpp)
     target_link_libraries(test_taa PRIVATE ow_engine)
     target_compile_options(test_taa PRIVATE ${OW_WARNINGS})

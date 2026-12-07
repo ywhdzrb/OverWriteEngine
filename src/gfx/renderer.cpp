@@ -1179,6 +1179,12 @@ void Renderer::drawParticles(rhi::CommandList& commands, const Camera& camera,
     ParticlePushConstants push{};
     push.camera_right_ = glm::vec4(glm::normalize(glm::vec3(inverse_view[0])), 0.0f);
     push.camera_up_ = glm::vec4(glm::normalize(glm::vec3(inverse_view[1])), 0.0f);
+    // SDF 软粒子：只有真实场景 SDF 才启用（1x1 占位纹理距离恒为正，不淡出）
+    push.sdf_bounds_min_ = glm::vec4(sdf_bounds_min_, 0.0f);
+    push.sdf_bounds_size_ = glm::vec4(sdf_bounds_size_, 0.0f);
+    if (sdf_texture_ != nullptr && sdf_texture_ != default_sdf_texture_) {
+        push.sdf_params_ = glm::vec4(0.35f, 1.0f, 0.0f, 0.0f);
+    }
 
     commands.bindPipeline(*particle_pipeline_);
     commands.bindUniformBuffer(*frame_uniforms_[device_.frameSlot()]);
@@ -1186,6 +1192,9 @@ void Renderer::drawParticles(rhi::CommandList& commands, const Camera& camera,
     commands.bindTexture(particle_texture_ != nullptr ? particle_texture_->rhiTexture()
                                                       : white_texture_->rhiTexture(),
                          rhi::TextureSlot::Albedo);
+    commands.bindTexture(sdf_texture_ != nullptr ? sdf_texture_->rhiTexture()
+                                                 : default_sdf_texture_->rhiTexture(),
+                         rhi::TextureSlot::Sdf);
     commands.bindVertexBuffer(*particle_quad_buffer_);
     commands.bindInstanceBuffer(*instance_buffer, 0);
     commands.bindIndexBuffer(*particle_index_buffer_);
@@ -3374,7 +3383,7 @@ void Renderer::createPipelines(rhi::Device& device, std::string_view shader_dir)
         desc.depthWrite_ = false;
         desc.cullBack_ = false;
         desc.pushConstantSize_ = static_cast<std::uint32_t>(sizeof(ParticlePushConstants));
-        desc.pushConstantsToFragment_ = false;
+        desc.pushConstantsToFragment_ = true;
         desc.uniformBuffer_ = true;
         desc.texture_ = true;
         desc.blend_ = true;
