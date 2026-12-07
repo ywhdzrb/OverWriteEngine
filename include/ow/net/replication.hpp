@@ -36,4 +36,32 @@ struct ReplicationFilterStats {
     const glm::vec3& peer_position, std::uint32_t peer_id,
     const ReplicationRule& rule, ReplicationFilterStats* stats = nullptr);
 
+// 实体复制优先级：己方实体最高（2 + 1/(1+d)），其余按距离衰减（1/(1+d)）。
+// 相关性过滤之后用来决定带宽不够时先发谁。
+[[nodiscard]] float replicationPriority(const EntityState& entity,
+                                        const OwnershipTable& ownership,
+                                        const glm::vec3& peer_position,
+                                        std::uint32_t peer_id,
+                                        const ReplicationRule& rule) noexcept;
+
+// 每客户端发送预算：0 = 不限；两者都设置时先到者生效。
+struct ReplicationBudget {
+    std::size_t max_entities_ = 0;
+    std::size_t bytes_per_entity_ = 44;  // id + 位置/旋转/缩放 + 字段掩码的粗略成本
+    std::size_t max_bytes_ = 0;
+};
+
+// 先按 rule 过滤，再按优先级从高到低截断（稳定排序，同优先级保持快照顺序），
+// 输出仍按原快照顺序排列，便于增量编码。stats 统计输入/输出与截断数量。
+struct ReplicationSelectionStats {
+    std::size_t filtered_ = 0;   // 相关性过滤后
+    std::size_t selected_ = 0;   // 预算截断后
+    std::size_t dropped_ = 0;    // 因预算丢弃
+};
+
+[[nodiscard]] WorldSnapshot selectReplicationSnapshot(
+    const WorldSnapshot& snapshot, const OwnershipTable& ownership,
+    const glm::vec3& peer_position, std::uint32_t peer_id, const ReplicationRule& rule,
+    const ReplicationBudget& budget, ReplicationSelectionStats* stats = nullptr);
+
 } // namespace ow::net

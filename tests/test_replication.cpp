@@ -167,6 +167,72 @@ int main() {
               "过滤后快照可做增量");
     }
 
+    // 5. 复制优先级与带宽预算
+    {
+        OwnershipTable ownership;
+        ownership.setOwner(5, 7);  // peer 7 拥有远处实体
+
+        const WorldSnapshot snapshot =
+            makeSnapshot(20, {makeEntity(1, 10.0f), makeEntity(2, 1.0f), makeEntity(3, 500.0f),
+                              makeEntity(4, 50.0f), makeEntity(5, 300.0f)});
+        ReplicationRule rule;
+        rule.max_distance_ = 1000.0f;
+
+        const float near_priority =
+            replicationPriority(snapshot.entities_[1], ownership, {}, 7, rule);
+        const float far_priority =
+            replicationPriority(snapshot.entities_[0], ownership, {}, 7, rule);
+        const float owned_priority =
+            replicationPriority(snapshot.entities_[4], ownership, {}, 7, rule);
+        check(near_priority > far_priority, "近处优先级高于远处");
+        check(owned_priority > near_priority && owned_priority > 2.0f, "己方实体优先级最高");
+        check(near_priority > 0.0f && far_priority > 0.0f, "优先级为正值");
+
+        ReplicationBudget budget;
+        budget.max_entities_ = 3;
+        ReplicationSelectionStats stats;
+        const WorldSnapshot selected = selectReplicationSnapshot(
+            snapshot, ownership, {}, 7, rule, budget, &stats);
+        check(selected.entities_.size() == 3, "按实体数预算截断");
+        // 保留：owned(5) + 最近(2) + 次近(1)
+        check(contains(selected, 5) && contains(selected, 2) && contains(selected, 1),
+              "预算优先保留己方与近处实体");
+        check(!contains(selected, 3) && !contains(selected, 4), "远处实体被预算丢弃");
+        check(stats.filtered_ == 5 && stats.selected_ == 3 && stats.dropped_ == 2,
+              "预算统计");
+        // 输出保持原快照顺序
+        bool ordered = true;
+        for (std::size_t index = 0; index + 1 < selected.entities_.size(); ++index) {
+            ordered = ordered && selected.entities_[index].id_ <
+                                     selected.entities_[index + 1].id_;
+        }
+        check(ordered, "预算截断后保持快照顺序");
+
+        // 字节预算：每实体 44B，允许 2 个
+        budget.max_entities_ = 0;
+        budget.bytes_per_entity_ = 44;
+        budget.max_bytes_ = 100;
+        const WorldSnapshot byte_limited =
+            selectReplicationSnapshot(snapshot, ownership, {}, 7, rule, budget, nullptr);
+        check(byte_limited.entities_.size() == 2, "按字节预算截断");
+
+        // 0 = 不限
+        budget.max_bytes_ = 0;
+        budget.max_entities_ = 0;
+        const WorldSnapshot unlimited =
+            selectReplicationSnapshot(snapshot, ownership, {}, 7, rule, budget, nullptr);
+        check(unlimited.entities_.size() == 5, "预算 0 不限");
+
+        // 先相关性过滤再预算：距离外的实体不占预算
+        rule.max_distance_ = 200.0f;  // 保留 1/2/4/5，剔除 3
+        budget.max_entities_ = 3;
+        const WorldSnapshot filtered_then_budget =
+            selectReplicationSnapshot(snapshot, ownership, {}, 7, rule, budget, nullptr);
+        check(filtered_then_budget.entities_.size() == 3 &&
+                  !contains(filtered_then_budget, 3),
+              "先相关性后预算");
+    }
+
     if (g_failures == 0) {
         std::printf("[OK] 复制相关性：距离/所有权/无限制/边界/统计/编码\n");
         return 0;

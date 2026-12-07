@@ -226,7 +226,12 @@ auto filtered = ow::net::filterSnapshotForPeer(snapshot, ownership, peer_positio
 只保留 tick/ack 与相关实体：自己拥有的实体不受距离限制，其余按欧氏距离剔除
 （`max_distance_` <= 0 或非有限时不限）。每个客户端应维护自己的过滤后基线快照再做
 `SnapshotDelta`；过滤导致的实体消失对客户端是正常的“离开视野”，不要当作全局销毁事件。
-没有复制优先级、带宽分配或多客户端复制循环，相关性与发送频率由应用调度。
+
+带宽预算：`selectReplicationSnapshot(...)` 在相关性过滤后按 `replicationPriority`
+（己方实体 2+1/(1+d)，其余 1/(1+d)）从高到低保留，直到 `ReplicationBudget` 的
+`max_entities_` 或 `max_bytes_`（按每实体 `bytes_per_entity_` 估算）用尽；输出仍按
+原快照顺序，方便增量编码。两者都设 0 时不限。没有复制优先级插值/动态预算调整，
+发送频率由应用调度。
 
 ## 限制
 
