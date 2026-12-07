@@ -67,8 +67,8 @@ void TaaPass::createTargets() {
 }
 
 void TaaPass::createPipelineAndUniforms() {
-    static_assert(sizeof(Uniforms) == 144,
-                  "TAA uniform 必须匹配 std140（mat4 + mat4 + vec4）");
+    static_assert(sizeof(Uniforms) == 160,
+                  "TAA uniform 必须匹配 std140（mat4 + mat4 + vec4 + vec4）");
     const std::vector<std::byte> vertex_shader =
         readBinaryFile(shader_dir_ + "/fullscreen.vert.spv");
     const std::vector<std::byte> fragment_shader =
@@ -87,6 +87,17 @@ void TaaPass::createPipelineAndUniforms() {
     desc.blend_ = false;
     desc.color_format_ = format_;
     pipeline_ = device_.createPipeline(desc);
+
+    // 1x1 Rgba16Float 黑色占位速度纹理
+    {
+        rhi::TextureDesc fallback_desc{};
+        fallback_desc.size_ = {1, 1};
+        fallback_desc.format_ = rhi::TextureFormat::Rgba16Float;
+        fallback_desc.generateMipmaps_ = false;
+        const std::byte fallback_pixels[8] = {};
+        fallback_desc.pixels_ = fallback_pixels;
+        velocity_fallback_ = device_.createTexture(fallback_desc);
+    }
 
     const std::uint32_t slots = std::max(device_.frameSlotCount(), 1U);
     uniform_buffers_.resize(slots);
@@ -132,7 +143,8 @@ void TaaPass::beginFrame(Camera& camera) {
 }
 
 rhi::RenderTarget& TaaPass::resolve(rhi::CommandList& commands, rhi::Texture& scene_color,
-                                    rhi::Texture& scene_depth, const Camera& camera) {
+                                    rhi::Texture& scene_depth, const Camera& camera,
+                                    rhi::Texture* velocity) {
     if (extent_.width_ == 0 || extent_.height_ == 0) {
         throw std::runtime_error("TAA resolve：目标尺寸为 0");
     }
@@ -149,6 +161,7 @@ rhi::RenderTarget& TaaPass::resolve(rhi::CommandList& commands, rhi::Texture& sc
     uniforms.params_ = glm::vec4(has_history_ ? 1.0f : 0.0f, current_weight,
                                  1.0f / static_cast<float>(extent_.width_),
                                  1.0f / static_cast<float>(extent_.height_));
+    uniforms.params2_ = glm::vec4(velocity != nullptr ? 1.0f : 0.0f, 0.0f, 0.0f, 0.0f);
     uniform_buffers_[slot]->update(std::as_bytes(std::span(&uniforms, 1)));
 
     rhi::RenderTarget& output = *history_[history_index_];
@@ -163,6 +176,8 @@ rhi::RenderTarget& TaaPass::resolve(rhi::CommandList& commands, rhi::Texture& sc
                                                 : scene_color;
     commands.bindTexture(history_source, rhi::TextureSlot::Normal);
     commands.bindTexture(scene_depth, rhi::TextureSlot::MetallicRoughness);
+    commands.bindTexture(velocity != nullptr ? *velocity : *velocity_fallback_,
+                         rhi::TextureSlot::Environment);
 
     rhi::RenderTarget* targets[] = {&output};
     rhi::RenderPassDesc pass{};

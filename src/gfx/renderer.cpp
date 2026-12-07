@@ -1100,6 +1100,9 @@ RendererStats Renderer::render(rhi::CommandList& commands, rhi::Extent2D extent,
     particle_texture_ = nullptr;
     ssr_texture_ = nullptr;
 
+    // 记录本帧 VP 供下一帧速度缓冲/运动矢量
+    previous_view_projection_ = camera.projectionMatrix() * camera.viewMatrix();
+    has_previous_view_projection_ = true;
     last_stats_ = stats;
     return stats;
 }
@@ -1147,6 +1150,71 @@ void Renderer::ensureParticleInstanceCapacity(std::uint32_t instance_count) {
         buffer = device_.createBuffer(desc);
     }
     particle_instance_capacity_ = capacity;
+}
+
+void Renderer::renderVelocity(rhi::CommandList& commands, rhi::RenderTarget& target,
+                              const scene::Scene& scene, const Camera& camera) {
+    if (velocity_pipeline_ == nullptr) {
+        return;
+    }
+    // 帧描述符 set0 在 renderVelocity 中首次绑定；关节 UBO 的 binding1 必须在
+    // 绑定前更新，否则 render() 更新已绑定的描述符会触发验证层错误/UB。
+    device_.setJointBuffer(*skinned_joint_buffers_[device_.frameSlot()]);
+    if (!has_previous_view_projection_) {
+        // 首帧视为相机不动：上一帧 VP = 当前 VP，速度只来自物体移动
+        previous_view_projection_ = camera.projectionMatrix() * camera.viewMatrix();
+        has_previous_view_projection_ = true;
+    }
+    // 帧 UBO 需要当前与上一帧 VP；场景 pass 会再次上传相同值
+    uploadFrameUniforms(camera);
+
+    rhi::RenderPassDesc pass{};
+    rhi::RenderTarget* targets[] = {&target};
+    pass.color_targets_ = targets;
+    pass.clear_color_enabled_ = true;
+    pass.clear_color_ = {.red_ = 0.0f, .green_ = 0.0f, .blue_ = 0.0f, .alpha_ = 0.0f};
+    commands.beginPass(pass);
+    commands.bindPipeline(*velocity_pipeline_);
+    commands.bindUniformBuffer(*frame_uniforms_[device_.frameSlot()]);
+
+    std::unordered_map<std::uint64_t, glm::mat4> current_models;
+    current_models.reserve(previous_models_.size());
+    scene.forEachEntity([&](life::Handle<scene::Entity> handle, const scene::Entity& entity) {
+        if (!entity.visible()) {
+            return;
+        }
+        const auto* component = entity.get<MeshComponent>();
+        if (component == nullptr || component->mesh_ == nullptr) {
+            return;
+        }
+        const Material* material = component->material_ != nullptr
+                                       ? component->material_.get()
+                                       : &default_material_;
+        if (material->transparent()) {
+            return;
+        }
+        const glm::mat4 model = entity.transform().matrix();
+        const std::uint64_t key =
+            (static_cast<std::uint64_t>(handle.generation) << 32U) |
+            static_cast<std::uint64_t>(handle.index);
+        const auto found = previous_models_.find(key);
+        const glm::mat4 previous_model =
+            found != previous_models_.end() ? found->second : model;
+        struct VelocityPush {
+            glm::mat4 current_;
+            glm::mat4 previous_;
+        };
+        const VelocityPush push{model, previous_model};
+        commands.pushConstants(&push, static_cast<std::uint32_t>(sizeof(push)));
+        commands.bindVertexBuffer(component->mesh_->vertexBuffer());
+        commands.bindIndexBuffer(component->mesh_->indexBuffer());
+        commands.drawIndexed(component->mesh_->indexCount());
+        current_models.insert_or_assign(key, model);
+    });
+    commands.endPass();
+    // 只保留本帧仍在绘制的组件，销毁/隐藏的实体不留下陈旧速度
+    previous_models_ = std::move(current_models);
+    previous_view_projection_ = camera.projectionMatrix() * camera.viewMatrix();
 }
 
 void Renderer::drawParticles(rhi::CommandList& commands, const Camera& camera,
@@ -1814,6 +1882,7 @@ void Renderer::uploadFrameUniforms(const Camera& camera) {
     uniforms.fog_color_ = glm::vec4(fog_color_, 1.0f);
     uniforms.fog_params_ =
         glm::vec4(fog_density_, 0.0f, fog_height_falloff_, fog_start_);
+    uniforms.previous_view_projection_ = previous_view_projection_;
 
     auto& buffer = frame_uniforms_[device_.frameSlot()];
     buffer->update(std::as_bytes(std::span(&uniforms, 1)));
@@ -3401,6 +3470,32 @@ void Renderer::createPipelines(rhi::Device& device, std::string_view shader_dir)
             desc.color_format_ = *scene_format_;
         }
         particle_pipeline_ = device.createPipeline(desc);
+    }
+
+    // 速度缓冲：当前/上一帧模型矩阵差，输出 UV 空间运动矢量（Rgba16Float）
+    {
+        const std::vector<std::byte> velocity_vertex =
+            readBinaryFile(std::format("{}/velocity.vert.spv", shader_dir));
+        const std::vector<std::byte> velocity_fragment =
+            readBinaryFile(std::format("{}/velocity.frag.spv", shader_dir));
+        rhi::PipelineDesc desc{};
+        desc.vertexShader_ = velocity_vertex;
+        desc.fragmentShader_ = velocity_fragment;
+        const rhi::VertexAttribute velocity_attributes[] = {
+            {.location_ = 0,
+             .offset_ = static_cast<std::uint32_t>(offsetof(Vertex, position_)),
+             .componentCount_ = 3}};
+        desc.vertexLayout_ = {
+            .stride_ = static_cast<std::uint32_t>(sizeof(Vertex)),
+            .attributes_ = velocity_attributes};
+        desc.depthTest_ = false;
+        desc.depthWrite_ = false;
+        // 只画正面：无深度缓冲时避免背面覆盖可见面的速度
+        desc.cullBack_ = true;
+        desc.pushConstantSize_ = static_cast<std::uint32_t>(sizeof(glm::mat4) * 2U);
+        desc.uniformBuffer_ = true;
+        desc.color_format_ = rhi::RenderTargetFormat::Rgba16Float;
+        velocity_pipeline_ = device.createPipeline(desc);
     }
 
     // GPU 蒙皮：skinned.vert + 默认 Lambert 片元（关节矩阵走 set0 binding1 动态 UBO）

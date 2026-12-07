@@ -71,6 +71,13 @@ public:
     [[nodiscard]] RendererStats render(rhi::CommandList& commands, rhi::Extent2D extent,
                                        const scene::Scene& scene, const Camera& camera);
 
+    // 渲染屏幕空间速度缓冲（Rgba16Float，RG = 当前帧 UV - 上一帧 UV，A = 覆盖掩码），
+    // 供 TAA 运动矢量。在场景 pass 之前调用（内部 beginPass/endPass，不嵌套，每帧一次）；
+    // 只绘制可见的不透明 MeshComponent（实例化对象逐实体；只画 mesh_/基础 LOD 网格），
+    // 蒙皮/透明不写入，TAA 对这些像素回退到相机重投影。
+    void renderVelocity(rhi::CommandList& commands, rhi::RenderTarget& target,
+                        const scene::Scene& scene, const Camera& camera);
+
     // 时间（秒）：写入帧 UBO 的 sun_color.w，供顶点风摆等时间驱动效果使用
     void setTime(float seconds) noexcept;
     // 距离雾：density 每米消光系数，height_falloff 高度衰减（1/m），start 起始距离。
@@ -274,7 +281,7 @@ private:
         glm::vec4 sdf_params_{0.0f};
     };
 
-    // 帧级 uniform（std140 布局，128 字节）
+    // 帧级 uniform（std140 布局，1136 字节）
     struct FrameUniforms {
         glm::mat4 view_projection_;
         glm::vec4 camera_position_;  // xyz = 世界坐标，w 未用
@@ -297,8 +304,10 @@ private:
         // 距离雾：rgb = 雾色（线性），params = {密度, 基准高度, 高度衰减, 起始距离}
         glm::vec4 fog_color_;
         glm::vec4 fog_params_;
+        // 上一帧视图投影（速度缓冲/TAA 运动矢量用）
+        glm::mat4 previous_view_projection_{1.0f};
     };
-    static_assert(sizeof(FrameUniforms) == 1072, "帧 uniform 必须按 std140 对齐");
+    static_assert(sizeof(FrameUniforms) == 1136, "帧 uniform 必须按 std140 对齐");
 
     // 每实体推送常量（112 字节，低于 Vulkan 保底 128）
     // 不同着色模型复用同一布局：
@@ -682,6 +691,12 @@ private:
     std::uint32_t instance_capacity_ = 0;
     // 粒子：共享单位 quad/索引 + 每帧槽实例缓冲
     std::unique_ptr<rhi::Pipeline> particle_pipeline_;
+    // 速度缓冲：当前/上一帧模型矩阵差，输出 UV 空间运动矢量
+    std::unique_ptr<rhi::Pipeline> velocity_pipeline_;
+    glm::mat4 previous_view_projection_{1.0f};
+    bool has_previous_view_projection_ = false;
+    // 键 = 实体句柄 (generation << 32 | index)：槽位复用不会产生假历史
+    std::unordered_map<std::uint64_t, glm::mat4> previous_models_;
     std::unique_ptr<rhi::Buffer> particle_quad_buffer_;
     std::unique_ptr<rhi::Buffer> particle_index_buffer_;
     std::vector<std::unique_ptr<rhi::Buffer>> particle_instance_buffers_;

@@ -243,17 +243,25 @@ QEM 减面，法线和 UV 参与误差度量，边界默认锁定。纯 CPU、�
 ow::gfx::TaaPass taa(*device, OW_SHADER_DIR, extent, device->swapchainFormat());
 
 taa.beginFrame(camera);                 // Halton 亚像素抖动写入相机投影
+renderer.renderVelocity(commands, *velocity, scene, camera);  // 可选：速度缓冲
 renderer.render(commands, extent, scene, camera);
-const auto& resolved = taa.resolve(commands, *scene_color, *scene_depth, camera);
+const auto& resolved = taa.resolve(commands, *scene_color, *scene_depth, camera, velocity);
 post_process.draw(commands, resolved);  // 用累积结果做后处理/呈现
 ```
 
-`resolve()` 用当前/上一帧 VP 重投影历史颜色，深度拒绝 + 4 邻域钳制；首帧和
-`reset()` 后当前颜色直接输出。相机瞬移/场景切换调用 `reset()`，窗口尺寸变化
-调用 `resize()`。相机抖动会作用于场景渲染与剔除，天空/远平面不进入历史。
+`resolve()` 带 `velocity` 时按屏幕空间运动矢量重投影（`prev_uv = uv - velocity`），
+否则用当前/上一帧 VP 重投影；两者都有深度拒绝 + 4 邻域钳制。`renderVelocity`
+在场景 pass 之前调用（内部独立 pass，每帧一次），绘制可见的不透明 `MeshComponent`：
+实例化对象逐实体绘制；只画 `mesh_` 与基础 LOD 网格，透明、蒙皮和子网格其余部分
+不写入。速度纹理的 A 通道是覆盖掩码，未覆盖像素（透明/蒙皮/天空）自动回退到相机
+重投影。历史首帧/`reset()` 后当前颜色直接输出。相机瞬移/场景切换调用 `reset()`，
+窗口尺寸变化调用 `resize()`。相机抖动会作用于场景渲染与剔除，天空/远平面不进入历史。
 
-限制：没有运动矢量，快速运动物体和遮挡边缘会有轻微拖影；`reset()` 由调用方
-在相机 cut 时触发。offscreen_demo 已接入。
+限制：速度缓冲只覆盖普通不透明网格，蒙皮/透明物体回退相机重投影；逐实体绘制且
+不做视锥剔除，大场景的额外 pass 开销可能接近主 pass；速度管线不做深度测试，
+互相遮挡的物体可能记录被遮挡物的速度；alpha cutoff 材质被裁掉的像素仍按基础网格
+写速度。运动矢量的收益仍受深度拒绝与邻域钳制限制。`reset()` 由调用方在相机 cut
+时触发。offscreen_demo 已接入基础 TAA。
 
 ## SSR
 

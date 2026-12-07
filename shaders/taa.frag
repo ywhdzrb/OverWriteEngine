@@ -1,18 +1,20 @@
 #version 450
-// TAA：当前帧颜色 + 上一帧历史颜色；按当前/上一帧 VP 重投影，
-// 深度拒绝 + 4 邻域钳制，抑制遮挡变化/相机移动造成的拖影。
+// TAA：当前帧颜色 + 上一帧历史颜色；有速度缓冲时按运动矢量重投影，
+// 否则按当前/上一帧 VP 重投影；深度拒绝 + 4 邻域钳制，抑制拖影。
 layout(location = 0) in vec2 in_uv;
 layout(location = 0) out vec4 out_color;
 
 layout(set = 14, binding = 0) uniform TaaUniforms {
     mat4 inv_view_projection;
     mat4 prev_view_projection;
-    vec4 params;  // x = 历史有效，y = 当前帧权重，zw = 1/分辨率
+    vec4 params;   // x = 历史有效，y = 当前帧权重，zw = 1/分辨率
+    vec4 params2;  // x = 使用速度缓冲
 } taa;
 
 layout(set = 1, binding = 0) uniform sampler2D current_color;
 layout(set = 2, binding = 0) uniform sampler2D history_color;
 layout(set = 3, binding = 0) uniform sampler2D depth_texture;
+layout(set = 4, binding = 0) uniform sampler2D velocity_texture;
 
 void main() {
     const vec3 current = texture(current_color, in_uv).rgb;
@@ -23,20 +25,28 @@ void main() {
         return;
     }
 
-    const vec4 world_h = taa.inv_view_projection * vec4(in_uv * 2.0 - 1.0, depth, 1.0);
-    const vec3 world_position = world_h.xyz / world_h.w;
     vec2 prev_uv = in_uv;
     bool valid = false;
-    const vec4 prev_clip = taa.prev_view_projection * vec4(world_position, 1.0);
-    if (prev_clip.w > 1e-5) {
-        prev_uv = prev_clip.xy / prev_clip.w * 0.5 + 0.5;
+    const vec4 velocity_sample = texture(velocity_texture, in_uv);
+    if (taa.params2.x > 0.5 && velocity_sample.a > 0.5) {
+        // 运动矢量：xy = 当前 UV - 上一帧 UV（A 标记该像素被速度缓冲覆盖）
+        prev_uv = in_uv - velocity_sample.rg;
         valid = all(greaterThanEqual(prev_uv, vec2(0.0))) &&
                 all(lessThanEqual(prev_uv, vec2(1.0)));
-        if (valid) {
-            // 当前深度图在重投影 UV 处与当前像素差异过大 → 历史来自另一表面
-            const float prev_depth = texture(depth_texture, prev_uv).r;
-            valid = abs(prev_depth - depth) <= 0.02 * depth + 0.0015;
+    } else {
+        const vec4 world_h = taa.inv_view_projection * vec4(in_uv * 2.0 - 1.0, depth, 1.0);
+        const vec3 world_position = world_h.xyz / world_h.w;
+        const vec4 prev_clip = taa.prev_view_projection * vec4(world_position, 1.0);
+        if (prev_clip.w > 1e-5) {
+            prev_uv = prev_clip.xy / prev_clip.w * 0.5 + 0.5;
+            valid = all(greaterThanEqual(prev_uv, vec2(0.0))) &&
+                    all(lessThanEqual(prev_uv, vec2(1.0)));
         }
+    }
+    if (valid) {
+        // 当前深度图在重投影 UV 处与当前像素差异过大 → 历史来自另一表面
+        const float prev_depth = texture(depth_texture, prev_uv).r;
+        valid = abs(prev_depth - depth) <= 0.02 * depth + 0.0015;
     }
 
     vec3 history = valid ? texture(history_color, prev_uv).rgb : current;

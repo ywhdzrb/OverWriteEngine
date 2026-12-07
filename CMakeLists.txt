@@ -252,7 +252,8 @@ foreach(shader_file shaders/object.vert shaders/object.frag shaders/skinned.vert
         shaders/gi_screen.frag shaders/gi_reproject.frag
         shaders/gi_world_voxel.comp shaders/gi_world_store.comp
         shaders/prefilter_cube.frag shaders/bc7_preview.frag shaders/billboard.vert
-        shaders/particle.vert shaders/particle.frag shaders/taa.frag shaders/ssr.frag)
+        shaders/particle.vert shaders/particle.frag shaders/taa.frag shaders/ssr.frag
+        shaders/velocity.vert shaders/velocity.frag)
     get_filename_component(shader_name ${shader_file} NAME)
     set(spirv_file ${OW_SHADER_DIR}/${shader_name}.spv)
     add_custom_command(
@@ -611,6 +612,14 @@ if(BUILD_TESTING)
         OW_SHADER_DIR="${OW_SHADER_DIR}"
     )
     ow_test(test_taa test_taa)
+
+    add_executable(test_taa_motion tests/test_taa_motion.cpp)
+    target_link_libraries(test_taa_motion PRIVATE ow_engine)
+    target_compile_options(test_taa_motion PRIVATE ${OW_WARNINGS})
+    target_compile_definitions(test_taa_motion PRIVATE
+        OW_SHADER_DIR="${OW_SHADER_DIR}"
+    )
+    ow_test(test_taa_motion test_taa_motion)
 
     add_executable(test_ssr tests/test_ssr.cpp)
     target_link_libraries(test_ssr PRIVATE ow_engine)
