@@ -1171,6 +1171,16 @@ void Renderer::drawParticles(rhi::CommandList& commands, const Camera& camera,
         instance.color_ = glm::mix(particle.color_start_, particle.color_end_, t);
         instances.push_back(instance);
     }
+    // 从远到近排序，保证 alpha 混合顺序一致（单个 draw call 内实例顺序即混合顺序）
+    const glm::vec3 camera_position = camera.position();
+    std::stable_sort(
+        instances.begin(), instances.end(),
+        [&camera_position](const ParticleInstance& left, const ParticleInstance& right) {
+            const glm::vec3 left_offset = left.center_ - camera_position;
+            const glm::vec3 right_offset = right.center_ - camera_position;
+            return glm::dot(left_offset, left_offset) >
+                   glm::dot(right_offset, right_offset);
+        });
     ensureParticleInstanceCapacity(static_cast<std::uint32_t>(instances.size()));
     auto& instance_buffer = particle_instance_buffers_[device_.frameSlot()];
     instance_buffer->update(std::as_bytes(std::span(instances)));

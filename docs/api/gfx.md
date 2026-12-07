@@ -196,7 +196,7 @@ particles.update(dt, emitter);              // 每帧推进
 renderer.setParticles(particles, texture);  // render 前设置；texture 可空 = 白色
 ```
 
-`Renderer` 用实例化 unit quad 绘制，alpha 混合、深度测试开/写关；粒子位置/尺寸/颜色由实例缓冲提供。粒子系统不排序，支持 CPU 平面/球体碰撞（见下），适合数千级；`setParticles` 的指针只在本次 `render` 内使用，render 结束自动清空。
+`Renderer` 用实例化 unit quad 绘制，alpha 混合、深度测试开/写关；粒子位置/尺寸/颜色由实例缓冲提供。粒子按到相机距离从远到近排序（单 draw call 内实例顺序即混合顺序），适合数千级；`setParticles` 的指针只在本次 `render` 内使用，render 结束自动清空。
 
 软粒子：`Renderer::setSceneSdf` 注册场景 SDF 后，粒子片元按世界位置采样 SDF，
 距离表面小于 0.35m 时按距离淡出（`alpha *= clamp(distance / 0.35, 0, 1)`），

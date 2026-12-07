@@ -596,6 +596,14 @@ if(BUILD_TESTING)
     )
     ow_test(test_particle_soft test_particle_soft)
 
+    add_executable(test_particle_order tests/test_particle_order.cpp)
+    target_link_libraries(test_particle_order PRIVATE ow_engine)
+    target_compile_options(test_particle_order PRIVATE ${OW_WARNINGS})
+    target_compile_definitions(test_particle_order PRIVATE
+        OW_SHADER_DIR="${OW_SHADER_DIR}"
+    )
+    ow_test(test_particle_order test_particle_order)
+
     add_executable(test_taa tests/test_taa.cpp)
     target_link_libraries(test_taa PRIVATE ow_engine)
     target_compile_options(test_taa PRIVATE ${OW_WARNINGS})
