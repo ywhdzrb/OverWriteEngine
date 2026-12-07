@@ -7,8 +7,13 @@
 
 #include <ow/scene/scene.hpp>
 
+#include <chrono>
 #include <cstdio>
+#include <filesystem>
+#include <fstream>
 #include <string>
+
+#include <unistd.h>
 
 namespace {
 
@@ -297,6 +302,83 @@ int main() {
         check(engine.runString("big = {} for i = 1, 2000 do big[i] = i end", "unlimited"),
               "解除预算后分配成功");
         check(engine.memoryUsage() > after_small, "解除预算后占用增长");
+    }
+
+    // 13. 脚本热重载
+    {
+        const std::filesystem::path path =
+            std::filesystem::temp_directory_path() /
+            ("ow_script_reload_test_" + std::to_string(::getpid()) + ".lua");
+        auto write = [&path](const char* content) {
+            std::ofstream stream(path, std::ios::trunc);
+            stream << content;
+        };
+        auto touch = [&path] {
+            std::error_code error;
+            const auto current = std::filesystem::last_write_time(path, error);
+            if (!error) {
+                std::filesystem::last_write_time(
+                    path, current + std::chrono::seconds(10), error);
+            }
+        };
+        write("value = 1\n"
+              "ticks = 0\n"
+              "ow.onUpdate(function(dt) ticks = ticks + 1 end)\n");
+
+        ow::script::ScriptEngine engine;
+        check(engine.runWatchedFile(path.string()), "监视脚本首次运行");
+        check(engine.isWatchingFile(), "进入监视状态");
+        double value = 0.0;
+        double ticks = 0.0;
+        check(engine.getNumber("value", value) && approx(value, 1.0) &&
+                  engine.updateCallbackCount() == 1,
+              "首版脚本值与回调");
+        engine.update(0.016f);
+        check(engine.getNumber("ticks", ticks) && approx(ticks, 1.0), "首版回调执行");
+
+        // 修改文件 + 更新 mtime：手动轮询重载，旧回调被移除
+        write("value = 2\n");
+        touch();
+        check(engine.pollHotReload(), "poll 检测到变更并重载");
+        check(engine.getNumber("value", value) && approx(value, 2.0), "重载后新值");
+        check(engine.updateCallbackCount() == 0, "重载移除旧回调");
+
+        // 语法错误：重载失败，旧值保留，错误计数增加
+        const std::size_t errors_before = engine.errorCount();
+        write("value = 3\nthis is not lua\n");
+        touch();
+        check(!engine.pollHotReload(), "语法错误重载失败");
+        check(engine.errorCount() > errors_before, "重载失败记录错误");
+        check(engine.getNumber("value", value) && approx(value, 2.0), "失败后保留旧值");
+
+        // 修复后自动重载（update 内轮询）
+        write("value = 4\n"
+              "ow.onUpdate(function(dt) ticks = ticks + 1 end)\n");
+        touch();
+        engine.update(0.016f);
+        check(engine.getNumber("value", value) && approx(value, 4.0), "update 自动重载");
+        check(engine.updateCallbackCount() == 1, "新版本重新注册回调");
+        // 重载后的回调在本帧即可参与
+        check(engine.getNumber("ticks", ticks) && approx(ticks, 2.0), "重载后回调执行");
+
+        // 运行期错误（非语法错误）：注册了回调之后才失败，本版回调不得残留
+        write("ow.onUpdate(function(dt) ticks = ticks + 1 end)\n"
+              "error('boom')\n");
+        touch();
+        check(!engine.pollHotReload(), "运行期错误重载失败");
+        check(engine.updateCallbackCount() == 0, "运行期错误不残留本版回调");
+
+        // 停止监视：后续修改不再生效
+        engine.stopWatching();
+        check(!engine.isWatchingFile() && engine.updateCallbackCount() == 0,
+              "停止监视并移除回调");
+        write("value = 5\n");
+        touch();
+        engine.update(0.016f);
+        check(engine.getNumber("value", value) && approx(value, 4.0), "停止后不再重载");
+
+        std::error_code remove_error;
+        std::filesystem::remove(path, remove_error);
     }
 
     if (g_failures == 0) {

@@ -7,6 +7,7 @@
 #include <climits>
 #include <cmath>
 #include <cstdlib>
+#include <filesystem>
 #include <format>
 #include <optional>
 #include <stdexcept>
@@ -126,14 +127,25 @@ struct ScriptEngine::Impl {
 
     MemoryAllocator memory;
     sol::state lua;
+    struct UpdateCallback {
+        sol::protected_function function;
+        std::uint64_t generation = 0;
+    };
     scene::Scene* scene = nullptr;
     const input::Input* input = nullptr;
     const asset::AssetManager* assets = nullptr;
-    std::vector<sol::protected_function> update_callbacks;
+    std::vector<UpdateCallback> update_callbacks;
     std::string last_error;
     std::size_t error_count = 0;
     std::size_t instruction_budget = 1'000'000;
     bool budget_exceeded = false;
+
+    // 热重载：监视文件 mtime；每次重载使用新 generation 标记本次注册的回调
+    std::optional<std::filesystem::path> watched_path;
+    std::optional<std::filesystem::file_time_type> watched_mtime;
+    std::uint64_t watched_generation = 0;
+    std::uint64_t next_generation = 1;
+    std::uint64_t current_generation = 0;
 
     Impl() : lua(&sol::default_at_panic, &Impl::luaAllocate, &memory) {
         *static_cast<Impl**>(lua_getextraspace(lua.lua_state())) = this;
@@ -200,6 +212,48 @@ struct ScriptEngine::Impl {
 
     void endSandbox() {
         lua_sethook(lua.lua_state(), nullptr, 0, 0);
+    }
+
+    void removeCallbacksForGeneration(std::uint64_t generation) {
+        std::erase_if(update_callbacks, [generation](const UpdateCallback& callback) {
+            return callback.generation == generation;
+        });
+    }
+
+    // 以指定 generation 执行文件；重载时据此清理上一次注册的 onUpdate
+    bool runFileWithGeneration(const std::string& path, std::uint64_t generation) {
+        current_generation = generation;
+        beginSandbox();
+        sol::protected_function_result result =
+            lua.safe_script_file(path, sol::script_pass_on_error);
+        const bool exceeded = budget_exceeded;
+        const bool memory_failed = memory.failed;
+        endSandbox();
+        current_generation = 0;
+        // 执行失败时丢弃本版注册的回调：半初始化脚本残留的回调会每帧报错。
+        // generation 0 属于 runFile/runString 一次性执行，失败时保留既有回调。
+        auto discard_generation = [this, generation] {
+            if (generation != 0) {
+                removeCallbacksForGeneration(generation);
+            }
+        };
+        if (!result.valid()) {
+            const sol::error error = result;
+            recordError(error.what());
+            discard_generation();
+            return false;
+        }
+        if (exceeded) {
+            recordError("脚本指令预算耗尽（被脚本捕获）");
+            discard_generation();
+            return false;
+        }
+        if (memory_failed) {
+            recordError("脚本内存预算耗尽（被脚本捕获）");
+            discard_generation();
+            return false;
+        }
+        return true;
     }
 };
 
@@ -274,7 +328,10 @@ ScriptEngine::ScriptEngine() : impl_(std::make_unique<Impl>()) {
     // 更新回调：ow.onUpdate(function(dt) ... end)
     Impl* self = impl_.get();
     ow.set_function("onUpdate", [self](sol::protected_function callback) {
-        self->update_callbacks.push_back(std::move(callback));
+        Impl::UpdateCallback entry;
+        entry.function = std::move(callback);
+        entry.generation = self->current_generation;
+        self->update_callbacks.push_back(std::move(entry));
     });
 
     const std::string lua_version = impl_->lua["_VERSION"];
@@ -444,39 +501,77 @@ bool ScriptEngine::runString(std::string_view code, std::string_view chunk_name)
 }
 
 bool ScriptEngine::runFile(std::string_view path) {
-    impl_->beginSandbox();
-    sol::protected_function_result result =
-        impl_->lua.safe_script_file(std::string(path), sol::script_pass_on_error);
-    const bool exceeded = impl_->budget_exceeded;
-    const bool memory_failed = impl_->memory.failed;
-    impl_->endSandbox();
-    if (!result.valid()) {
-        const sol::error error = result;
-        impl_->recordError(error.what());
+    return impl_->runFileWithGeneration(std::string(path), 0);
+}
+
+bool ScriptEngine::runWatchedFile(std::string_view path) {
+    const std::string file_path(path);
+    std::error_code error;
+    const auto mtime = std::filesystem::last_write_time(file_path, error);
+    if (impl_->watched_generation != 0) {
+        impl_->removeCallbacksForGeneration(impl_->watched_generation);
+    }
+    const std::uint64_t generation = impl_->next_generation++;
+    impl_->watched_generation = generation;
+    impl_->watched_path = std::filesystem::path(file_path);
+    if (error) {
+        impl_->watched_mtime.reset();
+    } else {
+        impl_->watched_mtime = mtime;
+    }
+    return impl_->runFileWithGeneration(file_path, generation);
+}
+
+bool ScriptEngine::pollHotReload() {
+    if (!impl_->watched_path.has_value()) {
         return false;
     }
-    if (exceeded) {
-        impl_->recordError("脚本指令预算耗尽（被脚本捕获）");
+    std::error_code error;
+    const auto mtime = std::filesystem::last_write_time(*impl_->watched_path, error);
+    if (error) {
         return false;
     }
-    if (memory_failed) {
-        impl_->recordError("脚本内存预算耗尽（被脚本捕获）");
+    if (impl_->watched_mtime.has_value() && *impl_->watched_mtime == mtime) {
         return false;
     }
-    return true;
+    impl_->watched_mtime = mtime;
+    // 先移除上一版注册的回调；执行失败时该脚本不保留回调
+    if (impl_->watched_generation != 0) {
+        impl_->removeCallbacksForGeneration(impl_->watched_generation);
+    }
+    const std::uint64_t generation = impl_->next_generation++;
+    impl_->watched_generation = generation;
+    return impl_->runFileWithGeneration(impl_->watched_path->string(), generation);
+}
+
+void ScriptEngine::stopWatching() {
+    if (impl_->watched_generation != 0) {
+        impl_->removeCallbacksForGeneration(impl_->watched_generation);
+    }
+    impl_->watched_path.reset();
+    impl_->watched_mtime.reset();
+    impl_->watched_generation = 0;
+}
+
+bool ScriptEngine::isWatchingFile() const noexcept {
+    return impl_->watched_path.has_value();
 }
 
 void ScriptEngine::update(float delta_seconds) {
+    // 先检查脚本文件变更：重载后的回调在本帧即可参与
+    if (impl_->watched_path.has_value()) {
+        (void)pollHotReload();
+    }
     if (impl_->update_callbacks.empty()) {
         return;
     }
     // 快照：回调里可以继续注册 onUpdate，新回调下一帧生效
-    const std::vector<sol::protected_function> snapshot = impl_->update_callbacks;
+    const std::vector<Impl::UpdateCallback> snapshot = impl_->update_callbacks;
     impl_->update_callbacks.clear();
     bool frame_memory_failed = false;
-    for (const sol::protected_function& callback : snapshot) {
+    for (const Impl::UpdateCallback& callback : snapshot) {
         impl_->beginSandbox();
-        sol::protected_function_result result = callback(delta_seconds);
+        sol::protected_function_result result = callback.function(delta_seconds);
         const bool exceeded = impl_->budget_exceeded;
         const bool memory_failed = impl_->memory.failed;
         frame_memory_failed = frame_memory_failed || memory_failed;

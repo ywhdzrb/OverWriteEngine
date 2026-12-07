@@ -56,6 +56,8 @@ scripts.getNumber("score", value);
 
 脚本语法/运行错误只记录日志并返回 false；`onUpdate` 回调失败后自动移除，不会每帧刷屏。`state()` 暴露 sol2 状态，用于自定义绑定。
 
+热重载：`runWatchedFile(path)` 记住文件路径与 mtime，`update()` 每帧自动轮询；检测以 mtime 变化为准（内容变了但 mtime 未变不会触发；删除后以相同 mtime 重建同样不会重载）。文件变化后先移除该脚本上一版注册的 `onUpdate`，再重新执行。重载失败只记录错误，全局变量保持修改前的值（不回滚），该脚本的回调（含本次执行中已注册的）全部丢弃；`pollHotReload()` 可手动触发一次，`stopWatching()` 停止监视并移除回调。重载后的回调在同一帧的 `update()` 内即可执行。只有文件顶层执行期间注册的回调带该脚本的 generation；在 `onUpdate` 回调内再动态注册的回调按一次性回调处理，不随热重载清理。
+
 沙箱：不开放 `io` / `os` / `debug` / `package` / `coroutine`，并显式禁用 base 库的
 `dofile` / `loadfile` / `require` / `load` / `print` / `warn` / `collectgarbage`，
 `string.dump` 也被移除。`runString`、`runFile` 和每个 `onUpdate` 回调都有指令预算

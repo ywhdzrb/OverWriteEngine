@@ -1,6 +1,7 @@
 // 脚本系统：嵌入式 Lua（sol2）与引擎设施的绑定。
 // 能力：
 //   - 运行脚本文件/字符串；脚本注册 onUpdate 回调，由主循环驱动
+//   - 监视脚本文件 mtime，变更后自动重载（重载移除该脚本旧回调）
 //   - ow.scene：实体增删、Transform 读写、网格/材质挂接（资产按名解析）
 //   - ow.input：按键状态查询（字符串键名）
 //   - ow.log：分级日志
@@ -57,6 +58,15 @@ public:
     // 执行脚本；失败返回 false，错误信息见 lastError()
     bool runString(std::string_view code, std::string_view chunk_name = "chunk");
     bool runFile(std::string_view path);
+
+    // 运行并监视脚本文件：update() 自动轮询 mtime，变化后重新执行。
+    // 重载前移除该脚本上一版注册的 onUpdate；执行失败时同样不保留旧回调。
+    bool runWatchedFile(std::string_view path);
+    // 手动检查一次；返回 true = 文件变化且重载成功，无变化/失败返回 false
+    bool pollHotReload();
+    // 停止监视并移除该脚本注册的回调
+    void stopWatching();
+    [[nodiscard]] bool isWatchingFile() const noexcept;
 
     // 驱动脚本 onUpdate 回调（每帧调用）
     void update(float delta_seconds);

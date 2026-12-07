@@ -55,7 +55,8 @@
   但 impostor 贴图需要外部工具生成，billboard 不投影、不参与 SDF；QEM 对非均匀密度
   网格的比例控制是近似的
 - 场景序列化只存组件数据；资源（网格/材质）按资产名在加载后重新解析，不能保存运行时生成的匿名资源
-- 脚本只绑定最小设施（场景/输入/日志/资产挂接），无热重载；沙箱禁用
+- 脚本只绑定最小设施（场景/输入/日志/资产挂接），支持文件 mtime 热重载（重载会先移除该
+  脚本旧回调，失败不回滚全局状态）；沙箱禁用
   io/os/debug/package/coroutine/dofile/loadfile/require/load/print/warn/
   collectgarbage/string.dump，并拒绝 __gc 终结器；单次执行指令预算默认 100 万，
   pcall 捕获预算错误也会被宿主判失败；指令预算只限制 VM 指令，单次 C 函数大分配
