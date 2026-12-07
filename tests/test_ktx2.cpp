@@ -54,12 +54,14 @@ ow::gfx::Ktx2Image makeImage(ow::rhi::TextureFormat format, std::uint32_t width,
 bool sameImage(const ow::gfx::Ktx2Image& left, const ow::gfx::Ktx2Image& right) {
     if (left.format_ != right.format_ || left.width_ != right.width_ ||
         left.height_ != right.height_ || left.cube_ != right.cube_ ||
+        left.volume_ != right.volume_ || left.depth_ != right.depth_ ||
         left.levels_.size() != right.levels_.size()) {
         return false;
     }
     for (std::size_t index = 0; index < left.levels_.size(); ++index) {
         if (left.levels_[index].width_ != right.levels_[index].width_ ||
             left.levels_[index].height_ != right.levels_[index].height_ ||
+            left.levels_[index].depth_ != right.levels_[index].depth_ ||
             left.levels_[index].data_ != right.levels_[index].data_) {
             return false;
         }
@@ -174,6 +176,85 @@ int main() {
               "cube mip 链往返");
     }
 
+    // 1c. 3D：depth 层连续，深度逐级减半
+    {
+        ow::gfx::Ktx2Image volume;
+        volume.format_ = TextureFormat::Rgba8Unorm;
+        volume.width_ = 4;
+        volume.height_ = 4;
+        volume.volume_ = true;
+        volume.depth_ = 4;
+        for (std::uint32_t level_index = 0; level_index < 3; ++level_index) {
+            ow::gfx::Ktx2Level level;
+            level.width_ = std::max(1U, 4U >> level_index);
+            level.height_ = level.width_;
+            level.depth_ = std::max(1U, 4U >> level_index);
+            level.data_.resize(static_cast<std::size_t>(level.width_) * level.height_ *
+                               level.depth_ * 4U);
+            for (std::size_t index = 0; index < level.data_.size(); ++index) {
+                level.data_[index] =
+                    std::byte{static_cast<std::uint8_t>((index + level_index * 3U) & 0xFFU)};
+            }
+            volume.levels_.push_back(std::move(level));
+        }
+        const std::vector<std::byte> encoded = ow::gfx::encodeKtx2(volume);
+        check(getU32(encoded, 28U) == 4U, "3D pixelDepth");
+        const auto decoded = ow::gfx::decodeKtx2(encoded);
+        check(decoded.has_value() && decoded->volume_ && decoded->depth_ == 4 &&
+                  sameImage(volume, *decoded),
+              "3D 编解码往返（深度逐级减半）");
+
+        // RGBA16F 单级
+        ow::gfx::Ktx2Image half;
+        half.format_ = TextureFormat::Rgba16Float;
+        half.width_ = 2;
+        half.height_ = 2;
+        half.volume_ = true;
+        half.depth_ = 2;
+        ow::gfx::Ktx2Level half_level;
+        half_level.width_ = 2;
+        half_level.height_ = 2;
+        half_level.depth_ = 2;
+        half_level.data_.resize(2U * 2U * 2U * 8U);
+        half.levels_.push_back(std::move(half_level));
+        const auto half_decoded =
+            ow::gfx::decodeKtx2(ow::gfx::encodeKtx2(half));
+        check(half_decoded.has_value() && sameImage(half, *half_decoded),
+              "RGBA16F 3D 往返");
+
+        // cube + depth 互斥
+        ow::gfx::Ktx2Image conflict = volume;
+        conflict.cube_ = true;
+        bool threw = false;
+        try {
+            (void)ow::gfx::encodeKtx2(conflict);
+        } catch (const std::invalid_argument&) {
+            threw = true;
+        }
+        check(threw, "cube + 3D 编码拒绝");
+    }
+
+    // 1d. 深度主导的 3D mip 链（1x1x8 4 级，levelCount 上限按 max(w,h,d)）
+    {
+        ow::gfx::Ktx2Image deep;
+        deep.format_ = TextureFormat::Rgba8Unorm;
+        deep.width_ = 1;
+        deep.height_ = 1;
+        deep.volume_ = true;
+        deep.depth_ = 8;
+        for (std::uint32_t level_index = 0; level_index < 4; ++level_index) {
+            ow::gfx::Ktx2Level level;
+            level.width_ = 1;
+            level.height_ = 1;
+            level.depth_ = std::max(1U, 8U >> level_index);
+            level.data_.resize(static_cast<std::size_t>(level.depth_) * 4U);
+            deep.levels_.push_back(std::move(level));
+        }
+        const auto decoded = ow::gfx::decodeKtx2(ow::gfx::encodeKtx2(deep));
+        check(decoded.has_value() && sameImage(deep, *decoded),
+              "深度主导的 3D mip 链往返");
+    }
+
     // 2. 头部字段与标识符
     {
         const Ktx2Image image = makeImage(TextureFormat::Bc7Srgb, 8, 8, 4);
@@ -243,11 +324,6 @@ int main() {
             std::vector<std::byte> bad = good;
             putU32(bad, 20U, 20000U);
             check(rejected(bad), "超尺寸上限拒绝");
-        }
-        {
-            std::vector<std::byte> bad = good;
-            putU32(bad, 28U, 1U);
-            check(rejected(bad), "3D 纹理拒绝");
         }
         {
             std::vector<std::byte> bad = good;
@@ -393,7 +469,7 @@ int main() {
         zero.format_ = TextureFormat::Bc7Unorm;
         zero.width_ = 0;
         zero.height_ = 4;
-        zero.levels_.push_back({0, 4, std::vector<std::byte>(16)});
+        zero.levels_.push_back({0, 4, 1, std::vector<std::byte>(16)});
         expectThrow(zero, "零尺寸拒绝");
 
         Ktx2Image unsupported = makeImage(TextureFormat::Bc7Unorm, 4, 4, 1);

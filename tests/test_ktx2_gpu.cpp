@@ -148,6 +148,61 @@ int main() {
               "cube 六面读回一致");
     }
 
+    // RGBA8 3D：depth 层连续上传
+    {
+        gfx::Ktx2Image image;
+        image.format_ = rhi::TextureFormat::Rgba8Unorm;
+        image.width_ = 2;
+        image.height_ = 2;
+        image.volume_ = true;
+        image.depth_ = 2;
+        gfx::Ktx2Level level;
+        level.width_ = 2;
+        level.height_ = 2;
+        level.depth_ = 2;
+        level.data_.resize(2U * 2U * 2U * 4U);
+        for (std::size_t index = 0; index < level.data_.size(); ++index) {
+            level.data_[index] = std::byte{static_cast<std::uint8_t>(index & 0xFFU)};
+        }
+        image.levels_.push_back(std::move(level));
+        const std::filesystem::path path = writeTemp(gfx::encodeKtx2(image), "volume");
+        temp_files.push_back(path);
+        auto texture = gfx::Texture::load(*device, path.string());
+        check(texture->size().width_ == 2 && texture->size().height_ == 2,
+              "RGBA8 3D KTX2 装载");
+        std::vector<std::byte> volume_pixels;
+        device->readTexture(texture->rhiTexture(), volume_pixels);
+        check(volume_pixels.size() == image.levels_[0].data_.size() &&
+                  std::equal(volume_pixels.begin(), volume_pixels.end(),
+                             image.levels_[0].data_.begin()),
+              "3D 读回一致");
+    }
+
+    // BC7 3D：Texture::load 拒绝
+    {
+        gfx::Ktx2Image image;
+        image.format_ = rhi::TextureFormat::Bc7Unorm;
+        image.width_ = 4;
+        image.height_ = 4;
+        image.volume_ = true;
+        image.depth_ = 4;
+        gfx::Ktx2Level level;
+        level.width_ = 4;
+        level.height_ = 4;
+        level.depth_ = 4;
+        level.data_.resize(16U * 4U);
+        image.levels_.push_back(std::move(level));
+        const std::filesystem::path path = writeTemp(gfx::encodeKtx2(image), "bc7volume");
+        temp_files.push_back(path);
+        bool threw = false;
+        try {
+            (void)gfx::Texture::load(*device, path.string());
+        } catch (const std::runtime_error&) {
+            threw = true;
+        }
+        check(threw, "BC7 3D 装载被拒绝");
+    }
+
     // BC7 cube：容器可解码，RHI 不支持压缩 cube → Texture::load 拒绝
     {
         gfx::Ktx2Image image;
