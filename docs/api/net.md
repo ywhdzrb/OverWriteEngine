@@ -208,6 +208,26 @@ peer 为 0 也返回 false），而 `canWrite(entity, 0)` 对服务器永远为 
 返回 `nullopt`。事件如何驱动音效/UI/销毁逻辑由应用决定，服务器通过可靠通道发送
 事件包可保证到达。归属变更（换手）本身不产生事件，由应用在 `setOwner` 返回 true 时处理。
 
+## 复制相关性
+
+头文件：`ow/net/replication.hpp`
+
+服务器按客户端位置与所有权裁剪快照：
+
+```cpp
+ow::net::ReplicationRule rule;
+rule.max_distance_ = 120.0f;        // <= 0 或非有限 = 不限距离
+rule.always_replicate_owned_ = true;
+ow::net::ReplicationFilterStats stats;
+auto filtered = ow::net::filterSnapshotForPeer(snapshot, ownership, peer_position,
+                                               peer_id, rule, &stats);
+```
+
+只保留 tick/ack 与相关实体：自己拥有的实体不受距离限制，其余按欧氏距离剔除
+（`max_distance_` <= 0 或非有限时不限）。每个客户端应维护自己的过滤后基线快照再做
+`SnapshotDelta`；过滤导致的实体消失对客户端是正常的“离开视野”，不要当作全局销毁事件。
+没有复制优先级、带宽分配或多客户端复制循环，相关性与发送频率由应用调度。
+
 ## 限制
 
 - 可靠消息通道只覆盖小消息，有 AIMD 拥塞控制（窗口/慢启动/RTT 估计），没有加密或
