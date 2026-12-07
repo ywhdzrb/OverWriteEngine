@@ -233,6 +233,68 @@ int main() {
               "先相关性后预算");
     }
 
+    // 6. 多客户端复制路由
+    {
+        OwnershipTable ownership;
+        const WorldSnapshot snapshot =
+            makeSnapshot(30, {makeEntity(1, 0.0f), makeEntity(2, 10.0f), makeEntity(3, 100.0f),
+                              makeEntity(4, 110.0f), makeEntity(5, -80.0f)});
+        ReplicationRule rule;
+        rule.max_distance_ = 50.0f;
+
+        ReplicationRouter router;
+        router.addPeer(7);
+        router.addPeer(8);
+        router.addPeer(7);  // 重复添加幂等
+        check(router.peerCount() == 2, "路由 peer 数量");
+        router.setPeerPosition(7, {0.0f, 0.0f, 0.0f});
+        router.setPeerPosition(8, {100.0f, 0.0f, 0.0f});
+        ReplicationBudget small;
+        small.max_entities_ = 2;
+        router.setPeerBudget(7, small);
+
+        const auto snapshots = router.buildSnapshots(snapshot, ownership, rule);
+        check(snapshots.size() == 2, "每 peer 一份快照");
+        const auto find_peer = [&snapshots](std::uint32_t id) -> const PeerSnapshot* {
+            for (const auto& entry : snapshots) {
+                if (entry.peer_id_ == id) {
+                    return &entry;
+                }
+            }
+            return nullptr;
+        };
+        const PeerSnapshot* peer7 = find_peer(7);
+        const PeerSnapshot* peer8 = find_peer(8);
+        check(peer7 != nullptr && peer7->snapshot_.entities_.size() == 2,
+              "peer7 预算截断");
+        check(peer7 != nullptr && contains(peer7->snapshot_, 1) && contains(peer7->snapshot_, 2),
+              "peer7 看到近处实体");
+        check(peer8 != nullptr && peer8->snapshot_.entities_.size() == 2 &&
+                  contains(peer8->snapshot_, 3) && contains(peer8->snapshot_, 4),
+              "peer8 看到自身附近实体");
+
+        // 位置/预算更新与移除
+        router.setPeerPosition(7, {100.0f, 0.0f, 0.0f});
+        router.setPeerBudget(7, ReplicationBudget{});
+        const auto updated = router.buildSnapshots(snapshot, ownership, rule);
+        const auto find_updated = [&updated](std::uint32_t id) -> const PeerSnapshot* {
+            for (const auto& entry : updated) {
+                if (entry.peer_id_ == id) {
+                    return &entry;
+                }
+            }
+            return nullptr;
+        };
+        const PeerSnapshot* moved = find_updated(7);
+        check(moved != nullptr && contains(moved->snapshot_, 3) && !contains(moved->snapshot_, 1),
+              "peer 位置更新后视图变化");
+        check(router.peerBudget(7).max_entities_ == 0, "预算重置");
+        check(router.peerBudget(999).max_entities_ == 0, "未知 peer 返回默认预算");
+        router.removePeer(8);
+        check(router.peerCount() == 1 && router.buildSnapshots(snapshot, ownership, rule).size() == 1,
+              "移除 peer");
+    }
+
     if (g_failures == 0) {
         std::printf("[OK] 复制相关性：距离/所有权/无限制/边界/统计/编码\n");
         return 0;

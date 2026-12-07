@@ -233,6 +233,10 @@ auto filtered = ow::net::filterSnapshotForPeer(snapshot, ownership, peer_positio
 原快照顺序，方便增量编码。两者都设 0 时不限。没有复制优先级插值/动态预算调整，
 发送频率由应用调度。
 
+多客户端：`ReplicationRouter` 维护每个 peer 的位置与预算，`buildSnapshots(snapshot,
+ownership, rule)` 一次生成所有 peer 的裁剪后快照（按注册顺序）。路由只做快照生成，
+不跟踪 ack/基线、不做发送调度；每个 peer 的基线快照与发送节奏由应用维护。
+
 ## 限制
 
 - 可靠消息通道只覆盖小消息，有 AIMD 拥塞控制（窗口/慢启动/RTT 估计），没有加密或

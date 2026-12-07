@@ -37,8 +37,8 @@
   由应用提供）、可靠消息通道（累计 ack + 32 位窗口/重传/按序）和 UDP socket；
   实体所有权为服务器权威的纯数据表（`OwnershipTable`），复制相关性按距离 + 所有权过滤
   （`filterSnapshotForPeer`），带宽预算按优先级截断（`selectReplicationSnapshot`），
-  出生/销毁事件由 `makeEntityEvents` 生成（单包上限 100 条）；没有内置的多客户端
-  复制路由/动态预算；
+  `ReplicationRouter` 可为多客户端生成各自快照；出生/销毁事件由 `makeEntityEvents`
+  生成（单包上限 100 条）；没有发送调度/ack 跟踪/动态预算；
   可靠通道有 AIMD 拥塞控制（初始/最大窗口、超时减半）与 RTT 估计，无加密/鉴权，
   payload ≤1024B；缺口重试耗尽的失败语义需要重建通道/重新同步；
   sequence 与 tick 均为 32 位不回绕，

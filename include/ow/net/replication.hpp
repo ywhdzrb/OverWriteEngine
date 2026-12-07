@@ -1,6 +1,7 @@
 // 服务器复制相关性过滤：按客户端位置与实体所有权裁剪快照，减少无关实体带宽。
 // 纯数据层；每个客户端维护自己的基线快照，过滤后的快照再走 SnapshotDelta 编码。
-// 线程安全：无共享状态，纯函数可并发调用。
+// 线程安全：可变操作（addPeer/setPeerPosition 等）非线程安全（服务器主线程）；
+// buildSnapshots/peerBudget/peerCount 等 const 查询可并发只读。
 
 #pragma once
 
@@ -63,5 +64,38 @@ struct ReplicationSelectionStats {
     const WorldSnapshot& snapshot, const OwnershipTable& ownership,
     const glm::vec3& peer_position, std::uint32_t peer_id, const ReplicationRule& rule,
     const ReplicationBudget& budget, ReplicationSelectionStats* stats = nullptr);
+
+struct PeerSnapshot {
+    std::uint32_t peer_id_ = 0;
+    WorldSnapshot snapshot_;  // 已按该 peer 的相关性/预算裁剪
+};
+
+// 多客户端复制路由：维护每个 peer 的位置/预算，为所有注册 peer 生成同一帧的
+// 过滤后快照。不做发送调度、ack 跟踪或基线管理（调用方用每 peer 的快照做
+// SnapshotDelta 并自行保存基线）。线程安全：无（服务器主线程）。
+class ReplicationRouter {
+public:
+    void addPeer(std::uint32_t peer_id);
+    void removePeer(std::uint32_t peer_id);
+    void setPeerPosition(std::uint32_t peer_id, const glm::vec3& position);
+    void setPeerBudget(std::uint32_t peer_id, const ReplicationBudget& budget);
+    [[nodiscard]] const ReplicationBudget& peerBudget(std::uint32_t peer_id) const;
+    [[nodiscard]] std::size_t peerCount() const noexcept;
+    // 按注册顺序生成每个 peer 的快照
+    [[nodiscard]] std::vector<PeerSnapshot> buildSnapshots(
+        const WorldSnapshot& snapshot, const OwnershipTable& ownership,
+        const ReplicationRule& rule) const;
+
+private:
+    struct Peer {
+        std::uint32_t peer_id_ = 0;
+        glm::vec3 position_{0.0f};
+        ReplicationBudget budget_;
+    };
+    [[nodiscard]] Peer* findPeer(std::uint32_t peer_id) noexcept;
+    [[nodiscard]] const Peer* findPeer(std::uint32_t peer_id) const noexcept;
+
+    std::vector<Peer> peers_;
+};
 
 } // namespace ow::net

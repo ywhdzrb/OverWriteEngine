@@ -126,4 +126,75 @@ WorldSnapshot selectReplicationSnapshot(
     return out;
 }
 
+void ReplicationRouter::addPeer(std::uint32_t peer_id) {
+    if (findPeer(peer_id) == nullptr) {
+        Peer peer;
+        peer.peer_id_ = peer_id;
+        peers_.push_back(peer);
+    }
+}
+
+void ReplicationRouter::removePeer(std::uint32_t peer_id) {
+    std::erase_if(peers_, [peer_id](const Peer& peer) {
+        return peer.peer_id_ == peer_id;
+    });
+}
+
+void ReplicationRouter::setPeerPosition(std::uint32_t peer_id, const glm::vec3& position) {
+    if (Peer* peer = findPeer(peer_id); peer != nullptr) {
+        peer->position_ = position;
+    }
+}
+
+void ReplicationRouter::setPeerBudget(std::uint32_t peer_id, const ReplicationBudget& budget) {
+    if (Peer* peer = findPeer(peer_id); peer != nullptr) {
+        peer->budget_ = budget;
+    }
+}
+
+const ReplicationBudget& ReplicationRouter::peerBudget(std::uint32_t peer_id) const {
+    static const ReplicationBudget kDefault;
+    const Peer* peer = findPeer(peer_id);
+    return peer != nullptr ? peer->budget_ : kDefault;
+}
+
+std::size_t ReplicationRouter::peerCount() const noexcept {
+    return peers_.size();
+}
+
+std::vector<PeerSnapshot> ReplicationRouter::buildSnapshots(
+    const WorldSnapshot& snapshot, const OwnershipTable& ownership,
+    const ReplicationRule& rule) const {
+    std::vector<PeerSnapshot> result;
+    result.reserve(peers_.size());
+    for (const Peer& peer : peers_) {
+        PeerSnapshot entry;
+        entry.peer_id_ = peer.peer_id_;
+        entry.snapshot_ = selectReplicationSnapshot(snapshot, ownership, peer.position_,
+                                                    peer.peer_id_, rule, peer.budget_,
+                                                    nullptr);
+        result.push_back(std::move(entry));
+    }
+    return result;
+}
+
+ReplicationRouter::Peer* ReplicationRouter::findPeer(std::uint32_t peer_id) noexcept {
+    for (Peer& peer : peers_) {
+        if (peer.peer_id_ == peer_id) {
+            return &peer;
+        }
+    }
+    return nullptr;
+}
+
+const ReplicationRouter::Peer* ReplicationRouter::findPeer(
+    std::uint32_t peer_id) const noexcept {
+    for (const Peer& peer : peers_) {
+        if (peer.peer_id_ == peer_id) {
+            return &peer;
+        }
+    }
+    return nullptr;
+}
+
 } // namespace ow::net
