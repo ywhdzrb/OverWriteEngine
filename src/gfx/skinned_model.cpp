@@ -13,8 +13,11 @@
 #include <cstring>
 #include <filesystem>
 #include <format>
+#include <fstream>
+#include <functional>
 #include <memory>
 #include <numeric>
+#include <span>
 #include <stdexcept>
 #include <string>
 #include <unordered_map>
@@ -22,6 +25,7 @@
 
 #include <cgltf.h>
 
+#include "ow/gfx/image_decode.hpp"
 #include "ow/log.hpp"
 
 namespace ow::gfx {
@@ -102,7 +106,23 @@ const cgltf_accessor* findAttribute(const cgltf_primitive& primitive, cgltf_attr
     return nullptr;
 }
 
-ModelMaterial readMaterial(const cgltf_material* material, std::string_view path) {
+std::vector<std::byte> readFileBytes(const std::string& path) {
+    std::ifstream file(path, std::ios::binary | std::ios::ate);
+    if (!file.is_open()) {
+        throw std::runtime_error(std::format("无法读取文件：{}", path));
+    }
+    const std::streamsize size = file.tellg();
+    file.seekg(0, std::ios::beg);
+    std::vector<std::byte> bytes(static_cast<std::size_t>(size));
+    if (!file.read(reinterpret_cast<char*>(bytes.data()), size)) {
+        throw std::runtime_error(std::format("读取文件失败：{}", path));
+    }
+    return bytes;
+}
+
+ModelMaterial readMaterial(
+    const cgltf_material* material, std::string_view path,
+    const std::function<std::shared_ptr<ModelImage>(const cgltf_image*, bool)>& load_image) {
     ModelMaterial result;
     if (material == nullptr) {
         return result;
@@ -119,8 +139,28 @@ ModelMaterial readMaterial(const cgltf_material* material, std::string_view path
         result.alpha_cutoff_ = material->alpha_cutoff;
     }
     if (pbr.base_color_texture.texture != nullptr) {
-        OW_LOG_WARN("{}：骨骼模型暂不支持 base color 贴图（{}），使用纯色材质", kLogTag, path);
+        result.albedo_image_ = load_image(pbr.base_color_texture.texture->image, false);
     }
+    if (material->normal_texture.texture != nullptr) {
+        result.normal_image_ = load_image(material->normal_texture.texture->image, true);
+    }
+    if (pbr.metallic_roughness_texture.texture != nullptr) {
+        result.metallic_roughness_image_ =
+            load_image(pbr.metallic_roughness_texture.texture->image, false);
+    }
+    if (material->occlusion_texture.texture != nullptr) {
+        result.occlusion_image_ =
+            load_image(material->occlusion_texture.texture->image, false);
+    }
+    result.emissive_color_ = {material->emissive_factor[0], material->emissive_factor[1],
+                              material->emissive_factor[2]};
+    if (material->has_emissive_strength != 0) {
+        result.emissive_color_ *= material->emissive_strength.emissive_strength;
+    }
+    if (material->emissive_texture.texture != nullptr) {
+        result.emissive_image_ = load_image(material->emissive_texture.texture->image, false);
+    }
+    (void)path;
     return result;
 }
 
@@ -155,6 +195,72 @@ SkeletalModel loadGltfSkeletalModel(std::string_view path) {
     if (data->skins_count == 0) {
         throw std::runtime_error("模型不含 skin：" + file_path);
     }
+
+    // 贴图：GLB 内嵌 buffer_view 或外部 URI；同一图像按颜色/法线用途分别缓存
+    const std::string base_dir =
+        std::filesystem::path(file_path).parent_path().string();
+    std::unordered_map<const cgltf_image*,
+                       std::pair<std::shared_ptr<ModelImage>, std::shared_ptr<ModelImage>>>
+        image_cache;
+    const std::function<std::shared_ptr<ModelImage>(const cgltf_image*, bool)> load_image =
+        [&](const cgltf_image* image, bool normal_map) -> std::shared_ptr<ModelImage> {
+        if (image == nullptr) {
+            return nullptr;
+        }
+        auto& cache_slot = image_cache[image];
+        std::shared_ptr<ModelImage>& cached = normal_map ? cache_slot.second : cache_slot.first;
+        if (cached != nullptr) {
+            return cached;
+        }
+        const unsigned char* encoded = nullptr;
+        int encoded_size = 0;
+        std::vector<std::byte> file_bytes;
+        if (image->buffer_view != nullptr) {
+            const cgltf_buffer_view* view = image->buffer_view;
+            const std::byte* base = static_cast<const std::byte*>(view->data);
+            if (base == nullptr && view->buffer != nullptr) {
+                base = static_cast<const std::byte*>(view->buffer->data);
+                if (base != nullptr) {
+                    base += view->offset;
+                }
+            }
+            if (base != nullptr) {
+                encoded = reinterpret_cast<const unsigned char*>(base);
+                encoded_size = static_cast<int>(view->size);
+            }
+        } else if (image->uri != nullptr) {
+            const std::string_view uri(image->uri);
+            if (uri.starts_with("data:")) {
+                OW_LOG_WARN("{}：暂不支持 data URI 贴图（{}）", kLogTag, file_path);
+                return nullptr;
+            }
+            const std::filesystem::path image_path =
+                std::filesystem::path(base_dir) / std::filesystem::path(uri);
+            try {
+                file_bytes = readFileBytes(image_path.string());
+            } catch (const std::exception& error) {
+                // 贴图缺失/不可读不阻断模型加载：对应材质贴图为空
+                OW_LOG_WARN("{}：贴图读取失败（{}）：{}", kLogTag, image_path.string(),
+                            error.what());
+                return nullptr;
+            }
+            encoded = reinterpret_cast<const unsigned char*>(file_bytes.data());
+            encoded_size = static_cast<int>(file_bytes.size());
+        }
+        if (encoded == nullptr || encoded_size <= 0) {
+            return nullptr;
+        }
+        const auto decoded = decodeImageMemory(
+            std::span<const std::byte>(reinterpret_cast<const std::byte*>(encoded),
+                                       static_cast<std::size_t>(encoded_size)),
+            normal_map);
+        if (decoded == nullptr) {
+            OW_LOG_WARN("{}：骨骼模型贴图解码失败（{}）", kLogTag, file_path);
+            return nullptr;
+        }
+        cached = decoded;
+        return decoded;
+    };
 
     // 每个 skin 独立建骨架：拓扑排序、逆绑定矩阵与 rest TRS
     struct SkinContext {
@@ -276,7 +382,7 @@ SkeletalModel loadGltfSkeletalModel(std::string_view path) {
 
             SkinnedPart part;
             part.skin_index_ = static_cast<std::uint32_t>(skin_index);
-            part.material_ = readMaterial(primitive.material, path);
+            part.material_ = readMaterial(primitive.material, path, load_image);
             part.vertices_.resize(positions->count);
             for (cgltf_size i = 0; i < positions->count; ++i) {
                 SkinnedVertex& vertex = part.vertices_[i];

@@ -3,6 +3,7 @@
 
 #include <ow/gfx/skinned_model.hpp>
 
+#include <cstddef>
 #include <cstdint>
 #include <cstdio>
 #include <stdexcept>
@@ -80,14 +81,47 @@ int main() {
         }
         check(parts_skin0, "单 skin 网格块 skin_index 为 0");
 
-        // 3. FBX：单 skin 兜底
+        // 3. 骨骼 glTF 材质贴图（base color）
+        const SkeletalModel textured = ow::gfx::loadSkeletalModel(
+            std::string(OW_ASSET_DIR) + "/models/skinned_texture_quad.gltf");
+        check(textured.parts_.size() == 1, "贴图骨骼模型网格块");
+        if (textured.parts_.size() == 1) {
+            const auto& material = textured.parts_[0].material_;
+            check(material.albedo_image_ != nullptr, "base color 贴图已加载");
+            if (material.albedo_image_ != nullptr) {
+                check(material.albedo_image_->width_ == 4 &&
+                          material.albedo_image_->height_ == 4,
+                      "贴图尺寸 4x4");
+                const auto& pixels = material.albedo_image_->pixels_;
+                check(pixels.size() >= 4 &&
+                          std::to_integer<int>(pixels[0]) == 200 &&
+                          std::to_integer<int>(pixels[1]) == 100 &&
+                          std::to_integer<int>(pixels[2]) == 50 &&
+                          std::to_integer<int>(pixels[3]) == 255,
+                      "贴图像素颜色");
+            }
+        }
+        bool no_texture = model.parts_.size() == 2;
+        for (const auto& part : model.parts_) {
+            no_texture = no_texture && part.material_.albedo_image_ == nullptr;
+        }
+        check(no_texture, "无贴图资产 material 贴图为空");
+
+        // 4. 缺失贴图：不阻断模型加载，对应贴图为空
+        const SkeletalModel missing = ow::gfx::loadSkeletalModel(
+            std::string(OW_ASSET_DIR) + "/models/skinned_texture_missing.gltf");
+        check(missing.parts_.size() == 1 &&
+                  missing.parts_[0].material_.albedo_image_ == nullptr,
+              "缺失贴图不阻断模型加载");
+
+        // 5. FBX：单 skin 兜底
         const SkeletalModel fbx = ow::gfx::loadSkeletalModel(
             std::string(OW_ASSET_DIR) + "/models/FbxArm.fbx");
         check(fbx.skins_.size() == 1, "FBX 单 skin");
         check(fbx.skins_[0].skeleton_.boneCount() == fbx.skeleton_.boneCount(),
               "FBX 兼容骨架一致");
 
-        // 4. 缺失文件抛异常
+        // 6. 缺失文件抛异常
         bool threw = false;
         try {
             (void)ow::gfx::loadSkeletalModel(std::string(OW_ASSET_DIR) +

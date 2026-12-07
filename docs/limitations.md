@@ -3,9 +3,11 @@
 当前实现的限制，不是 bug 清单。每修掉一条就从这里删掉。
 
 - 模型加载：glTF/GLB/FBX 支持材质（base color/法线/ORM/自发光/AO）、贴图与骨骼动画；
-  glTF 支持多 skin（`SkeletalModel::skins_`，组件 `skin_index_` 选择骨架/动画；
-  单 skin 兼容主字段）；`.gltf` 的外部 `.bin` 需相对文件目录可访问（`.glb` 推荐）。
-  FBX 用 `ufbx`，动画按栈烘焙；Blender 不导出 metallic，彩色粗糙度按打包 ORM 处理
+  骨骼模型材质贴图与静态模型一致（glTF 外部 URI 或 GLB 内嵌 buffer_view，data URI
+  贴图不支持）；glTF 支持多 skin（`SkeletalModel::skins_`，组件 `skin_index_`
+  选择骨架/动画；单 skin 兼容主字段）；`.gltf` 的外部 `.bin` 需相对文件目录可访问
+  （`.glb` 推荐）。FBX 用 `ufbx`，动画按栈烘焙；Blender 不导出 metallic，彩色粗糙度
+  按打包 ORM 处理
 - 渲染：三种着色模型共用同一套光照与透明管线；天空按方向采样 equirect HDRI，IBL 反射
   全局环境和 cube 探针都用 6 级 GGX 预过滤；CSM 默认覆盖 80m，
   远处不投影，阴影 pass 有 alpha test 与 LOD；点光/聚光最多 8 盏，可选 SDF 软阴影

@@ -82,6 +82,10 @@ entity->add<ow::gfx::SkinnedMeshComponent>(component);
 | `loadSkeletalModel(path)` | glTF/GLB/FBX；无 skin 抛异常 |
 | `SkinnedMesh::create(device, part)` | 上传 GPU 资源 |
 
+骨骼模型的 `part.material_` 与静态模型一致：glTF 读取 base color/normal/ORM/AO/emissive
+贴图（外部 URI 或 GLB 内嵌 buffer_view，EXR 为线性半浮点），FBX 读取基础色/法线/ORM；
+缺失贴图时对应字段为空，由调用方转成 `gfx::Material`。
+
 多 skin：glTF 的每个 skin 独立建骨架与动画，`skins_` 数组保存全部；每个 `SkinnedPart` 带
 `skin_index_`，组件用 `SkinnedMeshComponent::skin_index_` 选择骨架（越界时夹到最后一个）。
 每个 skin 的 `clips_` 包含资产里的全部动画名，但只保留本 skin 关节的通道（无关通道按
