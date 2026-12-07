@@ -70,6 +70,18 @@ glm::vec3 Terrain::normalAt(float x, float z) const noexcept {
     return glm::normalize(glm::vec3(hl - hr, 2.0f * step, hd - hu));
 }
 
+void Terrain::markDirty(std::uint32_t min_x, std::uint32_t min_z, std::uint32_t max_x,
+                        std::uint32_t max_z) noexcept {
+    if (!dirty_.valid_) {
+        dirty_ = DirtyRegion{true, min_x, min_z, max_x, max_z};
+        return;
+    }
+    dirty_.min_x_ = std::min(dirty_.min_x_, min_x);
+    dirty_.min_z_ = std::min(dirty_.min_z_, min_z);
+    dirty_.max_x_ = std::max(dirty_.max_x_, max_x);
+    dirty_.max_z_ = std::max(dirty_.max_z_, max_z);
+}
+
 void Terrain::setHeight(std::uint32_t ix, std::uint32_t iz, float height) noexcept {
     if (ix >= resolution_ || iz >= resolution_ || !std::isfinite(height)) {
         return;
@@ -79,6 +91,7 @@ void Terrain::setHeight(std::uint32_t ix, std::uint32_t iz, float height) noexce
         return;
     }
     heights_[index] = height;
+    markDirty(ix, iz, ix, iz);
     ++revision_;
 }
 
@@ -142,12 +155,18 @@ void Terrain::applyBrush(float center_x, float center_z, float radius, float del
             if (power != 1.0f) {
                 weight = std::pow(weight, power);
             }
-            heights_[static_cast<std::size_t>(iz) * resolution_ +
-                    static_cast<std::size_t>(ix)] += delta * weight;
-            changed = true;
+            float& target = heights_[static_cast<std::size_t>(iz) * resolution_ +
+                                     static_cast<std::size_t>(ix)];
+            const float next = target + delta * weight;
+            if (next != target) {
+                target = next;
+                changed = true;
+            }
         }
     }
     if (changed) {
+        markDirty(static_cast<std::uint32_t>(x0), static_cast<std::uint32_t>(z0),
+                  static_cast<std::uint32_t>(x1), static_cast<std::uint32_t>(z1));
         ++revision_;
     }
 }
@@ -158,115 +177,193 @@ std::vector<TerrainChunkLods> Terrain::buildChunks(
     if (chunk_count == 0U || chunk_resolution == 0U || lod_steps.empty()) {
         throw std::invalid_argument("地形分块参数无效");
     }
-    const float chunk_size = size_ / static_cast<float>(chunk_count);
-    const float half = size_ * 0.5f;
     std::vector<TerrainChunkLods> chunks;
     chunks.reserve(static_cast<std::size_t>(chunk_count) * chunk_count);
-
     for (std::uint32_t cz = 0; cz < chunk_count; ++cz) {
         for (std::uint32_t cx = 0; cx < chunk_count; ++cx) {
-            TerrainChunkLods chunk;
-            const glm::vec3 origin(-half + static_cast<float>(cx) * chunk_size, 0.0f,
-                                   -half + static_cast<float>(cz) * chunk_size);
-            chunk.origin_ = origin;
-            const glm::vec3 center = origin + glm::vec3(chunk_size * 0.5f, 0.0f,
-                                                         chunk_size * 0.5f);
-            float max_radius_squared = 0.0f;
-
-            for (const std::uint32_t step : lod_steps) {
-                const std::uint32_t cells =
-                    std::max(1U, chunk_resolution / std::max(step, 1U));
-                const std::uint32_t row = cells + 1U;
-                MeshData mesh;
-                mesh.vertices_.reserve(static_cast<std::size_t>(row) * row);
-                for (std::uint32_t iz = 0; iz <= cells; ++iz) {
-                    for (std::uint32_t ix = 0; ix <= cells; ++ix) {
-                        const float lx = chunk_size * static_cast<float>(ix) /
-                                         static_cast<float>(cells);
-                        const float lz = chunk_size * static_cast<float>(iz) /
-                                         static_cast<float>(cells);
-                        const glm::vec3 world = origin + glm::vec3(lx, 0.0f, lz);
-                        Vertex vertex;
-                        vertex.position_ = glm::vec3(lx, heightAt(world.x, world.z), lz);
-                        vertex.normal_ = normalAt(world.x, world.z);
-                        vertex.uv_ = glm::vec2((world.x + half) / size_,
-                                               (world.z + half) / size_);
-                        vertex.color_ = glm::vec3(1.0f);
-                        mesh.vertices_.push_back(vertex);
-                    }
-                }
-                mesh.indices_.reserve(static_cast<std::size_t>(cells) * cells * 6U);
-                for (std::uint32_t iz = 0; iz < cells; ++iz) {
-                    for (std::uint32_t ix = 0; ix < cells; ++ix) {
-                        const std::uint32_t a = iz * row + ix;
-                        const std::uint32_t b = a + 1U;
-                        const std::uint32_t c = a + row;
-                        const std::uint32_t d = c + 1U;
-                        // 从上方看逆时针（面外 CCW）
-                        mesh.indices_.push_back(a);
-                        mesh.indices_.push_back(c);
-                        mesh.indices_.push_back(b);
-                        mesh.indices_.push_back(b);
-                        mesh.indices_.push_back(c);
-                        mesh.indices_.push_back(d);
-                    }
-                }
-
-                // 裙边：四条边向下延伸，掩盖不同 LOD 的 T 形接缝
-                const auto add_skirt = [&](std::span<const std::uint32_t> edge) {
-                    const std::uint32_t base = static_cast<std::uint32_t>(mesh.vertices_.size());
-                    for (const std::uint32_t index : edge) {
-                        Vertex vertex = mesh.vertices_[index];
-                        vertex.position_.y -= skirt_depth;
-                        vertex.normal_ = glm::vec3(0.0f, -1.0f, 0.0f);
-                        mesh.vertices_.push_back(vertex);
-                    }
-                    for (std::size_t i = 0; i + 1 < edge.size(); ++i) {
-                        const std::uint32_t m0 = edge[i];
-                        const std::uint32_t m1 = edge[i + 1U];
-                        const std::uint32_t s0 = base + static_cast<std::uint32_t>(i);
-                        const std::uint32_t s1 = s0 + 1U;
-                        mesh.indices_.push_back(m0);
-                        mesh.indices_.push_back(s0);
-                        mesh.indices_.push_back(m1);
-                        mesh.indices_.push_back(m1);
-                        mesh.indices_.push_back(s0);
-                        mesh.indices_.push_back(s1);
-                    }
-                };
-                std::vector<std::uint32_t> top_row;
-                std::vector<std::uint32_t> bottom_row;
-                std::vector<std::uint32_t> left_column;
-                std::vector<std::uint32_t> right_column;
-                top_row.reserve(row);
-                bottom_row.reserve(row);
-                left_column.reserve(row);
-                right_column.reserve(row);
-                for (std::uint32_t i = 0; i < row; ++i) {
-                    top_row.push_back(i);
-                    bottom_row.push_back(cells * row + i);
-                    left_column.push_back(i * row);
-                    right_column.push_back(i * row + cells);
-                }
-                // 裙边：四条边向下延伸，掩盖不同 LOD 的 T 形接缝。
-                // top/right 反向压入，保证三角形面向 chunk 外侧。
-                std::reverse(top_row.begin(), top_row.end());
-                std::reverse(right_column.begin(), right_column.end());
-                add_skirt(top_row);
-                add_skirt(bottom_row);
-                add_skirt(left_column);
-                add_skirt(right_column);
-
-                for (const Vertex& vertex : mesh.vertices_) {
-                    const glm::vec3 world = origin + vertex.position_;
-                    max_radius_squared =
-                        std::max(max_radius_squared, glm::dot(world - center, world - center));
-                }
-                chunk.lods_.push_back(std::move(mesh));
-            }
-            chunk.radius_ = std::sqrt(max_radius_squared);
-            chunks.push_back(std::move(chunk));
+            chunks.push_back(buildChunk(cx, cz, chunk_count, chunk_resolution, lod_steps,
+                                        skirt_depth));
         }
+    }
+    return chunks;
+}
+
+TerrainChunkLods Terrain::buildChunk(std::uint32_t chunk_x, std::uint32_t chunk_z,
+                                      std::uint32_t chunk_count,
+                                      std::uint32_t chunk_resolution,
+                                      std::span<const std::uint32_t> lod_steps,
+                                      float skirt_depth) const {
+    if (chunk_count == 0U || chunk_resolution == 0U || lod_steps.empty()) {
+        throw std::invalid_argument("地形分块参数无效");
+    }
+    if (chunk_x >= chunk_count || chunk_z >= chunk_count) {
+        throw std::out_of_range("地形 chunk 索引越界");
+    }
+    const float chunk_size = size_ / static_cast<float>(chunk_count);
+    const float half = size_ * 0.5f;
+    TerrainChunkLods chunk;
+    const glm::vec3 origin(-half + static_cast<float>(chunk_x) * chunk_size, 0.0f,
+                           -half + static_cast<float>(chunk_z) * chunk_size);
+    chunk.origin_ = origin;
+    const glm::vec3 center = origin + glm::vec3(chunk_size * 0.5f, 0.0f,
+                                                 chunk_size * 0.5f);
+    float max_radius_squared = 0.0f;
+
+    for (const std::uint32_t step : lod_steps) {
+        const std::uint32_t cells =
+            std::max(1U, chunk_resolution / std::max(step, 1U));
+        const std::uint32_t row = cells + 1U;
+        MeshData mesh;
+        mesh.vertices_.reserve(static_cast<std::size_t>(row) * row);
+        for (std::uint32_t iz = 0; iz <= cells; ++iz) {
+            for (std::uint32_t ix = 0; ix <= cells; ++ix) {
+                const float lx = chunk_size * static_cast<float>(ix) /
+                                 static_cast<float>(cells);
+                const float lz = chunk_size * static_cast<float>(iz) /
+                                 static_cast<float>(cells);
+                const glm::vec3 world = origin + glm::vec3(lx, 0.0f, lz);
+                Vertex vertex;
+                vertex.position_ = glm::vec3(lx, heightAt(world.x, world.z), lz);
+                vertex.normal_ = normalAt(world.x, world.z);
+                vertex.uv_ = glm::vec2((world.x + half) / size_,
+                                       (world.z + half) / size_);
+                vertex.color_ = glm::vec3(1.0f);
+                mesh.vertices_.push_back(vertex);
+            }
+        }
+        mesh.indices_.reserve(static_cast<std::size_t>(cells) * cells * 6U);
+        for (std::uint32_t iz = 0; iz < cells; ++iz) {
+            for (std::uint32_t ix = 0; ix < cells; ++ix) {
+                const std::uint32_t a = iz * row + ix;
+                const std::uint32_t b = a + 1U;
+                const std::uint32_t c = a + row;
+                const std::uint32_t d = c + 1U;
+                // 从上方看逆时针（面外 CCW）
+                mesh.indices_.push_back(a);
+                mesh.indices_.push_back(c);
+                mesh.indices_.push_back(b);
+                mesh.indices_.push_back(b);
+                mesh.indices_.push_back(c);
+                mesh.indices_.push_back(d);
+            }
+        }
+
+        // 裙边：四条边向下延伸，掩盖不同 LOD 的 T 形接缝
+        const auto add_skirt = [&](std::span<const std::uint32_t> edge) {
+            const std::uint32_t base = static_cast<std::uint32_t>(mesh.vertices_.size());
+            for (const std::uint32_t index : edge) {
+                Vertex vertex = mesh.vertices_[index];
+                vertex.position_.y -= skirt_depth;
+                vertex.normal_ = glm::vec3(0.0f, -1.0f, 0.0f);
+                mesh.vertices_.push_back(vertex);
+            }
+            for (std::size_t i = 0; i + 1 < edge.size(); ++i) {
+                const std::uint32_t m0 = edge[i];
+                const std::uint32_t m1 = edge[i + 1U];
+                const std::uint32_t s0 = base + static_cast<std::uint32_t>(i);
+                const std::uint32_t s1 = s0 + 1U;
+                mesh.indices_.push_back(m0);
+                mesh.indices_.push_back(s0);
+                mesh.indices_.push_back(m1);
+                mesh.indices_.push_back(m1);
+                mesh.indices_.push_back(s0);
+                mesh.indices_.push_back(s1);
+            }
+        };
+        std::vector<std::uint32_t> top_row;
+        std::vector<std::uint32_t> bottom_row;
+        std::vector<std::uint32_t> left_column;
+        std::vector<std::uint32_t> right_column;
+        top_row.reserve(row);
+        bottom_row.reserve(row);
+        left_column.reserve(row);
+        right_column.reserve(row);
+        for (std::uint32_t i = 0; i < row; ++i) {
+            top_row.push_back(i);
+            bottom_row.push_back(cells * row + i);
+            left_column.push_back(i * row);
+            right_column.push_back(i * row + cells);
+        }
+        // 裙边：四条边向下延伸，掩盖不同 LOD 的 T 形接缝。
+        // top/right 反向压入，保证三角形面向 chunk 外侧。
+        std::reverse(top_row.begin(), top_row.end());
+        std::reverse(right_column.begin(), right_column.end());
+        add_skirt(top_row);
+        add_skirt(bottom_row);
+        add_skirt(left_column);
+        add_skirt(right_column);
+
+        for (const Vertex& vertex : mesh.vertices_) {
+            const glm::vec3 world = origin + vertex.position_;
+            max_radius_squared =
+                std::max(max_radius_squared, glm::dot(world - center, world - center));
+        }
+        chunk.lods_.push_back(std::move(mesh));
+    }
+    chunk.radius_ = std::sqrt(max_radius_squared);
+    return chunk;
+}
+
+std::vector<std::uint32_t> Terrain::dirtyChunks(std::uint32_t chunk_count) const {
+    if (!dirty_.valid_ || chunk_count == 0U || resolution_ < 2U || size_ <= 0.0f) {
+        return {};
+    }
+    const float half = size_ * 0.5f;
+    const float spacing = size_ / static_cast<float>(resolution_ - 1U);
+    const float to_world = spacing;
+    const float chunk_size = size_ / static_cast<float>(chunk_count);
+    // normalAt 用中心差分（步长 max(0.5*采样间距, 0.01)），修改一个采样会影响
+    // 两侧约 1.5 个采样距离内的法线；再给双线性插值留 1 格，按实际步长计算扩展量。
+    const float normal_step = std::max(spacing * 0.5f, 0.01f);
+    const std::uint32_t max_extra = resolution_ - 1U;
+    std::uint32_t extra = 1U;
+    if (spacing > 0.0f && std::isfinite(normal_step)) {
+        const float steps = std::ceil(normal_step / spacing);
+        if (std::isfinite(steps) && steps > 0.0f) {
+            extra += static_cast<std::uint32_t>(std::min(steps, static_cast<float>(max_extra)));
+        }
+    }
+    extra = std::min(extra, max_extra);
+    const auto to_chunk = [&](std::uint32_t index) {
+        const float world = static_cast<float>(index) * to_world - half;
+        const int value =
+            static_cast<int>(std::floor((world + half) / chunk_size));
+        return static_cast<std::uint32_t>(
+            std::clamp(value, 0, static_cast<int>(chunk_count) - 1));
+    };
+    const std::uint32_t min_x = dirty_.min_x_ > extra ? dirty_.min_x_ - extra : 0U;
+    const std::uint32_t min_z = dirty_.min_z_ > extra ? dirty_.min_z_ - extra : 0U;
+    const std::uint32_t max_x = static_cast<std::uint32_t>(
+        std::min<std::uint64_t>(static_cast<std::uint64_t>(dirty_.max_x_) + extra,
+                                resolution_ - 1U));
+    const std::uint32_t max_z = static_cast<std::uint32_t>(
+        std::min<std::uint64_t>(static_cast<std::uint64_t>(dirty_.max_z_) + extra,
+                                resolution_ - 1U));
+    const std::uint32_t cx0 = to_chunk(min_x);
+    const std::uint32_t cx1 = to_chunk(max_x);
+    const std::uint32_t cz0 = to_chunk(min_z);
+    const std::uint32_t cz1 = to_chunk(max_z);
+    std::vector<std::uint32_t> indices;
+    indices.reserve(static_cast<std::size_t>(cx1 - cx0 + 1U) * (cz1 - cz0 + 1U));
+    for (std::uint32_t cz = cz0; cz <= cz1; ++cz) {
+        for (std::uint32_t cx = cx0; cx <= cx1; ++cx) {
+            indices.push_back(cz * chunk_count + cx);
+        }
+    }
+    return indices;
+}
+
+std::vector<std::pair<std::uint32_t, TerrainChunkLods>> Terrain::buildDirtyChunks(
+    std::uint32_t chunk_count, std::uint32_t chunk_resolution,
+    std::span<const std::uint32_t> lod_steps, float skirt_depth) const {
+    std::vector<std::pair<std::uint32_t, TerrainChunkLods>> chunks;
+    const std::vector<std::uint32_t> indices = dirtyChunks(chunk_count);
+    chunks.reserve(indices.size());
+    for (const std::uint32_t index : indices) {
+        const std::uint32_t cx = index % chunk_count;
+        const std::uint32_t cz = index / chunk_count;
+        chunks.emplace_back(index, buildChunk(cx, cz, chunk_count, chunk_resolution,
+                                              lod_steps, skirt_depth));
     }
     return chunks;
 }

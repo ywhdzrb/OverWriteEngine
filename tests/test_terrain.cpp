@@ -3,6 +3,7 @@
 
 #include <ow/gfx/terrain.hpp>
 
+#include <algorithm>
 #include <cstddef>
 #include <cstdint>
 #include <cmath>
@@ -27,6 +28,35 @@ bool approx(float value, float expected, float tolerance) {
 
 std::vector<float> flatHeights(std::uint32_t resolution, float height = 0.0f) {
     return std::vector<float>(static_cast<std::size_t>(resolution) * resolution, height);
+}
+
+bool sameMesh(const ow::gfx::MeshData& left, const ow::gfx::MeshData& right) {
+    if (left.vertices_.size() != right.vertices_.size() ||
+        left.indices_ != right.indices_) {
+        return false;
+    }
+    for (std::size_t index = 0; index < left.vertices_.size(); ++index) {
+        const ow::gfx::Vertex& a = left.vertices_[index];
+        const ow::gfx::Vertex& b = right.vertices_[index];
+        if (a.position_ != b.position_ || a.normal_ != b.normal_ || a.uv_ != b.uv_) {
+            return false;
+        }
+    }
+    return true;
+}
+
+bool sameChunk(const ow::gfx::TerrainChunkLods& left,
+               const ow::gfx::TerrainChunkLods& right) {
+    if (left.origin_ != right.origin_ || left.radius_ != right.radius_ ||
+        left.lods_.size() != right.lods_.size()) {
+        return false;
+    }
+    for (std::size_t index = 0; index < left.lods_.size(); ++index) {
+        if (!sameMesh(left.lods_[index], right.lods_[index])) {
+            return false;
+        }
+    }
+    return true;
 }
 
 } // namespace
@@ -168,6 +198,81 @@ int main() {
         config.min_normal_y_ = 0.9f;
         const auto rejected = ow::gfx::scatterVegetation(steep_terrain, config);
         check(rejected.empty(), "陡坡拒绝全部植被");
+    }
+
+    // 脏区追踪与局部重建
+    {
+        Terrain terrain(33, 32.0f, flatHeights(33));
+        check(!terrain.dirtyRegion().valid_, "初始无脏区");
+        terrain.setHeight(10, 12, 1.0f);
+        check(terrain.dirtyRegion().valid_ && terrain.dirtyRegion().min_x_ == 10 &&
+                  terrain.dirtyRegion().max_x_ == 10 &&
+                  terrain.dirtyRegion().min_z_ == 12 && terrain.dirtyRegion().max_z_ == 12,
+              "单点脏区");
+        terrain.setHeight(4, 20, 2.0f);
+        check(terrain.dirtyRegion().min_x_ == 4 && terrain.dirtyRegion().max_x_ == 10 &&
+                  terrain.dirtyRegion().min_z_ == 12 && terrain.dirtyRegion().max_z_ == 20,
+              "脏区合并");
+        terrain.clearDirtyRegion();
+        check(!terrain.dirtyRegion().valid_, "清除脏区");
+
+        terrain.applyBrush(0.0f, 0.0f, 1e9f, 0.5f);
+        check(terrain.dirtyChunks(4).size() == 16, "全图笔刷覆盖所有块");
+
+        terrain.clearDirtyRegion();
+        terrain.applyBrush(0.0f, 0.0f, 0.5f, 0.5f);
+        const std::vector<std::uint32_t> few_dirty = terrain.dirtyChunks(4);
+        check(!few_dirty.empty() && few_dirty.size() < 16, "小笔刷只脏部分块");
+
+        const std::uint32_t steps[] = {1, 2};
+        const auto chunks = terrain.buildChunks(4, 8, steps, 1.0f);
+        const auto single = terrain.buildChunk(1, 2, 4, 8, steps, 1.0f);
+        check(sameChunk(chunks[2 * 4 + 1], single), "单块重建与全量一致");
+
+        terrain.clearDirtyRegion();
+        terrain.setHeight(5, 5, 3.0f);
+        const auto dirty = terrain.buildDirtyChunks(4, 8, steps, 1.0f);
+        bool consistent = !dirty.empty();
+        const auto rebuilt = terrain.buildChunks(4, 8, steps, 1.0f);
+        for (const auto& [index, lods] : dirty) {
+            consistent = consistent && sameChunk(lods, rebuilt[index]);
+        }
+        check(consistent, "脏块重建与全量一致");
+
+        terrain.clearDirtyRegion();
+        terrain.setHeight(5, 5, 3.0f);  // 同值写入不产生脏区
+        check(!terrain.dirtyRegion().valid_, "同值写入不产生脏区");
+        check(terrain.buildDirtyChunks(4, 8, steps, 1.0f).empty(), "无脏区不重建");
+    }
+
+    // 非对齐块边界：脏区必须覆盖受中心差分法线影响的邻块
+    {
+        Terrain terrain(17, 16.0f, flatHeights(17));
+        const std::uint32_t steps[] = {1, 2};
+        const auto before = terrain.buildChunks(7, 4, steps, 1.0f);
+        terrain.setHeight(8, 8, 7.0f);
+        const std::vector<std::uint32_t> dirty = terrain.dirtyChunks(7);
+        const auto after = terrain.buildChunks(7, 4, steps, 1.0f);
+        std::vector<std::uint32_t> changed;
+        for (std::uint32_t index = 0; index < after.size(); ++index) {
+            if (!sameChunk(before[index], after[index])) {
+                changed.push_back(index);
+            }
+        }
+        check(!changed.empty(), "非对齐参数存在变化块");
+        bool covered = true;
+        for (const std::uint32_t index : changed) {
+            covered = covered &&
+                      std::find(dirty.begin(), dirty.end(), index) != dirty.end();
+        }
+        check(covered, "脏区覆盖法线变化的邻块");
+        bool untouched = true;
+        for (std::uint32_t index = 0; index < after.size(); ++index) {
+            if (std::find(dirty.begin(), dirty.end(), index) == dirty.end()) {
+                untouched = untouched && sameChunk(before[index], after[index]);
+            }
+        }
+        check(untouched, "未脏块重建前后一致（含法线）");
     }
 
     if (g_failures == 0) {

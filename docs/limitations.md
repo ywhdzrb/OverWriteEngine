@@ -24,9 +24,10 @@
   没有软粒子/深度淡出与逐粒子排序。TAA 只有抖动/重投影、没有运动矢量，
   快速运动物体和遮挡边缘会轻微拖影，相机瞬移需要调用 reset()。地形是
   CPU 高度图分块 + 裙边 LOD，支持 EXR（半浮点）/8-bit 图像导入、单点与圆形笔刷
-  编辑、revision 变更计数；静态 HeightField 碰撞由
-  `physics::createTerrainBody` 提供；修改高度后需要重建分块网格和刚体（当前整张重建，
-  没有分块局部重建/笔刷叠加缓存），植被撒点是纯 CPU 抖动网格，没有 ecotone/密度曲线/GPU 草
+  编辑、revision 变更计数与脏区追踪（`dirtyChunks`/`buildDirtyChunks` 可只重建受影响
+  分块）；静态 HeightField 碰撞由 `physics::createTerrainBody` 提供，修改高度后
+  仍整张重建刚体（Jolt HeightField 不支持部分更新），没有笔刷叠加缓存；植被撒点是
+  纯 CPU 抖动网格，没有 ecotone/密度曲线/GPU 草
 - 网络：快照/输入编解码、快照增量（字段掩码 + 删除列表，出生/销毁用差分隐式表达）、
   插值缓冲、基础客户端预测/回滚重放（pending 默认上限 256）、服务器端延迟补偿回溯
   （`LagCompensation`，按 RTT+插值延迟回溯并插值快照变换，只回溯变换，命中盒/命中判定

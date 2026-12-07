@@ -325,6 +325,12 @@ PNG/JPG/TGA 只有 8-bit 精度，EXR 保留半浮点；R 通道作为高度。�
 并发调用；`setHeight`/`applyBrush` 修改内部状态，非线程安全。EXR 中的 NaN/Inf
 像素会原样进入高度数组，导入前应清理。
 
+局部重建：`setHeight`/`applyBrush` 同时记录脏区采样矩形（`dirtyRegion()`），
+`dirtyChunks(chunk_count)` 把脏区映射为受影响的 chunk 索引（按位置插值与中心差分
+法线的实际影响范围向外扩展，常规为两格采样），`buildDirtyChunks(...)` 只构建这些块；
+`clearDirtyRegion()` 清除脏区。`buildChunk(cx, cz, ...)` 可单独构建一块。地形网格
+消费方应替换对应块，物理 HeightField 仍需整张重建（Jolt HeightField 不支持部分更新）。
+
 地形碰撞：`#include <ow/physics/terrain_collision.hpp>` 后调用
 `ow::physics::createTerrainBody(world, terrain)`，把整张高度图创建为 Jolt 静态
 HeightField；刚体放在 `(-size/2, 0, -size/2)`，碰撞世界范围与 Terrain 对齐

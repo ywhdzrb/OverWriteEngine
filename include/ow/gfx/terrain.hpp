@@ -27,6 +27,15 @@ struct TerrainChunkLods {
 // 状态，不是线程安全的，需由调用方与读取串行化。
 class Terrain {
 public:
+    // 自上次 clearDirtyRegion() 以来被修改的采样矩形（闭区间）
+    struct DirtyRegion {
+        bool valid_ = false;
+        std::uint32_t min_x_ = 0;
+        std::uint32_t min_z_ = 0;
+        std::uint32_t max_x_ = 0;
+        std::uint32_t max_z_ = 0;
+    };
+
     Terrain(std::uint32_t resolution, float size, std::vector<float> heights);
 
     [[nodiscard]] float heightAt(float x, float z) const noexcept;
@@ -45,6 +54,12 @@ public:
     [[nodiscard]] std::uint32_t revision() const noexcept {
         return revision_;
     }
+    [[nodiscard]] DirtyRegion dirtyRegion() const noexcept {
+        return dirty_;
+    }
+    void clearDirtyRegion() noexcept {
+        dirty_ = {};
+    }
 
     // 修改单个采样（越界忽略）；修改后调用方负责重建分块网格/HeightField。
     void setHeight(std::uint32_t ix, std::uint32_t iz, float height) noexcept;
@@ -59,13 +74,31 @@ public:
         std::uint32_t chunk_count, std::uint32_t chunk_resolution,
         std::span<const std::uint32_t> lod_steps, float skirt_depth = 1.5f) const;
 
+    // 构建单个 chunk（索引 cx + cz * chunk_count）；参数与 buildChunks 一致。
+    [[nodiscard]] TerrainChunkLods buildChunk(
+        std::uint32_t chunk_x, std::uint32_t chunk_z, std::uint32_t chunk_count,
+        std::uint32_t chunk_resolution, std::span<const std::uint32_t> lod_steps,
+        float skirt_depth = 1.5f) const;
+
+    // 脏区覆盖的 chunk 索引（cz * chunk_count + cx），供上层只重建受影响块。
+    // 采样矩形向外扩一个采样以覆盖双线性插值影响；无脏区返回空。
+    [[nodiscard]] std::vector<std::uint32_t> dirtyChunks(std::uint32_t chunk_count) const;
+
+    // 按脏区构建受影响块；返回 (chunk_index, lods)。无脏区返回空。
+    [[nodiscard]] std::vector<std::pair<std::uint32_t, TerrainChunkLods>> buildDirtyChunks(
+        std::uint32_t chunk_count, std::uint32_t chunk_resolution,
+        std::span<const std::uint32_t> lod_steps, float skirt_depth = 1.5f) const;
+
 private:
     [[nodiscard]] float sample(std::uint32_t ix, std::uint32_t iz) const noexcept;
+    void markDirty(std::uint32_t min_x, std::uint32_t min_z, std::uint32_t max_x,
+                   std::uint32_t max_z) noexcept;
 
     std::uint32_t resolution_ = 0;
     float size_ = 0.0f;
     std::vector<float> heights_;
     std::uint32_t revision_ = 0;
+    DirtyRegion dirty_;
 };
 
 // 高度图导入选项。非 EXR 图像只有 8-bit 精度；EXR 保留半浮点。
