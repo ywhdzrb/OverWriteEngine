@@ -1,5 +1,5 @@
 // 场景编辑器（最小版本）：实体列表、变换编辑、添加/删除、JSON 保存/加载。
-// Gizmo：G 平移 / R 旋转 / S 缩放（世界轴；旋转用四元数增量合成）。
+// Gizmo：G 平移 / R 旋转 / S 缩放（世界轴/局部轴可切换；旋转用四元数增量合成）。
 // 运行：ow_editor_demo [--self-test] [--frames N] [--no-validation]
 // 操作：F1 面板开关；F5 保存 editor_scene.json；F9 加载；Esc 退出。
 // 自检：--self-test 自动保存 → 修改 → 加载 → 校验实体数与位置后退出（无需交互）。
@@ -251,7 +251,23 @@ int main(int argc, char** argv) {
 
             // 旋转/缩放数学 + 持久化：世界轴增量旋转与轴向缩放保存后应保持
             if (has_target) {
-                if (ow::scene::Entity* entity = scene.getEntity(target_handle)) {
+                // 上一次 load 已重建实体，target_handle 失效：按修改后的位置查找
+                ow::life::Handle<ow::scene::Entity> primary_handle{};
+                bool primary_found = false;
+                scene.forEachEntity([&](ow::life::Handle<ow::scene::Entity> handle,
+                                        const ow::scene::Entity& candidate) {
+                    if (primary_found) {
+                        return;
+                    }
+                    const auto* candidate_mesh = candidate.get<ow::gfx::MeshComponent>();
+                    if (candidate_mesh != nullptr &&
+                        candidate_mesh->asset_name_ == "cube" &&
+                        glm::length(candidate.transform().position_ - moved_position) < 1e-3f) {
+                        primary_handle = handle;
+                        primary_found = true;
+                    }
+                });
+                if (ow::scene::Entity* entity = scene.getEntity(primary_handle)) {
                     const glm::vec3 pivot = entity->transform().position_;
                     const glm::quat start_rotation = entity->transform().rotation_;
                     const glm::vec3 axis(0.0f, 1.0f, 0.0f);
@@ -274,9 +290,27 @@ int main(int argc, char** argv) {
                     ow::scene::saveSceneFile(scene, kScenePath);
                     ow::scene::loadSceneFile(scene, kScenePath);
                     ow::gfx::resolveSceneAssets(scene, assets);
+                    // load 重建了实体，原句柄失效：按修改后的位置重新查找 cube
+                    ow::life::Handle<ow::scene::Entity> reloaded_handle{};
+                    bool reloaded_found = false;
+                    scene.forEachEntity([&](ow::life::Handle<ow::scene::Entity> handle,
+                                            const ow::scene::Entity& candidate) {
+                        if (reloaded_found) {
+                            return;
+                        }
+                        const auto* candidate_mesh = candidate.get<ow::gfx::MeshComponent>();
+                        if (candidate_mesh != nullptr &&
+                            candidate_mesh->asset_name_ == "cube" &&
+                            glm::length(candidate.transform().position_ - moved_position) <
+                                1e-3f) {
+                            reloaded_handle = handle;
+                            reloaded_found = true;
+                        }
+                    });
                     bool rotation_persisted = false;
                     bool scale_persisted = false;
-                    if (const ow::scene::Entity* reloaded = scene.getEntity(target_handle)) {
+                    if (const ow::scene::Entity* reloaded =
+                            scene.getEntity(reloaded_handle)) {
                         rotation_persisted =
                             std::abs(glm::dot(reloaded->transform().rotation_,
                                               expected_rotation)) > 0.9999f;
@@ -293,6 +327,24 @@ int main(int argc, char** argv) {
                     }
                 }
             }
+        // 局部轴：纯数学断言（不依赖场景实体，避免重建句柄后跳过）
+        {
+            const glm::quat yaw90 =
+                glm::angleAxis(glm::half_pi<float>(), glm::vec3(0.0f, 1.0f, 0.0f));
+            const glm::vec3 local_x = glm::normalize(yaw90 * glm::vec3(1.0f, 0.0f, 0.0f));
+            if (glm::length(local_x - glm::vec3(0.0f, 0.0f, -1.0f)) > 1e-4f) {
+                std::fprintf(stderr, "[FAIL] 局部轴：绕 Y 90° 后局部 X 期望 -Z\n");
+                ++failures;
+            }
+            // 非单位四元数：先归一化再旋转
+            const glm::quat scaled = yaw90 * 2.0f;
+            const glm::vec3 scaled_x = glm::normalize(
+                glm::normalize(scaled) * glm::vec3(1.0f, 0.0f, 0.0f));
+            if (glm::length(scaled_x - glm::vec3(0.0f, 0.0f, -1.0f)) > 1e-4f) {
+                std::fprintf(stderr, "[FAIL] 局部轴：非单位四元数未归一化\n");
+                ++failures;
+            }
+        }
         } catch (const std::exception& error) {
             std::fprintf(stderr, "[FAIL] 场景自检异常：%s\n", error.what());
             ++failures;
@@ -365,6 +417,9 @@ int main(int argc, char** argv) {
     const glm::vec3 kAxisDirs[3] = {glm::vec3(1.0f, 0.0f, 0.0f),
                                     glm::vec3(0.0f, 1.0f, 0.0f),
                                     glm::vec3(0.0f, 0.0f, 1.0f)};
+    // 当前 gizmo 轴：世界轴或选中实体的局部轴（每帧更新）
+    glm::vec3 gizmo_axes_[3] = {kAxisDirs[0], kAxisDirs[1], kAxisDirs[2]};
+    bool gizmo_local_axes_ = false;
 
     const auto mouseRay = [&]() {
         const float width = static_cast<float>(window.logicalWidth());
@@ -468,11 +523,37 @@ int main(int argc, char** argv) {
                 ImGui::RadioButton("旋转 (R)", &mode, 1);
                 ImGui::SameLine();
                 ImGui::RadioButton("缩放 (S)", &mode, 2);
+                ImGui::SameLine();
+                ImGui::Checkbox("局部坐标", &gizmo_local_axes_);
                 gizmo_mode = static_cast<GizmoMode>(mode);
             }
             ImGui::Text("撤销：%zu（%s）| 重做：%zu（%s）", undo_stack.undoCount(),
                         undo_stack.undoName().c_str(), undo_stack.redoCount(),
                         undo_stack.redoName().c_str());
+            // 状态必须缓存：按钮点击会改变 count，EndDisabled 不能重新求值
+            const bool can_undo = undo_stack.undoCount() > 0;
+            if (!can_undo) {
+                ImGui::BeginDisabled();
+            }
+            if (ImGui::Button("撤销 (Ctrl+Z)")) {
+                status = "已撤销：\"" + undo_stack.undoName() + "\"";
+                undo_stack.undo();
+            }
+            if (!can_undo) {
+                ImGui::EndDisabled();
+            }
+            ImGui::SameLine();
+            const bool can_redo = undo_stack.redoCount() > 0;
+            if (!can_redo) {
+                ImGui::BeginDisabled();
+            }
+            if (ImGui::Button("重做 (Ctrl+Shift+Z)")) {
+                status = "已重做：\"" + undo_stack.redoName() + "\"";
+                undo_stack.redo();
+            }
+            if (!can_redo) {
+                ImGui::EndDisabled();
+            }
             if (ImGui::Button("添加立方体")) {
                 const auto handle = scene.createEntity();
                 ow::scene::Entity* entity = scene.getEntity(handle);
@@ -541,7 +622,7 @@ int main(int argc, char** argv) {
                 const glm::vec3 center = entity->transform().position_;
                 constexpr int kSegments = 64;
                 for (int axis = 0; axis < 3; ++axis) {
-                    const glm::vec3 normal = kAxisDirs[axis];
+                    const glm::vec3 normal = gizmo_axes_[axis];
                     const glm::vec3 reference = std::abs(normal.y) > 0.9f
                                                     ? glm::vec3(1.0f, 0.0f, 0.0f)
                                                     : glm::vec3(0.0f, 1.0f, 0.0f);
@@ -613,6 +694,21 @@ int main(int argc, char** argv) {
         selection.prune([&](ow::life::Handle<ow::scene::Entity> handle) {
             return scene.getEntity(handle) != nullptr;
         });
+        // 局部轴：随选中实体旋转；无选中时退回世界轴
+        for (int axis = 0; axis < 3; ++axis) {
+            gizmo_axes_[axis] = kAxisDirs[axis];
+        }
+        if (gizmo_local_axes_ && selection.primary().has_value()) {
+            if (const ow::scene::Entity* primary = scene.getEntity(*selection.primary())) {
+                const glm::quat raw = primary->transform().rotation_;
+                const float length = glm::length(raw);
+                const glm::quat rotation =
+                    length > 1e-6f ? raw / length : glm::quat(1.0f, 0.0f, 0.0f, 0.0f);
+                for (int axis = 0; axis < 3; ++axis) {
+                    gizmo_axes_[axis] = glm::normalize(rotation * kAxisDirs[axis]);
+                }
+            }
+        }
         ow::gfx::WindowEvent event;
         while (window.pollEvent(event)) {
             input.processEvent(event);
@@ -644,9 +740,11 @@ int main(int argc, char** argv) {
                 if (input.keyDown(ow::input::Key::LeftCtrl)) {
                     if (input.keyPressed(ow::input::Key::Z)) {
                         if (input.keyDown(ow::input::Key::LeftShift)) {
-                            status = "已重做：\"" + undo_stack.redoName() + "\"";
-                            undo_stack.redo();
-                        } else {
+                            if (undo_stack.redoCount() > 0) {
+                                status = "已重做：\"" + undo_stack.redoName() + "\"";
+                                undo_stack.redo();
+                            }
+                        } else if (undo_stack.undoCount() > 0) {
                             status = "已撤销：\"" + undo_stack.undoName() + "\"";
                             undo_stack.undo();
                         }
@@ -684,9 +782,9 @@ int main(int argc, char** argv) {
                             gizmo_scale_uniform =
                                 gizmo_mode == GizmoMode::Scale && gizmo_hovered_axis == 3;
                             if (gizmo_mode == GizmoMode::Rotate && gizmo_drag_axis < 3) {
-                                // 旋转拖拽需要射线与「过 pivot、法线 = 世界轴」平面的起点交点
+                                // 旋转拖拽需要射线与「过 pivot、法线 = 当前 gizmo 轴」平面的起点交点
                                 if (!ow::editor::rayPlaneIntersection(
-                                        ray, kAxisDirs[gizmo_drag_axis], gizmo_start_position_,
+                                        ray, gizmo_axes_[gizmo_drag_axis], gizmo_start_position_,
                                         gizmo_start_hit_)) {
                                     gizmo_dragging = false;
                                 }
@@ -715,18 +813,18 @@ int main(int argc, char** argv) {
                         if (gizmo_mode == GizmoMode::Rotate && gizmo_drag_axis >= 0) {
                             glm::vec3 hit(0.0f);
                             if (ow::editor::rayPlaneIntersection(
-                                    mouseRay(), kAxisDirs[gizmo_drag_axis],
+                                    mouseRay(), gizmo_axes_[gizmo_drag_axis],
                                     gizmo_start_position_, hit)) {
-                                // 世界空间增量旋转：左乘起始四元数
+                                // 轴空间增量旋转：左乘起始四元数（轴 = 世界或实体局部）
                                 const float angle = ow::editor::rotationAngleOnAxis(
-                                    kAxisDirs[gizmo_drag_axis], gizmo_start_position_,
+                                    gizmo_axes_[gizmo_drag_axis], gizmo_start_position_,
                                     gizmo_start_hit_, hit);
-                                // 多选：所有选中实体各自绕世界轴自转
+                                // 多选：所有选中实体各自绕当前 gizmo 轴自转
                                 for (const GizmoDragStart& start : gizmo_drag_starts_) {
                                     if (ow::scene::Entity* target =
                                             scene.getEntity(start.handle_)) {
                                         target->transform().rotation_ =
-                                            glm::angleAxis(angle, kAxisDirs[gizmo_drag_axis]) *
+                                            glm::angleAxis(angle, gizmo_axes_[gizmo_drag_axis]) *
                                             start.rotation_;
                                     }
                                 }
@@ -746,7 +844,7 @@ int main(int argc, char** argv) {
                         } else if (gizmo_mode == GizmoMode::Scale && gizmo_drag_axis >= 0) {
                             const float delta = ow::editor::axisDragDelta(
                                 gizmo_axis_start_ray_, mouseRay(), gizmo_start_position_,
-                                kAxisDirs[gizmo_drag_axis]);
+                                gizmo_axes_[gizmo_drag_axis]);
                             const float factor =
                                 ow::editor::scaleFactorAlongAxis(delta, 1.5f);
                             for (const GizmoDragStart& start : gizmo_drag_starts_) {
@@ -758,7 +856,7 @@ int main(int argc, char** argv) {
                                 }
                             }
                         } else if (gizmo_drag_axis >= 0) {
-                            const glm::vec3 axis_direction = kAxisDirs[gizmo_drag_axis];
+                            const glm::vec3 axis_direction = gizmo_axes_[gizmo_drag_axis];
                             const float delta = ow::editor::axisDragDelta(
                                 gizmo_axis_start_ray_, mouseRay(), gizmo_start_position_,
                                 axis_direction);
@@ -850,7 +948,7 @@ int main(int argc, char** argv) {
                     bool axes_ok = true;
                     for (int axis = 0; axis < 3; ++axis) {
                         if (!ow::editor::projectToViewport(
-                                view_projection, position + kAxisDirs[axis] * 1.5f, viewport,
+                                view_projection, position + gizmo_axes_[axis] * 1.5f, viewport,
                                 gizmo_axis_screens_[axis])) {
                             axes_ok = false;
                         }
@@ -866,7 +964,7 @@ int main(int argc, char** argv) {
                                 for (int axis = 0; axis < 3; ++axis) {
                                     const float distance = ow::editor::distanceToRotationRing(
                                         input.mousePosition(), view_projection, position,
-                                        kAxisDirs[axis], 1.5f, viewport, 64);
+                                        gizmo_axes_[axis], 1.5f, viewport, 64);
                                     if (distance < best) {
                                         best = distance;
                                         gizmo_hovered_axis = axis;
