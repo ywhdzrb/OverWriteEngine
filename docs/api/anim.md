@@ -77,10 +77,18 @@ entity->add<ow::gfx::SkinnedMeshComponent>(component);
 | 类型 | 说明 |
 | --- | --- |
 | `SkinnedVertex` | 位置/法线/UV/颜色 + 4 关节索引与权重，80 字节 |
-| `SkeletalModel` | `parts_` + `skeleton_` + `clips_` |
+| `SkeletalModel` | `parts_` + 主 `skeleton_`/`clips_` + `skins_`（每 skin 的骨架/动画） |
+| `SkinnedPart::skin_index_` | 该网格块所属的 skin |
 | `loadSkeletalModel(path)` | glTF/GLB/FBX；无 skin 抛异常 |
 | `SkinnedMesh::create(device, part)` | 上传 GPU 资源 |
 
+多 skin：glTF 的每个 skin 独立建骨架与动画，`skins_` 数组保存全部；每个 `SkinnedPart` 带
+`skin_index_`，组件用 `SkinnedMeshComponent::skin_index_` 选择骨架（越界时夹到最后一个）。
+每个 skin 的 `clips_` 包含资产里的全部动画名，但只保留本 skin 关节的通道（无关通道按
+rest 常量填充）；`Animator` 的骨骼数必须与所选 skin 骨架一致，否则蒙皮矩阵计算失败、
+该实例本帧不绘制。单 skin 模型 `skins_` 只有一项，`skeleton_`/`clips_` 与 `skins_[0]`
+内容一致，旧代码不受影响；FBX 固定单 skin。
+
 `SkinnedMeshComponent` 的 `animator_` 为空时渲染 rest 姿态；`pose_override_` 优先于 animator，用于状态机合成姿态。`model_` 必须比 mesh/animator 活得久，共享指针保证。
 
-渲染器为每个蒙皮实体维护关节槽，按骨架+剪辑+时间量化共享槽位；淡化中的实例不共享。
+渲染器为每个蒙皮实体维护关节槽，按骨架+skin+剪辑+时间量化共享槽位；淡化中的实例不共享。

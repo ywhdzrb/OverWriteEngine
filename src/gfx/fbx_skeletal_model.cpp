@@ -675,6 +675,8 @@ SkeletalModel loadFbxSkeletalModel(std::string_view path) {
 
     OW_LOG_INFO("{}：{} 骨骼，{} 个网格块，{} 个动画剪辑（{}）", kLogTag,
                 model.skeleton_.boneCount(), model.parts_.size(), model.clips_.size(), path);
+    // 单 skin 兼容：主骨架/剪辑同时放入 skins_，Renderer 统一按 skins_ 取骨架
+    model.skins_.push_back(SkeletalSkin{model.skeleton_, model.clips_});
     return model;
 }
 

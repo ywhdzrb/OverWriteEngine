@@ -1036,6 +1036,22 @@ if(BUILD_TESTING)
         OW_ASSET_DIR="${CMAKE_CURRENT_SOURCE_DIR}/examples/assets")
     ow_test(test_skinned_model test_skinned_model)
 
+    add_executable(test_multi_skin tests/test_multi_skin.cpp)
+    target_link_libraries(test_multi_skin PRIVATE ow_engine)
+    target_compile_options(test_multi_skin PRIVATE ${OW_WARNINGS})
+    target_compile_definitions(test_multi_skin PRIVATE
+        OW_ASSET_DIR="${CMAKE_CURRENT_SOURCE_DIR}/examples/assets")
+    ow_test(test_multi_skin test_multi_skin)
+
+    add_executable(test_multi_skin_gpu tests/test_multi_skin_gpu.cpp)
+    target_link_libraries(test_multi_skin_gpu PRIVATE ow_engine)
+    target_compile_options(test_multi_skin_gpu PRIVATE ${OW_WARNINGS})
+    target_compile_definitions(test_multi_skin_gpu PRIVATE
+        OW_ASSET_DIR="${CMAKE_CURRENT_SOURCE_DIR}/examples/assets"
+        OW_SHADER_DIR="${OW_SHADER_DIR}"
+    )
+    ow_test(test_multi_skin_gpu test_multi_skin_gpu)
+
     # 插件系统：注册表逻辑 + 生命周期 + 双 TU 重名 fixture + hello 插件链入（链接即安装）
     add_executable(test_plugin
         tests/test_plugin.cpp

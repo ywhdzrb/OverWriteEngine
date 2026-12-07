@@ -60,10 +60,14 @@ struct SkinnedMeshComponent final : scene::Component {
     std::shared_ptr<const SkeletalModel> model_;
     std::shared_ptr<anim::Animator> animator_;
     std::shared_ptr<Material> material_;
+    // 该组件使用 SkeletalModel::skins_ 中的哪个 skin（多 skin 资产）
+    std::uint32_t skin_index_ = 0;
     // 外部合成姿态（状态机/遮罩叠加等），优先级高于 animator_；生命周期由调用方保证
     const anim::Pose* pose_override_ = nullptr;
-    // 渲染缓存：无动画时的静止姿态（Renderer 首次绘制时按骨骼 rest TRS 填充）
+    // 渲染缓存：无动画时的静止姿态（Renderer 首次绘制时按骨骼 rest TRS 填充）；
+    // rest_pose_skin_ 记录缓存对应的 skin，运行期切换 skin_index_ 时重算
     mutable anim::Pose rest_pose_;
+    mutable std::uint32_t rest_pose_skin_ = 0xFFFFFFFFU;
 };
 
 } // namespace ow::gfx

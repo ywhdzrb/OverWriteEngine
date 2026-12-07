@@ -1914,13 +1914,15 @@ void Renderer::prepareSkinnedJoints() {
     // 采样结果相同就复用骨骼矩阵；交叉淡化中/停止/显式 pose 覆盖按对象独立。
     struct SlotKey {
         const void* model_ = nullptr;
+        std::uint32_t skin_ = 0;         // 多 skin：同一模型的不同骨架不能共享槽位
         const void* source_ = nullptr;   // pose_override / 淡化中的 animator / 静止姿态
         const void* clip_ = nullptr;     // 稳定播放的剪辑
         std::uint64_t time_key_ = 0;     // animator->time() * 60 四舍五入
 
         [[nodiscard]] bool operator<(const SlotKey& other) const noexcept {
-            return std::tie(model_, source_, clip_, time_key_) <
-                   std::tie(other.model_, other.source_, other.clip_, other.time_key_);
+            return std::tie(model_, skin_, source_, clip_, time_key_) <
+                   std::tie(other.model_, other.skin_, other.source_, other.clip_,
+                            other.time_key_);
         }
     };
     std::map<SlotKey, std::uint32_t> shared_slots;
@@ -1928,6 +1930,13 @@ void Renderer::prepareSkinnedJoints() {
         item.ready_ = false;
         SlotKey key;
         key.model_ = item.component_->model_.get();
+        // 用夹取后的 skin 下标做键：越界 skin 与实际渲染骨架一致，避免浪费槽位
+        const std::size_t skin_count = item.component_->model_->skins_.size();
+        key.skin_ = skin_count == 0U
+                        ? 0U
+                        : std::min<std::uint32_t>(
+                              item.component_->skin_index_,
+                              static_cast<std::uint32_t>(skin_count - 1U));
         if (item.component_->pose_override_ != nullptr) {
             key.source_ = item.component_->pose_override_;
         } else if (item.component_->animator_ != nullptr) {
@@ -1970,7 +1979,14 @@ void Renderer::prepareSkinnedJoints() {
 bool Renderer::prepareSkinnedSlot(const SkinnedDrawItem& item, std::uint32_t slot,
                                   std::uint32_t& offset) {
     const SkinnedMeshComponent& component = *item.component_;
-    if (component.model_->skeleton_.boneCount() > kMaxJoints) {
+    // 多 skin：组件选定 skins_ 中的一套骨架；单 skin 模型 fallback 到主骨架
+    const std::vector<SkeletalSkin>& skins = component.model_->skins_;
+    const anim::Skeleton& skeleton =
+        skins.empty() ? component.model_->skeleton_
+                      : skins[std::min<std::size_t>(component.skin_index_,
+                                                    skins.size() - 1U)]
+                            .skeleton_;
+    if (skeleton.boneCount() > kMaxJoints) {
         static bool warned = false;
         if (!warned) {
             OW_LOG_WARN("骨骼数超过 {}，蒙皮实例被跳过", kMaxJoints);
@@ -1985,9 +2001,9 @@ bool Renderer::prepareSkinnedSlot(const SkinnedDrawItem& item, std::uint32_t slo
     } else if (component.animator_ != nullptr) {
         pose = &component.animator_->pose();
     } else {
-        // 无动画：按骨骼 rest TRS 构造一次静止姿态并缓存
-        const anim::Skeleton& skeleton = component.model_->skeleton_;
-        if (component.rest_pose_.boneCount() != skeleton.boneCount()) {
+        // 无动画：按骨骼 rest TRS 构造一次静止姿态并缓存；skin 变化时重算
+        if (component.rest_pose_.boneCount() != skeleton.boneCount() ||
+            component.rest_pose_skin_ != component.skin_index_) {
             component.rest_pose_.resize(skeleton.boneCount());
             for (std::size_t i = 0; i < skeleton.boneCount(); ++i) {
                 const anim::Bone& bone = skeleton.bone(i);
@@ -1995,10 +2011,11 @@ bool Renderer::prepareSkinnedSlot(const SkinnedDrawItem& item, std::uint32_t slo
                 component.rest_pose_.rotation(i) = bone.rest_rotation_;
                 component.rest_pose_.scale(i) = bone.rest_scale_;
             }
+            component.rest_pose_skin_ = component.skin_index_;
         }
         pose = &component.rest_pose_;
     }
-    if (!anim::computeSkinningMatrices(component.model_->skeleton_, *pose, joint_scratch_)) {
+    if (!anim::computeSkinningMatrices(skeleton, *pose, joint_scratch_)) {
         return false;
     }
     offset = slot * kJointSlotBytes;
