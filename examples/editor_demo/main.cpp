@@ -12,7 +12,9 @@
 #include <ow/gfx/camera.hpp>
 #include <ow/gfx/material.hpp>
 #include <ow/gfx/mesh.hpp>
+#include <ow/gfx/image_decode.hpp>
 #include <ow/gfx/mesh_component.hpp>
+#include <ow/gfx/mesh_loader.hpp>
 #include <ow/gfx/platform.hpp>
 #include <ow/gfx/renderer.hpp>
 #include <ow/gfx/window.hpp>
@@ -35,6 +37,10 @@
 #include <cstdio>
 #include <cstdlib>
 #include <exception>
+#include <filesystem>
+#include <format>
+#include <map>
+#include <limits>
 #include <memory>
 #include <optional>
 #include <string>
@@ -327,6 +333,18 @@ int main(int argc, char** argv) {
                     }
                 }
             }
+        // 运行时导入：Box.glb 可解析出子网格
+        try {
+            const auto imported_parts = ow::gfx::loadModelParts(
+                std::string(OW_ASSET_DIR) + "/models/Box.glb");
+            if (imported_parts.empty()) {
+                std::fprintf(stderr, "[FAIL] 模型导入：Box.glb 没有子网格\n");
+                ++failures;
+            }
+        } catch (const std::exception& error) {
+            std::fprintf(stderr, "[FAIL] 模型导入解析失败：%s\n", error.what());
+            ++failures;
+        }
         // 局部轴：纯数学断言（不依赖场景实体，避免重建句柄后跳过）
         {
             const glm::quat yaw90 =
@@ -376,6 +394,93 @@ int main(int argc, char** argv) {
     };
     const auto clear_selection = [&] {
         selection.clear();
+    };
+    // 运行时导入：把外部模型（OBJ/GLTF/GLB/FBX）的每个子网格注册为资产并实例化。
+    // 每次导入按模型 AABB 宽度推进落点，同一模型的子网格共享位置（保持相对布局）。
+    std::size_t import_serial = 0;
+    float next_import_x = 0.0f;
+    const auto import_model = [&](const std::string& path) -> std::size_t {
+        const std::vector<ow::gfx::SubMeshData> parts = ow::gfx::loadModelParts(path);
+        if (parts.empty()) {
+            throw std::runtime_error("模型没有可渲染的子网格");
+        }
+        float min_x = std::numeric_limits<float>::max();
+        float max_x = std::numeric_limits<float>::lowest();
+        for (const ow::gfx::SubMeshData& part : parts) {
+            for (const ow::gfx::Vertex& vertex : part.geometry_.vertices_) {
+                min_x = std::min(min_x, vertex.position_.x);
+                max_x = std::max(max_x, vertex.position_.x);
+            }
+        }
+        // 用世界空间右边界推进：先对齐局部 min_x，再留 1m 间隙
+        const bool finite_bounds = std::isfinite(min_x) && std::isfinite(max_x);
+        const float local_min = finite_bounds ? min_x : -1.0f;
+        const float local_max = finite_bounds ? max_x : 1.0f;
+        const float import_x = next_import_x - local_min;
+        next_import_x = import_x + local_max + 1.0f;
+        const std::string base = std::filesystem::path(path).stem().string();
+        // 同一次导入内共享贴图：多 primitive 引用同一图像只上传一份
+        std::map<std::pair<const ow::gfx::ModelImage*, bool>,
+                 std::shared_ptr<ow::gfx::Texture>>
+            texture_cache;
+        const auto texture_for = [&](const std::shared_ptr<ow::gfx::ModelImage>& image,
+                                     bool srgb) -> std::shared_ptr<ow::gfx::Texture> {
+            if (image == nullptr) {
+                return nullptr;
+            }
+            auto& cached = texture_cache[{image.get(), srgb}];
+            if (cached == nullptr) {
+                cached = ow::gfx::createTextureFromImage(*device, *image, srgb);
+            }
+            return cached;
+        };
+        std::size_t added = 0;
+        for (const ow::gfx::SubMeshData& part : parts) {
+            const std::size_t slot = import_serial++;
+            const std::string mesh_name = std::format("{}_import{}_mesh", base, slot);
+            const std::string material_name = std::format("{}_import{}_mat", base, slot);
+            auto mesh = std::make_shared<ow::gfx::Mesh>(*device, part.geometry_.vertices_,
+                                                        part.geometry_.indices_);
+            auto material = std::make_shared<ow::gfx::Material>();
+            material->shading_ = ow::gfx::ShadingModel::Pbr;
+            material->base_color_ = glm::vec3(part.material_.base_color_);
+            material->metallic_ = part.material_.metallic_;
+            material->roughness_ = part.material_.roughness_;
+            material->alpha_cutoff_ = part.material_.alpha_cutoff_;
+            material->double_sided_ = part.material_.double_sided_;
+            if (part.material_.alpha_blend_) {
+                material->alpha_ = std::min(part.material_.base_color_.a, 0.99f);
+            }
+            if (part.material_.albedo_image_ != nullptr) {
+                material->albedo_ = texture_for(part.material_.albedo_image_, true);
+            }
+            if (part.material_.normal_image_ != nullptr) {
+                material->normal_ = texture_for(part.material_.normal_image_, false);
+            }
+            if (part.material_.metallic_roughness_image_ != nullptr) {
+                material->metallic_roughness_ =
+                    texture_for(part.material_.metallic_roughness_image_, false);
+            }
+            if (part.material_.occlusion_image_ != nullptr) {
+                material->occlusion_ =
+                    texture_for(part.material_.occlusion_image_, false);
+            }
+            if (part.material_.emissive_image_ != nullptr) {
+                material->emissive_ = texture_for(part.material_.emissive_image_, true);
+            }
+            if (glm::length(part.material_.emissive_color_) > 0.0f) {
+                material->emission_ = part.material_.emissive_color_;
+            }
+            assets.add(mesh_name, mesh);
+            assets.add(material_name, material);
+            const auto handle = scene.createEntity();
+            ow::scene::Entity* entity = scene.getEntity(handle);
+            entity->transform().position_ = glm::vec3(import_x, 0.5f, 0.0f);
+            entity->add<ow::gfx::MeshComponent>(mesh, material, mesh_name, material_name);
+            select_only(handle);
+            ++added;
+        }
+        return added;
     };
     // 启动时选中第一个网格实体，便于直接看到轴手柄
     scene.forEachEntity([&](ow::life::Handle<ow::scene::Entity> handle,
@@ -485,7 +590,6 @@ int main(int argc, char** argv) {
                 }
             });
             ImGui::EndChild();
-            ImGui::SameLine();
             ImGui::BeginGroup();
             ImGui::Text("已选中 %zu 个实体（Ctrl+点击多选）", selection.size());
             if (selection.primary().has_value()) {
@@ -582,9 +686,18 @@ int main(int argc, char** argv) {
                     const std::string label = "+ " + asset_name;
                     if (ImGui::Selectable(label.c_str())) {
                         const auto mesh = std::static_pointer_cast<ow::gfx::Mesh>(asset);
-                        const bool sphere_asset = asset_name == "sphere";
-                        const auto material = sphere_asset ? sphere_material : cube_material;
-                        const char* material_name = sphere_asset ? "sphere_mat" : "cube_mat";
+                        // 导入网格的材质名：去掉 _mesh 后缀换 _mat；找不到回退 cube 材质
+                        std::string material_name = asset_name;
+                        if (material_name.ends_with("_mesh")) {
+                            material_name.resize(material_name.size() - 5);
+                        }
+                        material_name += "_mat";
+                        std::shared_ptr<ow::gfx::Material> material =
+                            assets.find<ow::gfx::Material>(material_name);
+                        if (material == nullptr) {
+                            material = cube_material;
+                            material_name = "cube_mat";
+                        }
                         const auto handle = scene.createEntity();
                         ow::scene::Entity* entity = scene.getEntity(handle);
                         entity->transform().position_ = glm::vec3(0.0f, 0.5f, 0.0f);
@@ -598,6 +711,19 @@ int main(int argc, char** argv) {
                 }
             });
             ImGui::EndChild();
+            ImGui::Separator();
+            ImGui::TextUnformatted("导入模型（OBJ/GLTF/GLB/FBX）");
+            static char import_path[512] = OW_ASSET_DIR "/models/Box.glb";
+            ImGui::InputText("##import_path", import_path, sizeof(import_path));
+            ImGui::SameLine();
+            if (ImGui::Button("导入")) {
+                try {
+                    const std::size_t count = import_model(import_path);
+                    status = std::format("已导入 {} 个网格块", count);
+                } catch (const std::exception& error) {
+                    status = std::string("导入失败：") + error.what();
+                }
+            }
             ImGui::End();
         });
         // 变换手柄：按模式绘制（悬停高亮）
