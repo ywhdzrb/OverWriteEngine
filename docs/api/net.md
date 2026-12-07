@@ -169,7 +169,14 @@ auto messages = channel.receive(*packet);  // 本次按序可交付的消息
 乱序包；超时重传（默认 0.2s/8 次）、重复抑制、乱序缓冲后按序投递。接收窗口限制为 32，
 超出窗口/缓冲满的包不缓存也不 ACK，由发送端重传；`poll` 同时产生新消息、重传和纯 ack 包。
 包是 22B 头 + payload；单包 payload 上限 1024 字节（发送和接收都检查）；pending 默认 64，
-超限后 `enqueue` 返回 false。没有拥塞控制/加密，也不适合大快照。
+超限后 `enqueue` 返回 false。没有加密，也不适合大快照。
+
+拥塞控制（默认开启）：发送窗口按 AIMD 限制在途包数——初始 `initial_window_`（默认 4），
+每收到 ack 慢启动 +1 包，达到 `max_window_`（默认/上限 32）封顶；超时重传或重试耗尽时
+窗口减半（下限 1），连续超时降到 1。窗口满时 `poll` 只发送重传/纯 ack，新包等待 ack。
+ack 带时间戳（`receive(packet, now)`）时更新平滑 RTT（RFC 6298；`smoothedRtt()`），
+重传过的包按 Karn 算法不采样。`congestion_control_ = false` 恢复旧行为（一次发完，
+只受 `max_pending_` 限制，RTT 估计同时停止），适合本地回环或自管带宽的场景。
 
 失败语义：发送端某个缺口重试达到 `max_retries_` 后会丢弃并增加 `droppedCount()`，
 但接收端已经通过 ack_bits 确认/缓冲的高序号消息可能永远等不到该缺口；出现
@@ -203,13 +210,13 @@ peer 为 0 也返回 false），而 `canWrite(entity, 0)` 对服务器永远为 
 
 ## 限制
 
-- 可靠消息通道只覆盖小消息，没有拥塞控制、加密或鉴权；快照走不可靠 UDP，
-  可用 `SnapshotDelta` 增量压缩减小体积。
+- 可靠消息通道只覆盖小消息，有 AIMD 拥塞控制（窗口/慢启动/RTT 估计），没有加密或
+  鉴权；快照走不可靠 UDP，可用 `SnapshotDelta` 增量压缩减小体积。
 - 有基础客户端预测/权威回滚重放（`PredictionBuffer`，pending 默认上限 256）和
   服务器端延迟补偿回溯（`LagCompensation`，按 RTT+插值延迟采样历史快照）；只回溯
   变换，没有内置命中盒/骨骼命中，命中判定由应用完成。可靠消息通道 `ReliableChannel`
   提供 ack/重传/选择确认/按序投递（累计 ack + 32 位窗口，payload ≤1024B），
-  但无拥塞控制和加密。
+  有 AIMD 拥塞控制与 RTT 估计，但无加密。
 - 实体所有权是服务器权威的纯数据表（`OwnershipTable`），没有内置的输入/属性复制路由；
   出生/销毁可由 `makeEntityEvents` 生成显式事件，但事件包单包上限 100 条；
   增量编码单包仍受 65507B 限制（1488 个全字段出生需要回退全量/分片）。

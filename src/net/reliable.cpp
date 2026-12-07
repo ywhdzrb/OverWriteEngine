@@ -97,6 +97,48 @@ ReliableChannel::ReliableChannel(ReliableConfig config) : config_(config) {
     config_.receive_buffer_ =
         std::clamp<std::size_t>(config_.receive_buffer_, 1U, kMaxReliableWindow);
     config_.timeout_seconds_ = std::max(config_.timeout_seconds_, 0.01);
+    config_.max_window_ =
+        std::clamp<std::size_t>(config_.max_window_, 1U, kMaxReliableWindow);
+    config_.initial_window_ =
+        std::clamp<std::size_t>(config_.initial_window_, 1U, config_.max_window_);
+    cwnd_ = static_cast<double>(config_.initial_window_);
+    ssthresh_ = static_cast<double>(config_.max_window_);
+}
+
+void ReliableChannel::onAcked(const Pending& pending, double now_seconds) {
+    if (!config_.congestion_control_) {
+        return;
+    }
+    // Karn：重传过的包无法判断 ack 对应哪次发送，不采样 RTT
+    if (pending.sent_ && !pending.retransmitted_) {
+        const double sample = now_seconds - pending.first_send_;
+        if (sample > 0.0) {
+            if (!rtt_sampled_) {
+                srtt_ = sample;
+                rttvar_ = sample * 0.5;
+                rtt_sampled_ = true;
+            } else {
+                // RFC 6298：RTTVAR 先更新（用旧 SRTT），再更新 SRTT
+                rttvar_ = 0.75 * rttvar_ + 0.25 * std::abs(srtt_ - sample);
+                srtt_ = 0.875 * srtt_ + 0.125 * sample;
+            }
+        }
+    }
+    if (cwnd_ < ssthresh_) {
+        cwnd_ += 1.0;  // 慢启动：每个 ack 窗口 +1
+    } else {
+        cwnd_ += 1.0 / cwnd_;  // 拥塞避免：每个 RTT 窗口 +1
+    }
+    cwnd_ = std::min(cwnd_, static_cast<double>(config_.max_window_));
+}
+
+void ReliableChannel::onLoss() {
+    if (!config_.congestion_control_) {
+        return;
+    }
+    // 超时/重传耗尽视为拥塞信号：阈值减半，窗口减半（下限 1）
+    ssthresh_ = std::max(cwnd_ * 0.5, 2.0);
+    cwnd_ = std::max(cwnd_ * 0.5, 1.0);
 }
 
 bool ReliableChannel::enqueue(std::span<const std::byte> payload) {
@@ -112,26 +154,54 @@ bool ReliableChannel::enqueue(std::span<const std::byte> payload) {
 }
 
 std::vector<ReliablePacket> ReliableChannel::poll(double now_seconds) {
+    last_poll_time_ = now_seconds;
+    polled_ = true;
     std::vector<ReliablePacket> out;
     out.reserve(pending_.size() + 1U);
+    std::size_t in_flight = 0;
+    for (const Pending& pending : pending_) {
+        if (pending.sent_) {
+            ++in_flight;
+        }
+    }
     for (std::size_t i = 0; i < pending_.size();) {
         Pending& pending = pending_[i];
-        const bool due = !pending.sent_ ||
-                         now_seconds - pending.last_send_ >= config_.timeout_seconds_;
-        if (!due) {
+        if (!pending.sent_) {
+            // 窗口满：保留未发送，等待 ack 打开窗口
+            if (config_.congestion_control_ &&
+                static_cast<double>(in_flight) >= cwnd_) {
+                ++i;
+                continue;
+            }
+            pending.sent_ = true;
+            pending.first_send_ = now_seconds;
+            pending.last_send_ = now_seconds;
+            ReliablePacket packet;
+            packet.sequence_ = pending.sequence_;
+            packet.payload_ = pending.payload_;
+            out.push_back(std::move(packet));
+            ++in_flight;
             ++i;
             continue;
         }
-        if (pending.sent_ && pending.retries_ >= config_.max_retries_) {
-            pending_.erase(pending_.begin() + static_cast<std::ptrdiff_t>(i));
-            ++dropped_;
+        if (now_seconds - pending.last_send_ < config_.timeout_seconds_) {
+            ++i;
             continue;
         }
-        if (pending.sent_) {
-            ++pending.retries_;
+        if (pending.retries_ >= config_.max_retries_) {
+            pending_.erase(pending_.begin() + static_cast<std::ptrdiff_t>(i));
+            if (in_flight > 0) {
+                --in_flight;
+            }
+            ++dropped_;
+            onLoss();
+            continue;
         }
-        pending.sent_ = true;
+        // 重传不受窗口限制（窗口只约束新数据），每次超时视为一次丢包信号
+        ++pending.retries_;
+        pending.retransmitted_ = true;
         pending.last_send_ = now_seconds;
+        onLoss();
         ReliablePacket packet;
         packet.sequence_ = pending.sequence_;
         packet.payload_ = pending.payload_;
@@ -164,7 +234,12 @@ std::vector<ReliablePacket> ReliableChannel::poll(double now_seconds) {
 }
 
 std::vector<std::vector<std::byte>> ReliableChannel::receive(const ReliablePacket& packet) {
-    acknowledgeFrom(packet.ack_, packet.ack_bits_);
+    return receive(packet, polled_ ? last_poll_time_ : 0.0);
+}
+
+std::vector<std::vector<std::byte>> ReliableChannel::receive(const ReliablePacket& packet,
+                                                             double now_seconds) {
+    acknowledgeFrom(packet.ack_, packet.ack_bits_, now_seconds);
     std::vector<std::vector<std::byte>> delivered;
     if (packet.sequence_ == 0U || packet.payload_.size() > config_.max_payload_) {
         return delivered;
@@ -206,11 +281,18 @@ std::vector<std::vector<std::byte>> ReliableChannel::receive(const ReliablePacke
     return delivered;
 }
 
-void ReliableChannel::acknowledgeFrom(std::uint32_t ack, std::uint32_t ack_bits) {
+void ReliableChannel::acknowledgeFrom(std::uint32_t ack, std::uint32_t ack_bits,
+                                      double now_seconds) {
+    // 只确认已发送的包：伪造/过期 ack 不能删除尚未发送的数据
+    for (const Pending& pending : pending_) {
+        if (pending.sent_ && isAcked(pending.sequence_, ack, ack_bits)) {
+            onAcked(pending, now_seconds);
+        }
+    }
     pending_.erase(
         std::remove_if(pending_.begin(), pending_.end(),
                        [ack, ack_bits](const Pending& pending) {
-                           return isAcked(pending.sequence_, ack, ack_bits);
+                           return pending.sent_ && isAcked(pending.sequence_, ack, ack_bits);
                        }),
         pending_.end());
 }
@@ -225,6 +307,25 @@ std::size_t ReliableChannel::droppedCount() const noexcept {
 
 std::uint32_t ReliableChannel::nextSequence() const noexcept {
     return next_sequence_;
+}
+
+double ReliableChannel::congestionWindow() const noexcept {
+    return config_.congestion_control_ ? cwnd_
+                                       : static_cast<double>(config_.max_window_);
+}
+
+double ReliableChannel::smoothedRtt() const noexcept {
+    return rtt_sampled_ ? srtt_ : 0.0;
+}
+
+std::size_t ReliableChannel::inFlight() const noexcept {
+    std::size_t count = 0;
+    for (const Pending& pending : pending_) {
+        if (pending.sent_) {
+            ++count;
+        }
+    }
+    return count;
 }
 
 } // namespace ow::net
