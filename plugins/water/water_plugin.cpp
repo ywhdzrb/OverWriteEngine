@@ -17,6 +17,7 @@
 #include <glm/gtc/constants.hpp>
 
 #include <ow/gfx/material.hpp>
+#include <ow/scene/serialize.hpp>
 #include <ow/gfx/mesh_component.hpp>
 #include <ow/log.hpp>
 #include <ow/physics/world.hpp>
@@ -848,5 +849,56 @@ struct WaterModule final : ow::plugin::Module {
 
 } // namespace
 
+namespace water_plugin {
+
+void toJson(const Water& water, ow::scene::Json& json) {
+    json["spawn_center"] = {water.spawn_center_.x, water.spawn_center_.y,
+                            water.spawn_center_.z};
+    json["particles_per_axis"] = water.particles_per_axis_;
+    json["particle_spacing"] = water.particle_spacing_;
+    json["render_radius"] = water.render_radius_;
+    json["kernel_radius"] = water.kernel_radius_;
+    json["rest_density"] = water.rest_density_;
+    json["solver_iterations"] = water.solver_iterations_;
+    json["viscosity"] = water.viscosity_;
+    json["gravity"] = water.gravity_;
+    json["max_speed"] = water.max_speed_;
+    json["boundary_extent"] = water.boundary_extent_;
+    json["surface_stride"] = water.surface_stride_;
+    json["field_cells_xz"] = water.field_cells_xz_;
+    json["field_cells_y"] = water.field_cells_y_;
+    json["field_extent_xz"] = water.field_extent_xz_;
+    json["field_extent_y"] = water.field_extent_y_;
+    json["iso_threshold"] = water.iso_threshold_;
+}
+
+void fromJson(Water& water, const ow::scene::Json& json) {
+    if (json.contains("spawn_center") && json["spawn_center"].is_array() &&
+        json["spawn_center"].size() == 3) {
+        water.spawn_center_ = {json["spawn_center"][0].get<float>(),
+                               json["spawn_center"][1].get<float>(),
+                               json["spawn_center"][2].get<float>()};
+    }
+    water.particles_per_axis_ =
+        json.value("particles_per_axis", water.particles_per_axis_);
+    water.particle_spacing_ = json.value("particle_spacing", water.particle_spacing_);
+    water.render_radius_ = json.value("render_radius", water.render_radius_);
+    water.kernel_radius_ = json.value("kernel_radius", water.kernel_radius_);
+    water.rest_density_ = json.value("rest_density", water.rest_density_);
+    water.solver_iterations_ = json.value("solver_iterations", water.solver_iterations_);
+    water.viscosity_ = json.value("viscosity", water.viscosity_);
+    water.gravity_ = json.value("gravity", water.gravity_);
+    water.max_speed_ = json.value("max_speed", water.max_speed_);
+    water.boundary_extent_ = json.value("boundary_extent", water.boundary_extent_);
+    water.surface_stride_ = json.value("surface_stride", water.surface_stride_);
+    water.field_cells_xz_ = json.value("field_cells_xz", water.field_cells_xz_);
+    water.field_cells_y_ = json.value("field_cells_y", water.field_cells_y_);
+    water.field_extent_xz_ = json.value("field_extent_xz", water.field_extent_xz_);
+    water.field_extent_y_ = json.value("field_extent_y", water.field_extent_y_);
+    water.iso_threshold_ = json.value("iso_threshold", water.iso_threshold_);
+}
+
+} // namespace water_plugin
+
 OW_PLUGIN(water, WaterModule);
-OW_REGISTER_COMPONENT(water, water_plugin::Water);
+OW_REGISTER_COMPONENT_SERIALIZED(water, water_plugin::Water);

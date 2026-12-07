@@ -5,9 +5,14 @@
 #include "water_component.hpp"
 
 #include <ow/scene/scene.hpp>
+#include <ow/scene/serialize.hpp>
 
 #include <cmath>
 #include <cstdio>
+#include <filesystem>
+#include <string>
+
+#include <unistd.h>
 
 namespace {
 
@@ -120,8 +125,52 @@ int main() {
         check(indices_ok, "三角形索引应在顶点范围内");
     }
 
+    // 组件序列化：参数保存/加载（粒子由调用方 resetParticles 重建）
+    {
+        ow::scene::Scene scene;
+        const auto handle = scene.createEntity();
+        water_plugin::Water water;
+        water.spawn_center_ = {1.5f, 2.5f, -3.5f};
+        water.particles_per_axis_ = 6;
+        water.particle_spacing_ = 0.12f;
+        water.viscosity_ = 0.123f;
+        water.iso_threshold_ = 0.55f;
+        water.surface_stride_ = 3;
+        scene.getEntity(handle)->add<water_plugin::Water>(water);
+
+        const std::filesystem::path path =
+            std::filesystem::temp_directory_path() /
+            ("ow_water_serialize_" + std::to_string(::getpid()) + ".json");
+        ow::scene::saveSceneFile(scene, path.string());
+        ow::scene::Scene loaded;
+        ow::scene::loadSceneFile(loaded, path.string());
+        bool found = false;
+        loaded.forEachEntity([&](ow::life::Handle<ow::scene::Entity>,
+                                 const ow::scene::Entity& entity) {
+            const auto* restored = entity.get<water_plugin::Water>();
+            if (restored == nullptr) {
+                return;
+            }
+            found = true;
+            check(restored->spawn_center_ == glm::vec3(1.5f, 2.5f, -3.5f),
+                  "Water 序列化 spawn_center");
+            check(restored->particles_per_axis_ == 6, "Water 序列化 per_axis");
+            check(std::abs(restored->particle_spacing_ - 0.12f) < 1e-6f,
+                  "Water 序列化 particle_spacing");
+            check(std::abs(restored->viscosity_ - 0.123f) < 1e-6f,
+                  "Water 序列化 viscosity");
+            check(std::abs(restored->iso_threshold_ - 0.55f) < 1e-6f,
+                  "Water 序列化 iso_threshold");
+            check(restored->surface_stride_ == 3, "Water 序列化 surface_stride");
+            check(restored->particles_.empty(), "加载后粒子为空（等待重建）");
+        });
+        check(found, "Water 组件已恢复");
+        std::error_code error;
+        std::filesystem::remove(path, error);
+    }
+
     if (g_failures == 0) {
-        std::fprintf(stderr, "[OK] 水体插件自检全部通过（SPH/PBF）\n");
+        std::fprintf(stderr, "[OK] 水体插件自检全部通过（SPH/PBF/序列化）\n");
         return 0;
     }
     std::fprintf(stderr, "[FAIL] 共 %d 项检查失败\n", g_failures);
