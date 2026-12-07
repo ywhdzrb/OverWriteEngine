@@ -200,7 +200,17 @@ std::shared_ptr<Texture> Texture::load(rhi::Device& device, std::string_view pat
         desc.anisotropy_ = 8.0f;
         const bool compressed = image->format_ == rhi::TextureFormat::Bc7Unorm ||
                                 image->format_ == rhi::TextureFormat::Bc7Srgb;
-        if (compressed) {
+        if (image->cube_) {
+            if (compressed) {
+                throw std::runtime_error(
+                    std::format("KTX2 BC7 cube 暂不支持：{}（RHI 限制）", path));
+            }
+            // cube 只取 level 0（RHI cube 不支持 mip 链），六面数据连续
+            desc.cube_ = true;
+            desc.pixels_ = std::span<const std::byte>(image->levels_[0].data_.data(),
+                                                      image->levels_[0].data_.size());
+            desc.generateMipmaps_ = false;
+        } else if (compressed) {
             desc.mips_.reserve(image->levels_.size());
             for (const Ktx2Level& level : image->levels_) {
                 rhi::TextureMipData mip;
@@ -216,8 +226,8 @@ std::shared_ptr<Texture> Texture::load(rhi::Device& device, std::string_view pat
                                                       image->levels_[0].data_.size());
             desc.generateMipmaps_ = true;
         }
-        OW_LOG_INFO("KTX2 纹理已加载：{}（{}x{}，{} 级）", path, image->width_,
-                    image->height_, image->levels_.size());
+        OW_LOG_INFO("KTX2 纹理已加载：{}（{}x{}，{} 级{}）", path, image->width_,
+                    image->height_, image->levels_.size(), image->cube_ ? "，cube" : "");
         return std::make_shared<Texture>(device.createTexture(desc));
     }
 

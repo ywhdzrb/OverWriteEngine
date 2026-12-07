@@ -58,7 +58,7 @@ EXR：`load` 按文件魔数识别 OpenEXR，解码为线性 `Rgba16Float`（半
 
 BC7：`Texture::setCompressionEnabled(true)` 后，`Texture::create/load` 对 >=1024 的 2D 纹理自动走 `createCompressed`；也可以显式调用。BC7 块是 16 字节/4x4，完整 mip 链由 CPU 生成后通过 `TextureDesc::mips_` 上传。sRGB 颜色用 `Bc7Srgb`，法线/ORM 用 `Bc7Unorm`；BC7 编码 CPU 成本较高，建议在异步/流送阶段开启。
 
-KTX2：`load` 按扩展名识别 `.ktx2`，底层编解码在 `ow/gfx/ktx2.hpp`（`decodeKtx2`/`encodeKtx2`，纯 CPU，可独立用于离线工具）。支持 BC7（UNORM/SRGB，多 mip 直传）、RGBA8（UNORM/SRGB）、RGBA16F 的 2D 单层单面文件，无 supercompression；文件里的 vkFormat 决定线性/sRGB，此时 `load` 的 `srgb`/`normal_map` 参数被忽略。未压缩 KTX2 只取 level 0，mip 由 GPU 重新生成；KTX2 不受 `setMaxDimension` 降采样。数组/cube/3D/超压缩（Basis、Zstd）文件会被拒绝并抛 `runtime_error`。
+KTX2：`load` 按扩展名识别 `.ktx2`，底层编解码在 `ow/gfx/ktx2.hpp`（`decodeKtx2`/`encodeKtx2`，纯 CPU，可独立用于离线工具）。支持 BC7（UNORM/SRGB，多 mip 直传）、RGBA8（UNORM/SRGB）、RGBA16F 的 2D 单层文件，以及非压缩格式的 cube（faceCount=6，六面数据连续；只取 level 0，RHI cube 不支持 mip）；无 supercompression。文件里的 vkFormat 决定线性/sRGB，此时 `load` 的 `srgb`/`normal_map` 参数被忽略。未压缩 KTX2 只取 level 0，mip 由 GPU 重新生成；KTX2 不受 `setMaxDimension` 降采样。数组/3D/超压缩（Basis、Zstd）与 BC7 cube 会被拒绝并抛 `runtime_error`。
 
 ## 网格
 

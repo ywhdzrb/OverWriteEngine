@@ -256,9 +256,14 @@ std::optional<Ktx2Image> decodeKtx2(std::span<const std::byte> data) {
     if (width == 0U || height == 0U || width > kMaxDimension || height > kMaxDimension) {
         return std::nullopt;
     }
-    // 只接受 2D、单层、单面、未超压缩
-    if (depth != 0U || layer_count != 0U || face_count != 1U || supercompression != 0U) {
+    // 只接受 2D（单面或 cube）、单层、未超压缩
+    if (depth != 0U || layer_count != 0U ||
+        (face_count != 1U && face_count != 6U) || supercompression != 0U) {
         return std::nullopt;
+    }
+    const bool cube = face_count == 6U;
+    if (cube && width != height) {
+        return std::nullopt;  // 规范要求 cube 面为正方形
     }
     if (level_count == 0U || level_count > kMaxLevels) {
         return std::nullopt;
@@ -307,6 +312,7 @@ std::optional<Ktx2Image> decodeKtx2(std::span<const std::byte> data) {
     image.format_ = *format;
     image.width_ = width;
     image.height_ = height;
+    image.cube_ = cube;
     image.levels_.reserve(level_count);
     for (std::uint32_t level = 0; level < level_count; ++level) {
         const std::size_t index_offset = kHeaderSize + level * kLevelIndexSize;
@@ -314,7 +320,8 @@ std::optional<Ktx2Image> decodeKtx2(std::span<const std::byte> data) {
         const std::uint64_t byte_length = readU64(data, index_offset + 8U);
         const std::uint32_t level_width = std::max(1U, width >> level);
         const std::uint32_t level_height = std::max(1U, height >> level);
-        const std::size_t expected = levelBytes(level_width, level_height, *format);
+        const std::size_t expected =
+            levelBytes(level_width, level_height, *format) * (cube ? 6U : 1U);
         // 用减法比较避免 byte_offset + byte_length 的 uint64 回绕
         if (byte_length != expected || byte_offset < level_index_end ||
             byte_offset > data.size() || byte_length > data.size() - byte_offset) {
@@ -338,6 +345,9 @@ std::vector<std::byte> encodeKtx2(const Ktx2Image& image) {
         image.width_ > kMaxDimension || image.height_ > kMaxDimension) {
         throw std::invalid_argument("KTX2 尺寸非法");
     }
+    if (image.cube_ && image.width_ != image.height_) {
+        throw std::invalid_argument("KTX2 cube 面必须为正方形");
+    }
     // 级别数不能超过完整 mip 链
     std::size_t max_levels = 1U;
     for (std::uint32_t dimension = std::max(image.width_, image.height_); dimension > 1U;
@@ -350,6 +360,7 @@ std::vector<std::byte> encodeKtx2(const Ktx2Image& image) {
     const std::uint32_t vk_format = vkFormatFor(image.format_);
     const std::vector<std::byte> dfd = buildDfd(image.format_);
     const std::size_t level_count = image.levels_.size();
+    const std::size_t faces = image.cube_ ? 6U : 1U;
     const std::size_t data_start = alignUp(kHeaderSize + level_count * kLevelIndexSize +
                                                dfd.size(),
                                            4U);
@@ -363,8 +374,8 @@ std::vector<std::byte> encodeKtx2(const Ktx2Image& image) {
         if (ktx_level.width_ != expected_width || ktx_level.height_ != expected_height) {
             throw std::invalid_argument("KTX2 级别尺寸不连续");
         }
-        if (ktx_level.data_.size() != levelBytes(expected_width, expected_height,
-                                                 image.format_)) {
+        if (ktx_level.data_.size() !=
+            levelBytes(expected_width, expected_height, image.format_) * faces) {
             throw std::invalid_argument("KTX2 级别数据长度不符");
         }
         total = alignUp(total, blockSize(image.format_)) + ktx_level.data_.size();
@@ -391,7 +402,7 @@ std::vector<std::byte> encodeKtx2(const Ktx2Image& image) {
     writeU32(out, image.height_);
     writeU32(out, 0U);  // pixelDepth
     writeU32(out, 0U);  // layerCount
-    writeU32(out, 1U);  // faceCount
+    writeU32(out, static_cast<std::uint32_t>(faces));  // faceCount
     writeU32(out, static_cast<std::uint32_t>(level_count));
     writeU32(out, 0U);  // supercompressionScheme
     writeU32(out, static_cast<std::uint32_t>(kHeaderSize + level_count * kLevelIndexSize));

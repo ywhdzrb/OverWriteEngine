@@ -53,7 +53,8 @@ ow::gfx::Ktx2Image makeImage(ow::rhi::TextureFormat format, std::uint32_t width,
 
 bool sameImage(const ow::gfx::Ktx2Image& left, const ow::gfx::Ktx2Image& right) {
     if (left.format_ != right.format_ || left.width_ != right.width_ ||
-        left.height_ != right.height_ || left.levels_.size() != right.levels_.size()) {
+        left.height_ != right.height_ || left.cube_ != right.cube_ ||
+        left.levels_.size() != right.levels_.size()) {
         return false;
     }
     for (std::size_t index = 0; index < left.levels_.size(); ++index) {
@@ -125,6 +126,52 @@ int main() {
                       "level 0 是最大级");
             }
         }
+    }
+
+    // 1b. Cube：六面数据连续，faceCount=6
+    {
+        ow::gfx::Ktx2Image cube;
+        cube.format_ = TextureFormat::Rgba8Unorm;
+        cube.width_ = 2;
+        cube.height_ = 2;
+        cube.cube_ = true;
+        ow::gfx::Ktx2Level level;
+        level.width_ = 2;
+        level.height_ = 2;
+        level.data_.resize(2U * 2U * 4U * 6U);
+        for (std::size_t index = 0; index < level.data_.size(); ++index) {
+            level.data_[index] = std::byte{static_cast<std::uint8_t>(index & 0xFFU)};
+        }
+        cube.levels_.push_back(std::move(level));
+        const std::vector<std::byte> encoded = ow::gfx::encodeKtx2(cube);
+        check(getU32(encoded, 36U) == 6U, "cube faceCount=6");
+        const auto decoded = ow::gfx::decodeKtx2(encoded);
+        check(decoded.has_value() && decoded->cube_ && sameImage(cube, *decoded),
+              "cube 编解码往返");
+
+        // cube + mip 链
+        ow::gfx::Ktx2Image mip_cube;
+        mip_cube.format_ = TextureFormat::Rgba8Srgb;
+        mip_cube.width_ = 4;
+        mip_cube.height_ = 4;
+        mip_cube.cube_ = true;
+        for (std::uint32_t level_index = 0; level_index < 3; ++level_index) {
+            ow::gfx::Ktx2Level ktx_level;
+            ktx_level.width_ = std::max(1U, 4U >> level_index);
+            ktx_level.height_ = ktx_level.width_;
+            ktx_level.data_.resize(static_cast<std::size_t>(ktx_level.width_) *
+                                   ktx_level.height_ * 4U * 6U);
+            for (std::size_t index = 0; index < ktx_level.data_.size(); ++index) {
+                ktx_level.data_[index] =
+                    std::byte{static_cast<std::uint8_t>((index + level_index) & 0xFFU)};
+            }
+            mip_cube.levels_.push_back(std::move(ktx_level));
+        }
+        const auto mip_encoded = ow::gfx::encodeKtx2(mip_cube);
+        const auto mip_decoded = ow::gfx::decodeKtx2(mip_encoded);
+        check(mip_decoded.has_value() && mip_decoded->cube_ &&
+                  sameImage(mip_cube, *mip_decoded),
+              "cube mip 链往返");
     }
 
     // 2. 头部字段与标识符
@@ -207,10 +254,30 @@ int main() {
             putU32(bad, 32U, 1U);
             check(rejected(bad), "数组纹理拒绝");
         }
-        {
+        for (const std::uint32_t face_count : {0U, 2U, 3U, 5U, 7U}) {
             std::vector<std::byte> bad = good;
-            putU32(bad, 36U, 6U);
-            check(rejected(bad), "cube 拒绝");
+            putU32(bad, 36U, face_count);
+            check(rejected(bad), "非 1/6 faceCount 拒绝");
+        }
+        {
+            // cube 面必须正方形：构造 4x2 cube 应被拒绝
+            ow::gfx::Ktx2Image bad_cube;
+            bad_cube.format_ = TextureFormat::Rgba8Unorm;
+            bad_cube.width_ = 4;
+            bad_cube.height_ = 2;
+            bad_cube.cube_ = true;
+            ow::gfx::Ktx2Level bad_level;
+            bad_level.width_ = 4;
+            bad_level.height_ = 2;
+            bad_level.data_.resize(4U * 2U * 4U * 6U);
+            bad_cube.levels_.push_back(std::move(bad_level));
+            bool threw = false;
+            try {
+                (void)ow::gfx::encodeKtx2(bad_cube);
+            } catch (const std::invalid_argument&) {
+                threw = true;
+            }
+            check(threw, "非正方形 cube 编码拒绝");
         }
         {
             std::vector<std::byte> bad = good;

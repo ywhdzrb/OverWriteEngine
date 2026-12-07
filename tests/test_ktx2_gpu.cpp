@@ -78,7 +78,7 @@ int main() {
     gfx::Window window("OW KTX2 测试", 64, 64);
     const std::unique_ptr<rhi::Device> device = rhi::createVulkanDevice({
         .native_window_ = window.nativeHandle(),
-        .enable_validation_ = false,
+        .enable_validation_ = true,
         .sample_count_ = 1,
     });
     if (device == nullptr) {
@@ -120,6 +120,57 @@ int main() {
               "RGBA16F 读回像素一致");
     }
 
+    // RGBA8 cube：六面连续数据上传
+    {
+        gfx::Ktx2Image image;
+        image.format_ = rhi::TextureFormat::Rgba8Unorm;
+        image.width_ = 2;
+        image.height_ = 2;
+        image.cube_ = true;
+        gfx::Ktx2Level level;
+        level.width_ = 2;
+        level.height_ = 2;
+        level.data_.resize(2U * 2U * 4U * 6U);
+        for (std::size_t index = 0; index < level.data_.size(); ++index) {
+            level.data_[index] = std::byte{static_cast<std::uint8_t>(index & 0xFFU)};
+        }
+        image.levels_.push_back(std::move(level));
+        const std::filesystem::path path = writeTemp(gfx::encodeKtx2(image), "cube");
+        temp_files.push_back(path);
+        auto texture = gfx::Texture::load(*device, path.string());
+        check(texture->size().width_ == 2 && texture->size().height_ == 2,
+              "RGBA8 cube KTX2 装载");
+        std::vector<std::byte> cube_pixels;
+        device->readTexture(texture->rhiTexture(), cube_pixels);
+        check(cube_pixels.size() == image.levels_[0].data_.size() &&
+                  std::equal(cube_pixels.begin(), cube_pixels.end(),
+                             image.levels_[0].data_.begin()),
+              "cube 六面读回一致");
+    }
+
+    // BC7 cube：容器可解码，RHI 不支持压缩 cube → Texture::load 拒绝
+    {
+        gfx::Ktx2Image image;
+        image.format_ = rhi::TextureFormat::Bc7Unorm;
+        image.width_ = 4;
+        image.height_ = 4;
+        image.cube_ = true;
+        gfx::Ktx2Level level;
+        level.width_ = 4;
+        level.height_ = 4;
+        level.data_.resize(16U * 6U);
+        image.levels_.push_back(std::move(level));
+        const std::filesystem::path path = writeTemp(gfx::encodeKtx2(image), "bc7cube");
+        temp_files.push_back(path);
+        bool threw = false;
+        try {
+            (void)gfx::Texture::load(*device, path.string());
+        } catch (const std::runtime_error&) {
+            threw = true;
+        }
+        check(threw, "BC7 cube 装载被拒绝");
+    }
+
     // BC7 多 mip：只验证装载成功与尺寸（readTexture 不支持压缩格式）
     {
         const gfx::Ktx2Image image = makeImage(rhi::TextureFormat::Bc7Unorm, 8, 8, 4);
@@ -150,8 +201,10 @@ int main() {
         std::filesystem::remove(path, error);
     }
 
+    check(device->validationErrorCount() == 0, "KTX2 GPU 无验证错误");
+
     if (g_failures == 0) {
-        std::printf("[OK] KTX2 GPU：RGBA8/RGBA16F 读回一致、BC7 装载、畸形拒绝\n");
+        std::printf("[OK] KTX2 GPU：RGBA8/RGBA16F 读回一致、BC7/cube 装载、畸形拒绝\n");
         return 0;
     }
     std::printf("[FAIL] 共 %d 项失败\n", g_failures);
