@@ -6,12 +6,16 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <cctype>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
+#include <filesystem>
 #include <format>
+#include <fstream>
 #include <mutex>
+#include <optional>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -19,6 +23,7 @@
 #include <bc7enc.h>
 
 #include "ow/gfx/image_decode.hpp"
+#include "ow/gfx/ktx2.hpp"
 #include "ow/log.hpp"
 
 namespace ow::gfx {
@@ -160,6 +165,62 @@ Texture::~Texture() = default;
 
 std::shared_ptr<Texture> Texture::load(rhi::Device& device, std::string_view path, bool srgb,
                                        bool normal_map) {
+    // KTX2 自带格式语义（BC7/RGBA8 的线性或 sRGB 由文件 vkFormat 决定），
+    // 不套用调用方的 srgb/normal_map 参数。
+    std::string extension = std::filesystem::path(path).extension().string();
+    std::transform(extension.begin(), extension.end(), extension.begin(),
+                   [](unsigned char character) {
+                       return static_cast<char>(std::tolower(character));
+                   });
+    if (extension == ".ktx2") {
+        std::ifstream stream{std::string(path), std::ios::binary};
+        if (!stream) {
+            throw std::runtime_error(std::format("KTX2 文件打开失败：{}", path));
+        }
+        stream.seekg(0, std::ios::end);
+        const std::streampos end = stream.tellg();
+        if (end <= 0) {
+            throw std::runtime_error(std::format("KTX2 文件为空：{}", path));
+        }
+        stream.seekg(0, std::ios::beg);
+        std::vector<std::byte> bytes(static_cast<std::size_t>(end));
+        stream.read(reinterpret_cast<char*>(bytes.data()),
+                    static_cast<std::streamsize>(bytes.size()));
+        if (!stream) {
+            throw std::runtime_error(std::format("KTX2 读取失败：{}", path));
+        }
+        const std::optional<Ktx2Image> image = decodeKtx2(bytes);
+        if (!image.has_value()) {
+            throw std::runtime_error(
+                std::format("KTX2 解码失败：{}（格式不支持或文件损坏）", path));
+        }
+        rhi::TextureDesc desc{};
+        desc.size_ = {image->width_, image->height_};
+        desc.format_ = image->format_;
+        desc.anisotropy_ = 8.0f;
+        const bool compressed = image->format_ == rhi::TextureFormat::Bc7Unorm ||
+                                image->format_ == rhi::TextureFormat::Bc7Srgb;
+        if (compressed) {
+            desc.mips_.reserve(image->levels_.size());
+            for (const Ktx2Level& level : image->levels_) {
+                rhi::TextureMipData mip;
+                mip.size_ = {level.width_, level.height_};
+                mip.pixels_ = std::span<const std::byte>(level.data_.data(),
+                                                         level.data_.size());
+                desc.mips_.push_back(mip);
+            }
+            desc.generateMipmaps_ = false;
+        } else {
+            // 未压缩 KTX2 只取 level 0；mip 链由 GPU 生成（格式不支持 blit 时退回单级）
+            desc.pixels_ = std::span<const std::byte>(image->levels_[0].data_.data(),
+                                                      image->levels_[0].data_.size());
+            desc.generateMipmaps_ = true;
+        }
+        OW_LOG_INFO("KTX2 纹理已加载：{}（{}x{}，{} 级）", path, image->width_,
+                    image->height_, image->levels_.size());
+        return std::make_shared<Texture>(device.createTexture(desc));
+    }
+
     const std::shared_ptr<ModelImage> image = loadImageFile(path, normal_map);
     if (image == nullptr) {
         throw std::runtime_error(

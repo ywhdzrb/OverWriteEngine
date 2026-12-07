@@ -12,6 +12,7 @@
 #include "ow/gfx/gi_pass.hpp"
 #include "ow/gfx/gi_temporal.hpp"
 #include "ow/gfx/hot_assets.hpp"
+#include "ow/gfx/ktx2.hpp"
 #include "ow/gfx/material.hpp"
 #include "ow/gfx/mesh.hpp"
 #include "ow/gfx/mesh_batcher.hpp"

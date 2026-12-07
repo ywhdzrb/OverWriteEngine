@@ -132,6 +132,7 @@ add_library(ow_engine STATIC
     src/gfx/mesh_component.cpp
     src/gfx/texture.cpp
     src/gfx/image_decode.cpp
+    src/gfx/ktx2.cpp
     src/gfx/particles.cpp
     src/gfx/taa.cpp
     src/gfx/ssr.cpp
@@ -644,6 +645,16 @@ if(BUILD_TESTING)
         OW_SHADER_DIR="${OW_SHADER_DIR}"
     )
     ow_test(test_transparent_sort test_transparent_sort)
+
+    add_executable(test_ktx2 tests/test_ktx2.cpp)
+    target_link_libraries(test_ktx2 PRIVATE ow_engine)
+    target_compile_options(test_ktx2 PRIVATE ${OW_WARNINGS})
+    ow_test(test_ktx2 test_ktx2)
+
+    add_executable(test_ktx2_gpu tests/test_ktx2_gpu.cpp)
+    target_link_libraries(test_ktx2_gpu PRIVATE ow_engine)
+    target_compile_options(test_ktx2_gpu PRIVATE ${OW_WARNINGS})
+    ow_test(test_ktx2_gpu test_ktx2_gpu)
 
     add_executable(test_terrain_collision tests/test_terrain_collision.cpp)
     target_link_libraries(test_terrain_collision PRIVATE ow_engine)
