@@ -23,6 +23,12 @@ find_package(SDL3 REQUIRED CONFIG)
 find_package(glm REQUIRED)
 find_package(ZLIB REQUIRED)
 # Zstd：KTX2 超压缩读取（可选；缺失时 KTX2 Zstd 文件被拒绝）
+# WebKitGTK：WebView 插件（可选；缺失时插件不构建）
+find_package(PkgConfig QUIET)
+if(PkgConfig_FOUND)
+    pkg_check_modules(WEBKIT2GTK QUIET IMPORTED_TARGET webkit2gtk-4.1)
+endif()
+
 find_library(ZSTD_LIBRARY NAMES zstd)
 find_path(ZSTD_INCLUDE_DIR NAMES zstd.h)
 if(ZSTD_LIBRARY AND ZSTD_INCLUDE_DIR)
@@ -326,6 +332,13 @@ ow_add_plugin(ow_plugin_vehicle
 ow_add_plugin(ow_plugin_buoyancy
     SOURCES plugins/physics_buoyancy/buoyancy_plugin.cpp
     INCLUDE_DIRS plugins/physics_buoyancy)
+
+if(WEBKIT2GTK_FOUND)
+    ow_add_plugin(ow_plugin_webview
+        SOURCES plugins/webview/webview.cpp
+        INCLUDE_DIRS plugins/webview
+        DEPENDS PkgConfig::WEBKIT2GTK)
+endif()
 
 # 渲染风格插件：PBR（写实）与 NPR（Toon）材质预设 + 光照基线
 ow_add_plugin(ow_plugin_render_pbr
@@ -1199,6 +1212,14 @@ if(BUILD_TESTING)
     target_link_libraries(test_terrain_import PRIVATE ow_engine)
     target_compile_options(test_terrain_import PRIVATE ${OW_WARNINGS})
     ow_test(test_terrain_import test_terrain_import)
+
+    if(WEBKIT2GTK_FOUND)
+        add_executable(test_webview tests/test_webview.cpp)
+        target_link_libraries(test_webview PRIVATE
+            ow_engine ow_plugin_webview PkgConfig::WEBKIT2GTK)
+        target_compile_options(test_webview PRIVATE ${OW_WARNINGS})
+        ow_test(test_webview test_webview)
+    endif()
 
     add_executable(test_physics_buoyancy tests/test_physics_buoyancy.cpp)
     target_link_libraries(test_physics_buoyancy PRIVATE ow_engine ow_plugin_buoyancy)

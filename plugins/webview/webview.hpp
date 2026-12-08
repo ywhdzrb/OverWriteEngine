@@ -1,0 +1,57 @@
+// WebView 插件：WebKitGTK 离屏渲染到引擎纹理。
+// 依赖系统 webkit2gtk-4.1（GTK3）；未找到时插件不构建。
+//
+// 线程模型：构造时启动共享 GTK 线程，WebKit 全部操作在该线程；
+// update() 在主线程把最新快照上传到 RHI 纹理。多个 WebView 共享同一 GTK 线程。
+// 限制：默认 10fps 快照刷新；只提供点击注入，键盘/IME 未接入。
+
+#pragma once
+
+#include <cstdint>
+#include <memory>
+#include <string>
+#include <string_view>
+
+#include <ow/gfx/texture.hpp>
+#include <ow/rhi/rhi.hpp>
+
+namespace webview {
+
+class WebView {
+public:
+    // 宽高为逻辑像素；纹理实际按此尺寸创建，快照缩放对齐。
+    WebView(ow::rhi::Device& device, std::uint32_t width, std::uint32_t height);
+    ~WebView();
+    WebView(const WebView&) = delete;
+    WebView& operator=(const WebView&) = delete;
+    WebView(WebView&&) = delete;
+    WebView& operator=(WebView&&) = delete;
+
+    // GTK/WebKit 是否可用（无显示环境时为 false）。
+    [[nodiscard]] bool available() const noexcept;
+
+    // 加载 URL（http/https/file/data）或 HTML 字符串；在 GTK 线程执行。
+    bool loadUrl(std::string_view url);
+    bool loadHtml(std::string html, std::string_view base_uri = "about:blank");
+
+    // 主线程每帧调用：有新快照时上传纹理（内部等待 GPU 空闲）。
+    void update();
+
+    // 注入一次点击（CSS 像素坐标）：elementFromPoint(x,y).click()
+    void click(float x, float y);
+
+    // 快照刷新间隔（毫秒，默认 100）
+    void setRefreshInterval(std::uint32_t milliseconds);
+
+    [[nodiscard]] std::shared_ptr<ow::gfx::Texture> texture() const noexcept;
+    [[nodiscard]] bool ready() const noexcept;
+    [[nodiscard]] std::uint64_t frameCount() const noexcept;
+    [[nodiscard]] std::string lastError() const;
+    [[nodiscard]] ow::rhi::Extent2D size() const noexcept;
+
+private:
+    struct Impl;
+    std::unique_ptr<Impl> impl_;
+};
+
+} // namespace webview
