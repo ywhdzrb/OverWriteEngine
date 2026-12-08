@@ -178,7 +178,7 @@ int main() {
               "3D 读回一致");
     }
 
-    // BC7 3D：Texture::load 拒绝
+    // BC7 3D：depth 层连续，支持 mip 链
     {
         gfx::Ktx2Image image;
         image.format_ = rhi::TextureFormat::Bc7Unorm;
@@ -186,21 +186,19 @@ int main() {
         image.height_ = 4;
         image.volume_ = true;
         image.depth_ = 4;
-        gfx::Ktx2Level level;
-        level.width_ = 4;
-        level.height_ = 4;
-        level.depth_ = 4;
-        level.data_.resize(16U * 4U);
-        image.levels_.push_back(std::move(level));
+        for (std::uint32_t level_index = 0; level_index < 3; ++level_index) {
+            gfx::Ktx2Level level;
+            level.width_ = std::max(1U, 4U >> level_index);
+            level.height_ = level.width_;
+            level.depth_ = std::max(1U, 4U >> level_index);
+            level.data_.resize(16U * level.depth_);
+            image.levels_.push_back(std::move(level));
+        }
         const std::filesystem::path path = writeTemp(gfx::encodeKtx2(image), "bc7volume");
         temp_files.push_back(path);
-        bool threw = false;
-        try {
-            (void)gfx::Texture::load(*device, path.string());
-        } catch (const std::runtime_error&) {
-            threw = true;
-        }
-        check(threw, "BC7 3D 装载被拒绝");
+        auto texture = gfx::Texture::load(*device, path.string());
+        check(texture->size().width_ == 4 && texture->size().height_ == 4,
+              "BC7 3D KTX2 多级装载");
     }
 
     // BC7 cube：六面数据连续，支持 mip 链

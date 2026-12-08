@@ -219,16 +219,24 @@ std::shared_ptr<Texture> Texture::load(rhi::Device& device, std::string_view pat
                 desc.generateMipmaps_ = false;
             }
         } else if (image->volume_) {
-            if (compressed) {
-                throw std::runtime_error(
-                    std::format("KTX2 BC7 3D 暂不支持：{}（RHI 限制）", path));
-            }
-            // 3D 只取 level 0，depth 层数据连续
             desc.volume_ = true;
             desc.depth_ = image->depth_;
-            desc.pixels_ = std::span<const std::byte>(image->levels_[0].data_.data(),
-                                                      image->levels_[0].data_.size());
-            desc.generateMipmaps_ = false;
+            if (compressed) {
+                // BC7 3D：每级 depth 层连续，走 mips_ 上传
+                desc.mips_.reserve(image->levels_.size());
+                for (const Ktx2Level& level : image->levels_) {
+                    rhi::TextureMipData mip;
+                    mip.size_ = {level.width_, level.height_};
+                    mip.pixels_ = std::span<const std::byte>(level.data_.data(),
+                                                             level.data_.size());
+                    desc.mips_.push_back(mip);
+                }
+            } else {
+                // 未压缩 3D 只取 level 0
+                desc.pixels_ = std::span<const std::byte>(image->levels_[0].data_.data(),
+                                                          image->levels_[0].data_.size());
+                desc.generateMipmaps_ = false;
+            }
         } else if (compressed) {
             desc.mips_.reserve(image->levels_.size());
             for (const Ktx2Level& level : image->levels_) {

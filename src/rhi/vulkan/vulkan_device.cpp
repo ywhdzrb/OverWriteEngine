@@ -412,8 +412,8 @@ public:
         storage_ = desc.storage_;
         depth_ = volume_ ? (desc.depth_ > 0 ? desc.depth_ : 1U) : 1U;
         if (compressed) {
-            if (volume_ || desc.mips_.empty()) {
-                throw std::runtime_error("BC7 纹理要求提供 2D mip 链");
+            if (desc.mips_.empty()) {
+                throw std::runtime_error("BC7 纹理要求提供显式 mip 链");
             }
             const std::size_t face_count = cube_ ? 6U : 1U;
             for (std::size_t level = 0; level < desc.mips_.size(); ++level) {
@@ -421,9 +421,14 @@ public:
                 const Extent2D expected{
                     std::max(1U, desc.size_.width_ >> level),
                     std::max(1U, desc.size_.height_ >> level)};
+                const std::size_t mip_depth =
+                    volume_ ? static_cast<std::size_t>(
+                                  std::max(1U, depth_ >> level))
+                            : 1U;
                 if (mip.size_.width_ != expected.width_ ||
                     mip.size_.height_ != expected.height_ ||
-                    mip.pixels_.size() < compressedLayerBytes(mip.size_) * face_count) {
+                    mip.pixels_.size() <
+                        compressedLayerBytes(mip.size_) * face_count * mip_depth) {
                     throw std::runtime_error("BC7 mip 尺寸或数据长度非法");
                 }
             }
@@ -790,8 +795,12 @@ private:
         try {
             const std::size_t face_count = cube_ ? 6U : 1U;
             for (std::size_t level = 0; level < mips.size(); ++level) {
+                const std::size_t mip_depth =
+                    volume_ ? static_cast<std::size_t>(
+                                  std::max(1U, depth_ >> level))
+                            : 1U;
                 const std::size_t bytes =
-                    compressedLayerBytes(mips[level].size_) * face_count;
+                    compressedLayerBytes(mips[level].size_) * face_count * mip_depth;
                 staging[level] = createRawBuffer(
                     context_, bytes, VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
                     VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT |
@@ -815,8 +824,12 @@ private:
                     region.imageSubresource = {
                         VK_IMAGE_ASPECT_COLOR_BIT, static_cast<std::uint32_t>(level), 0,
                         static_cast<std::uint32_t>(face_count)};
+                    const std::size_t region_depth =
+                        volume_ ? static_cast<std::size_t>(std::max(1U, depth_ >> level))
+                                : 1U;
                     region.imageExtent = {mips[level].size_.width_,
-                                          mips[level].size_.height_, 1};
+                                          mips[level].size_.height_,
+                                          static_cast<std::uint32_t>(region_depth)};
                     vkCmdCopyBufferToImage(commands, staging[level].buffer_, image_,
                                            VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1,
                                            &region);
