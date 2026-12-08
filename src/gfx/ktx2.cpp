@@ -7,7 +7,12 @@
 #include <algorithm>
 #include <array>
 #include <cstring>
+#include <new>
 #include <stdexcept>
+
+#ifdef OW_HAVE_ZSTD
+#include <zstd.h>
+#endif
 
 namespace ow::gfx {
 namespace {
@@ -204,7 +209,8 @@ std::vector<std::byte> buildDfd(rhi::TextureFormat format) {
 }
 
 // 校验 DFD 与 vkFormat 一致，防止把 A 格式的数据当 B 格式采样。
-bool dfdMatches(std::span<const std::byte> dfd, rhi::TextureFormat format) {
+bool dfdMatches(std::span<const std::byte> dfd, rhi::TextureFormat format,
+                bool supercompressed) {
     if (dfd.size() < 4U + 24U) {
         return false;
     }
@@ -222,8 +228,12 @@ bool dfdMatches(std::span<const std::byte> dfd, rhi::TextureFormat format) {
     const std::uint8_t expected_model = isBc7(format) ? kDfdModelBc7 : kDfdModelRgbSda;
     const std::uint8_t expected_transfer =
         isSrgb(format) ? kDfdTransferSrgb : kDfdTransferLinear;
-    return color_model == expected_model && transfer == expected_transfer &&
-           bytes_plane == static_cast<std::uint8_t>(blockSize(format));
+    const bool plane_ok =
+        supercompressed
+            ? (bytes_plane == 0U ||
+               bytes_plane == static_cast<std::uint8_t>(blockSize(format)))
+            : bytes_plane == static_cast<std::uint8_t>(blockSize(format));
+    return color_model == expected_model && transfer == expected_transfer && plane_ok;
 }
 
 std::size_t alignUp(std::size_t value, std::size_t alignment) {
@@ -256,11 +266,17 @@ std::optional<Ktx2Image> decodeKtx2(std::span<const std::byte> data) {
     if (width == 0U || height == 0U || width > kMaxDimension || height > kMaxDimension) {
         return std::nullopt;
     }
-    // 只接受 2D（单面/数组/cube）或 3D、未超压缩
+    // 只接受 2D（单面/数组/cube）或 3D、无超压缩或 Zstd
     if ((layer_count != 0U && (face_count != 1U || depth != 0U)) ||
-        (face_count != 1U && face_count != 6U) || supercompression != 0U) {
+        (face_count != 1U && face_count != 6U) ||
+        (supercompression != 0U && supercompression != 2U)) {
         return std::nullopt;
     }
+#ifndef OW_HAVE_ZSTD
+    if (supercompression == 2U) {
+        return std::nullopt;  // 构建时未链接 Zstd
+    }
+#endif
     const bool cube = face_count == 6U;
     const bool array = layer_count != 0U;
     if (cube && depth != 0U) {
@@ -291,7 +307,7 @@ std::optional<Ktx2Image> decodeKtx2(std::span<const std::byte> data) {
         return std::nullopt;
     }
     const std::uint32_t dfd_offset = readU32(data, 48U);
-    // 无超压缩时 SGD 必须为空
+    // 无超压缩或 Zstd 时 SGD 必须为空
     const std::uint32_t dfd_length = readU32(data, 52U);
     const std::uint32_t kvd_offset = readU32(data, 56U);
     const std::uint32_t kvd_length = readU32(data, 60U);
@@ -304,7 +320,8 @@ std::optional<Ktx2Image> decodeKtx2(std::span<const std::byte> data) {
         static_cast<std::uint64_t>(dfd_offset) + dfd_length > data.size()) {
         return std::nullopt;
     }
-    if (!dfdMatches(data.subspan(dfd_offset, dfd_length), *format)) {
+    if (!dfdMatches(data.subspan(dfd_offset, dfd_length), *format,
+                    supercompression != 0U)) {
         return std::nullopt;
     }
     if (kvd_length == 0U && kvd_offset != 0U) {
@@ -330,6 +347,8 @@ std::optional<Ktx2Image> decodeKtx2(std::span<const std::byte> data) {
         const std::size_t index_offset = kHeaderSize + level * kLevelIndexSize;
         const std::uint64_t byte_offset = readU64(data, index_offset);
         const std::uint64_t byte_length = readU64(data, index_offset + 8U);
+        [[maybe_unused]] const std::uint64_t uncompressed_length =
+            readU64(data, index_offset + 16U);
         const std::uint32_t level_width = std::max(1U, width >> level);
         const std::uint32_t level_height = std::max(1U, height >> level);
         const std::uint32_t level_depth = volume ? std::max(1U, depth >> level) : 1U;
@@ -337,16 +356,47 @@ std::optional<Ktx2Image> decodeKtx2(std::span<const std::byte> data) {
                                      (cube ? 6U : 1U) * level_depth *
                                      (array ? layer_count : 1U);
         // 用减法比较避免 byte_offset + byte_length 的 uint64 回绕
-        if (byte_length != expected || byte_offset < level_index_end ||
-            byte_offset > data.size() || byte_length > data.size() - byte_offset) {
+        if (byte_offset < level_index_end || byte_offset > data.size() ||
+            byte_length > data.size() - byte_offset) {
             return std::nullopt;
         }
         Ktx2Level ktx_level;
         ktx_level.width_ = level_width;
         ktx_level.height_ = level_height;
         ktx_level.depth_ = level_depth;
-        ktx_level.data_.assign(data.begin() + static_cast<std::ptrdiff_t>(byte_offset),
-                               data.begin() + static_cast<std::ptrdiff_t>(byte_offset + byte_length));
+        if (supercompression == 0U) {
+            if (byte_length != expected) {
+                return std::nullopt;
+            }
+            ktx_level.data_.assign(
+                data.begin() + static_cast<std::ptrdiff_t>(byte_offset),
+                data.begin() + static_cast<std::ptrdiff_t>(byte_offset + byte_length));
+        } else {
+#ifdef OW_HAVE_ZSTD
+            if (uncompressed_length != expected) {
+                return std::nullopt;
+            }
+            // 恶意头可声明超大解压尺寸：限制单级上限并兜底分配失败
+            constexpr std::size_t kMaxLevelBytes = 512ULL * 1024ULL * 1024ULL;
+            if (expected > kMaxLevelBytes) {
+                return std::nullopt;
+            }
+            try {
+                ktx_level.data_.resize(expected);
+            } catch (const std::bad_alloc&) {
+                return std::nullopt;
+            }
+            const std::size_t result = ZSTD_decompress(
+                ktx_level.data_.data(), expected,
+                data.data() + static_cast<std::ptrdiff_t>(byte_offset),
+                static_cast<std::size_t>(byte_length));
+            if (ZSTD_isError(result) || result != expected) {
+                return std::nullopt;
+            }
+#else
+            return std::nullopt;
+#endif
+        }
         image.levels_.push_back(std::move(ktx_level));
     }
     return image;

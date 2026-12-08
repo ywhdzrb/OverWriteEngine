@@ -22,6 +22,12 @@ find_package(Vulkan REQUIRED)
 find_package(SDL3 REQUIRED CONFIG)
 find_package(glm REQUIRED)
 find_package(ZLIB REQUIRED)
+# Zstd：KTX2 超压缩读取（可选；缺失时 KTX2 Zstd 文件被拒绝）
+find_library(ZSTD_LIBRARY NAMES zstd)
+find_path(ZSTD_INCLUDE_DIR NAMES zstd.h)
+if(ZSTD_LIBRARY AND ZSTD_INCLUDE_DIR)
+    set(OW_HAVE_ZSTD ON)
+endif()
 
 # Jolt Physics（vendored 源码，v5.6.0；仅保留 Jolt/ 与 Build/）
 # 关闭 -Werror、LTO 与 GPU compute 后端，避免污染主工程构建配置
@@ -161,6 +167,11 @@ add_library(ow_engine STATIC
     src/gfx/camera.cpp
     src/debug/overlay.cpp
 )
+if(OW_HAVE_ZSTD)
+    target_compile_definitions(ow_engine PRIVATE OW_HAVE_ZSTD)
+    target_include_directories(ow_engine PRIVATE ${ZSTD_INCLUDE_DIR})
+    target_link_libraries(ow_engine PRIVATE ${ZSTD_LIBRARY})
+endif()
 target_include_directories(ow_engine
     PUBLIC include
     PUBLIC third_party
@@ -689,6 +700,11 @@ if(BUILD_TESTING)
     add_executable(test_ktx2 tests/test_ktx2.cpp)
     target_link_libraries(test_ktx2 PRIVATE ow_engine)
     target_compile_options(test_ktx2 PRIVATE ${OW_WARNINGS})
+    if(OW_HAVE_ZSTD)
+        target_compile_definitions(test_ktx2 PRIVATE OW_HAVE_ZSTD)
+        target_include_directories(test_ktx2 PRIVATE ${ZSTD_INCLUDE_DIR})
+        target_link_libraries(test_ktx2 PRIVATE ${ZSTD_LIBRARY})
+    endif()
     ow_test(test_ktx2 test_ktx2)
 
     add_executable(test_ktx2_gpu tests/test_ktx2_gpu.cpp)

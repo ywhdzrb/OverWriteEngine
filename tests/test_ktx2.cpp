@@ -8,6 +8,10 @@
 #include <cstring>
 #include <limits>
 #include <stdexcept>
+
+#ifdef OW_HAVE_ZSTD
+#include <zstd.h>
+#endif
 #include <vector>
 
 namespace {
@@ -92,6 +96,64 @@ std::uint32_t getU32(const std::vector<std::byte>& data, std::size_t offset) {
     }
     return value;
 }
+
+std::uint64_t getU64(const std::vector<std::byte>& data, std::size_t offset) {
+    std::uint64_t value = 0;
+    for (int index = 0; index < 8; ++index) {
+        value |= std::to_integer<std::uint64_t>(
+                     data[offset + static_cast<std::size_t>(index)])
+                 << (index * 8);
+    }
+    return value;
+}
+
+#ifdef OW_HAVE_ZSTD
+// 把 encodeKtx2 的无压缩输出改造成 Zstd 超压缩文件：每级独立帧，
+// 头部/level index/DFD 原样保留，DFD bytesPlane 保持 blockSize（读取端两种都接受）。
+std::vector<std::byte> toZstdKtx2(const std::vector<std::byte>& plain) {
+    const std::uint32_t level_count = getU32(plain, 40U);
+    struct LevelSpan {
+        std::uint32_t level_;
+        std::uint64_t offset_;
+        std::uint64_t length_;
+    };
+    std::vector<LevelSpan> levels;
+    std::uint64_t first_offset = UINT64_MAX;
+    for (std::uint32_t level = 0; level < level_count; ++level) {
+        const std::size_t index_offset = 80U + static_cast<std::size_t>(level) * 24U;
+        const std::uint64_t byte_offset = getU64(plain, index_offset);
+        const std::uint64_t byte_length = getU64(plain, index_offset + 8U);
+        levels.push_back({level, byte_offset, byte_length});
+        first_offset = std::min(first_offset, byte_offset);
+    }
+    // KTX2 规定级图像按最小级→最大级排列；encodeKtx2 也是这个顺序
+    std::sort(levels.begin(), levels.end(),
+              [](const LevelSpan& a, const LevelSpan& b) { return a.offset_ < b.offset_; });
+    const auto data_start = static_cast<std::size_t>(first_offset);
+    std::vector<std::byte> result(plain.begin(),
+                                  plain.begin() + static_cast<std::ptrdiff_t>(data_start));
+    putU32(result, 44U, 2U);
+    result.reserve(plain.size());
+    for (const LevelSpan& span : levels) {
+        const std::size_t index_offset = 80U + static_cast<std::size_t>(span.level_) * 24U;
+        const std::size_t compressed_capacity = ZSTD_compressBound(span.length_);
+        std::vector<std::byte> compressed(compressed_capacity);
+        const std::size_t compressed_size = ZSTD_compress(
+            compressed.data(), compressed.size(),
+            plain.data() + static_cast<std::ptrdiff_t>(span.offset_),
+            static_cast<std::size_t>(span.length_), 3);
+        if (ZSTD_isError(compressed_size)) {
+            return {};
+        }
+        compressed.resize(compressed_size);
+        putU64(result, index_offset, result.size());
+        putU64(result, index_offset + 8U, compressed_size);
+        putU64(result, index_offset + 16U, span.length_);
+        result.insert(result.end(), compressed.begin(), compressed.end());
+    }
+    return result;
+}
+#endif
 
 } // namespace
 
@@ -291,6 +353,107 @@ int main() {
         }
         check(threw, "数组 + cube 编码拒绝");
     }
+
+    // 1f. Zstd 超压缩读取（scheme=2，每级独立帧）
+#ifdef OW_HAVE_ZSTD
+    {
+        struct ZstdCase {
+            const char* name;
+            Ktx2Image image;
+        };
+        std::vector<ZstdCase> cases;
+        cases.push_back({"RGBA8 2D", makeImage(TextureFormat::Rgba8Unorm, 2, 2, 1)});
+        cases.push_back({"RGBA8 多级", makeImage(TextureFormat::Rgba8Srgb, 8, 8, 4)});
+        cases.push_back({"RGBA16F 多级", makeImage(TextureFormat::Rgba16Float, 4, 4, 3)});
+        cases.push_back({"BC7 多级", makeImage(TextureFormat::Bc7Srgb, 8, 8, 4)});
+
+        Ktx2Image cube;
+        cube.format_ = TextureFormat::Rgba8Srgb;
+        cube.width_ = 4;
+        cube.height_ = 4;
+        cube.cube_ = true;
+        for (std::uint32_t level_index = 0; level_index < 3; ++level_index) {
+            ow::gfx::Ktx2Level level;
+            level.width_ = std::max(1U, 4U >> level_index);
+            level.height_ = level.width_;
+            level.data_.resize(static_cast<std::size_t>(level.width_) * level.height_ *
+                               4U * 6U);
+            for (std::size_t index = 0; index < level.data_.size(); ++index) {
+                level.data_[index] =
+                    std::byte{static_cast<std::uint8_t>((index + level_index * 5U) & 0xFFU)};
+            }
+            cube.levels_.push_back(std::move(level));
+        }
+        cases.push_back({"cube 多级", std::move(cube)});
+
+        Ktx2Image volume;
+        volume.format_ = TextureFormat::Rgba8Unorm;
+        volume.width_ = 4;
+        volume.height_ = 4;
+        volume.volume_ = true;
+        volume.depth_ = 4;
+        for (std::uint32_t level_index = 0; level_index < 3; ++level_index) {
+            ow::gfx::Ktx2Level level;
+            level.width_ = std::max(1U, 4U >> level_index);
+            level.height_ = level.width_;
+            level.depth_ = std::max(1U, 4U >> level_index);
+            level.data_.resize(static_cast<std::size_t>(level.width_) * level.height_ *
+                               level.depth_ * 4U);
+            for (std::size_t index = 0; index < level.data_.size(); ++index) {
+                level.data_[index] =
+                    std::byte{static_cast<std::uint8_t>((index + level_index * 9U) & 0xFFU)};
+            }
+            volume.levels_.push_back(std::move(level));
+        }
+        cases.push_back({"3D 多级", std::move(volume)});
+
+        Ktx2Image array;
+        array.format_ = TextureFormat::Rgba8Srgb;
+        array.width_ = 2;
+        array.height_ = 2;
+        array.layers_ = 3;
+        for (std::uint32_t level_index = 0; level_index < 2; ++level_index) {
+            ow::gfx::Ktx2Level level;
+            level.width_ = std::max(1U, 2U >> level_index);
+            level.height_ = level.width_;
+            level.data_.resize(static_cast<std::size_t>(level.width_) * level.height_ *
+                               4U * 3U);
+            for (std::size_t index = 0; index < level.data_.size(); ++index) {
+                level.data_[index] =
+                    std::byte{static_cast<std::uint8_t>((index + level_index * 3U) & 0xFFU)};
+            }
+            array.levels_.push_back(std::move(level));
+        }
+        cases.push_back({"2D 数组多级", std::move(array)});
+
+        for (const ZstdCase& test : cases) {
+            const std::vector<std::byte> plain = ow::gfx::encodeKtx2(test.image);
+            const std::vector<std::byte> zstd_file = toZstdKtx2(plain);
+            check(!zstd_file.empty(), test.name);
+            const auto decoded = ow::gfx::decodeKtx2(zstd_file);
+            check(decoded.has_value() && sameImage(test.image, *decoded), test.name);
+        }
+
+        // 压缩帧损坏 / 解压长度不符
+        const std::vector<std::byte> plain =
+            ow::gfx::encodeKtx2(makeImage(TextureFormat::Rgba8Unorm, 2, 2, 1));
+        const std::vector<std::byte> zstd_file = toZstdKtx2(plain);
+        const std::size_t data_start = static_cast<std::size_t>(getU64(plain, 80U));
+        std::vector<std::byte> bad = zstd_file;
+        bad[data_start] ^= std::byte{0xFF};
+        check(!ow::gfx::decodeKtx2(bad).has_value(), "Zstd 损坏数据拒绝");
+
+        std::vector<std::byte> wrong_length = zstd_file;
+        putU64(wrong_length, 96U, getU64(plain, 96U) + 4U);
+        check(!ow::gfx::decodeKtx2(wrong_length).has_value(), "Zstd 解压长度不符拒绝");
+
+        // 恶意头：超大 layerCount + 对应解压长度触发 512MB 上限，不抛 bad_alloc
+        std::vector<std::byte> oversized = zstd_file;
+        putU32(oversized, 32U, 0xFFFFFFFFU);
+        putU64(oversized, 96U, 16ULL * 0xFFFFFFFFULL);
+        check(!ow::gfx::decodeKtx2(oversized).has_value(), "Zstd 超大层数拒绝");
+    }
+#endif
 
     // 2. 头部字段与标识符
     {
