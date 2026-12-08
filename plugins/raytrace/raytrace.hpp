@@ -1,6 +1,8 @@
 // CPU 路径追踪插件：场景三角形 BVH + 渐进累积，输出 RGBA8 纹理。
 // 用途：离线预览/截图/低帧率反射光照验证；不参与主渲染管线。
 // 限制：只取 MeshComponent/submeshes 的基础色（不采样贴图），不处理蒙皮/粒子/透明。
+// 生命周期：纹理与内部 RHI 资源必须早于 Device 销毁；render/build 由单线程调用，
+// 不得与彼此并发（render 内部已自带多线程）。
 
 #pragma once
 

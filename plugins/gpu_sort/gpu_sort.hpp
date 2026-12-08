@@ -1,5 +1,7 @@
 // GPU 深度排序插件：计算着色器 bitonic sort（≤1024 元素）。
 // 用途：透明物体/粒子的 GPU 端深度键排序原语；不直接接入 Renderer。
+// 生命周期：RHI 资源必须早于 Device 销毁；record 后需 waitIdle 再 readback，
+// record/readback 不得并发；sort 内部自行 beginFrame，不能在已录制帧内调用。
 
 #pragma once
 
