@@ -201,15 +201,23 @@ std::shared_ptr<Texture> Texture::load(rhi::Device& device, std::string_view pat
         const bool compressed = image->format_ == rhi::TextureFormat::Bc7Unorm ||
                                 image->format_ == rhi::TextureFormat::Bc7Srgb;
         if (image->cube_) {
-            if (compressed) {
-                throw std::runtime_error(
-                    std::format("KTX2 BC7 cube 暂不支持：{}（RHI 限制）", path));
-            }
-            // cube 只取 level 0（RHI cube 不支持 mip 链），六面数据连续
             desc.cube_ = true;
-            desc.pixels_ = std::span<const std::byte>(image->levels_[0].data_.data(),
-                                                      image->levels_[0].data_.size());
-            desc.generateMipmaps_ = false;
+            if (compressed) {
+                // BC7 cube：每级数据六面连续，直接走 mips_ 上传
+                desc.mips_.reserve(image->levels_.size());
+                for (const Ktx2Level& level : image->levels_) {
+                    rhi::TextureMipData mip;
+                    mip.size_ = {level.width_, level.height_};
+                    mip.pixels_ = std::span<const std::byte>(level.data_.data(),
+                                                             level.data_.size());
+                    desc.mips_.push_back(mip);
+                }
+            } else {
+                // 未压缩 cube 只取 level 0（RHI cube 不支持 mip 链），六面数据连续
+                desc.pixels_ = std::span<const std::byte>(image->levels_[0].data_.data(),
+                                                          image->levels_[0].data_.size());
+                desc.generateMipmaps_ = false;
+            }
         } else if (image->volume_) {
             if (compressed) {
                 throw std::runtime_error(

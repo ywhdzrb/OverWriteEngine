@@ -130,7 +130,7 @@ struct TextureDesc {
     // 生成完整 mip 链（棋盘地面等大纹理需要，否则远处闪烁）
     bool generateMipmaps_ = true;
     // cube 纹理：6 层（pixels 为 6 层连续数据，长度 = 6×宽×高×像素字节）。
-    // cube 暂不支持 mip 链（generateMipmaps_ 被忽略）。
+    // 未压缩 cube 不支持 mip 链（generateMipmaps_ 被忽略）；BC7 cube 可用 mips_ 显示上传多级。
     bool cube_ = false;
     // storage image：允许计算着色器写入（布局 GENERAL，可同时被采样）
     bool storage_ = false;

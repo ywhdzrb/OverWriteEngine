@@ -236,7 +236,7 @@ void transitionImageLayout(VkCommandBuffer commands, VkImage image, VkImageAspec
                            std::uint32_t mip_level, VkImageLayout old_layout,
                            VkImageLayout new_layout, VkAccessFlags src_access,
                            VkAccessFlags dst_access, VkPipelineStageFlags src_stage,
-                           VkPipelineStageFlags dst_stage) {
+                           VkPipelineStageFlags dst_stage, std::uint32_t layer_count = 1U) {
     VkImageMemoryBarrier barrier{};
     barrier.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER;
     barrier.oldLayout = old_layout;
@@ -248,7 +248,7 @@ void transitionImageLayout(VkCommandBuffer commands, VkImage image, VkImageAspec
     barrier.subresourceRange.baseMipLevel = mip_level;
     barrier.subresourceRange.levelCount = 1;
     barrier.subresourceRange.baseArrayLayer = 0;
-    barrier.subresourceRange.layerCount = 1;
+    barrier.subresourceRange.layerCount = layer_count;
     barrier.srcAccessMask = src_access;
     barrier.dstAccessMask = dst_access;
     vkCmdPipelineBarrier(commands, src_stage, dst_stage, 0, 0, nullptr, 0, nullptr, 1, &barrier);
@@ -412,9 +412,10 @@ public:
         storage_ = desc.storage_;
         depth_ = volume_ ? (desc.depth_ > 0 ? desc.depth_ : 1U) : 1U;
         if (compressed) {
-            if (cube_ || volume_ || desc.mips_.empty()) {
+            if (volume_ || desc.mips_.empty()) {
                 throw std::runtime_error("BC7 纹理要求提供 2D mip 链");
             }
+            const std::size_t face_count = cube_ ? 6U : 1U;
             for (std::size_t level = 0; level < desc.mips_.size(); ++level) {
                 const TextureMipData& mip = desc.mips_[level];
                 const Extent2D expected{
@@ -422,7 +423,7 @@ public:
                     std::max(1U, desc.size_.height_ >> level)};
                 if (mip.size_.width_ != expected.width_ ||
                     mip.size_.height_ != expected.height_ ||
-                    mip.pixels_.size() < compressedLayerBytes(mip.size_)) {
+                    mip.pixels_.size() < compressedLayerBytes(mip.size_) * face_count) {
                     throw std::runtime_error("BC7 mip 尺寸或数据长度非法");
                 }
             }
@@ -683,10 +684,13 @@ private:
                            (storage_ ? static_cast<VkImageUsageFlags>(
                                            VK_IMAGE_USAGE_STORAGE_BIT)
                                      : static_cast<VkImageUsageFlags>(0)) |
-                           // cube 由 captureEnvironmentProbe 逐面渲染，需要颜色附件
-                           (cube_ ? static_cast<VkImageUsageFlags>(
-                                        VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT)
-                                  : static_cast<VkImageUsageFlags>(0));
+                           // cube 由 captureEnvironmentProbe 逐面渲染，需要颜色附件；
+                           // BC7 不支持颜色附件，仅作为采样 cube 使用
+                           (cube_ && format_ != VK_FORMAT_BC7_UNORM_BLOCK &&
+                                    format_ != VK_FORMAT_BC7_SRGB_BLOCK
+                                ? static_cast<VkImageUsageFlags>(
+                                      VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT)
+                                : static_cast<VkImageUsageFlags>(0));
         image_info.samples = VK_SAMPLE_COUNT_1_BIT;
         image_info.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
         requireSuccess(vkCreateImage(context_.device(), &image_info, nullptr, &image_), "纹理创建");
@@ -784,8 +788,10 @@ private:
     void uploadMips(const std::vector<TextureMipData>& mips) {
         std::vector<RawBuffer> staging(mips.size());
         try {
+            const std::size_t face_count = cube_ ? 6U : 1U;
             for (std::size_t level = 0; level < mips.size(); ++level) {
-                const std::size_t bytes = compressedLayerBytes(mips[level].size_);
+                const std::size_t bytes =
+                    compressedLayerBytes(mips[level].size_) * face_count;
                 staging[level] = createRawBuffer(
                     context_, bytes, VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
                     VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT |
@@ -804,10 +810,11 @@ private:
                         static_cast<std::uint32_t>(level), VK_IMAGE_LAYOUT_UNDEFINED,
                         VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 0,
                         VK_ACCESS_TRANSFER_WRITE_BIT, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT,
-                        VK_PIPELINE_STAGE_TRANSFER_BIT);
+                        VK_PIPELINE_STAGE_TRANSFER_BIT, face_count);
                     VkBufferImageCopy region{};
-                    region.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT,
-                                               static_cast<std::uint32_t>(level), 0, 1};
+                    region.imageSubresource = {
+                        VK_IMAGE_ASPECT_COLOR_BIT, static_cast<std::uint32_t>(level), 0,
+                        static_cast<std::uint32_t>(face_count)};
                     region.imageExtent = {mips[level].size_.width_,
                                           mips[level].size_.height_, 1};
                     vkCmdCopyBufferToImage(commands, staging[level].buffer_, image_,
@@ -821,7 +828,7 @@ private:
                         VK_ACCESS_TRANSFER_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT,
                         VK_PIPELINE_STAGE_TRANSFER_BIT,
                         VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT |
-                            VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT);
+                            VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, face_count);
                 }
             });
         } catch (...) {
