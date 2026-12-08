@@ -270,7 +270,8 @@ foreach(shader_file shaders/object.vert shaders/object.frag shaders/skinned.vert
         shaders/gi_world_voxel.comp shaders/gi_world_store.comp
         shaders/prefilter_cube.frag shaders/bc7_preview.frag shaders/billboard.vert
         shaders/particle.vert shaders/particle.frag shaders/taa.frag shaders/ssr.frag
-        shaders/velocity.vert shaders/velocity.frag shaders/velocity_skinned.vert)
+        shaders/velocity.vert shaders/velocity.frag shaders/velocity_skinned.vert
+        shaders/gpu_sort.comp)
     get_filename_component(shader_name ${shader_file} NAME)
     set(spirv_file ${OW_SHADER_DIR}/${shader_name}.spv)
     add_custom_command(
@@ -343,6 +344,10 @@ endif()
 ow_add_plugin(ow_plugin_raytrace
     SOURCES plugins/raytrace/raytrace.cpp
     INCLUDE_DIRS plugins/raytrace)
+
+ow_add_plugin(ow_plugin_gpu_sort
+    SOURCES plugins/gpu_sort/gpu_sort.cpp
+    INCLUDE_DIRS plugins/gpu_sort)
 
 # 渲染风格插件：PBR（写实）与 NPR（Toon）材质预设 + 光照基线
 ow_add_plugin(ow_plugin_render_pbr
@@ -1216,6 +1221,11 @@ if(BUILD_TESTING)
     target_link_libraries(test_terrain_import PRIVATE ow_engine)
     target_compile_options(test_terrain_import PRIVATE ${OW_WARNINGS})
     ow_test(test_terrain_import test_terrain_import)
+
+    add_executable(test_gpu_sort tests/test_gpu_sort.cpp)
+    target_link_libraries(test_gpu_sort PRIVATE ow_engine ow_plugin_gpu_sort)
+    target_compile_options(test_gpu_sort PRIVATE ${OW_WARNINGS})
+    ow_test(test_gpu_sort test_gpu_sort)
 
     add_executable(test_raytrace tests/test_raytrace.cpp)
     target_link_libraries(test_raytrace PRIVATE ow_engine ow_plugin_raytrace)

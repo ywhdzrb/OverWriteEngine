@@ -1,0 +1,50 @@
+#version 450
+// GPU 深度键排序：单 workgroup 内 bitonic sort（≤1024 元素）。
+// items.x = 可排序的深度键，items.y = 原始索引。
+
+layout(local_size_x = 256) in;
+
+layout(std430, set = 0, binding = 0) buffer Items {
+    uvec2 items[];
+} item_buffer;
+
+layout(push_constant) uniform PushConstants {
+    uint count;       // 补零后的 2 的幂
+    uint descending;  // 0 = near→far（升序），1 = far→near（降序）
+} pc;
+
+shared uvec2 tile[1024];
+
+void main() {
+    const uint n = min(pc.count, 1024u);
+    for (uint index = gl_LocalInvocationID.x; index < n; index += gl_WorkGroupSize.x) {
+        tile[index] = item_buffer.items[index];
+    }
+    barrier();
+
+    // 标准 bitonic 网络；每级全部线程处理 n/256 个元素后统一 barrier
+    for (uint size = 2u; size <= n; size <<= 1u) {
+        for (uint stride = size >> 1u; stride > 0u; stride >>= 1u) {
+            for (uint index = gl_LocalInvocationID.x; index < n;
+                 index += gl_WorkGroupSize.x) {
+                const uint partner = index ^ stride;
+                if (partner > index) {
+                    const bool ascending = ((index & size) == 0u) != (pc.descending != 0u);
+                    const bool greater = (tile[index].x > tile[partner].x) ||
+                                         (tile[index].x == tile[partner].x &&
+                                          tile[index].y > tile[partner].y);
+                    if ((greater && ascending) || (!greater && !ascending)) {
+                        const uvec2 temporary = tile[index];
+                        tile[index] = tile[partner];
+                        tile[partner] = temporary;
+                    }
+                }
+            }
+            barrier();
+        }
+    }
+
+    for (uint index = gl_LocalInvocationID.x; index < n; index += gl_WorkGroupSize.x) {
+        item_buffer.items[index] = tile[index];
+    }
+}

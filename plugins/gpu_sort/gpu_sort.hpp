@@ -1,0 +1,49 @@
+// GPU 深度排序插件：计算着色器 bitonic sort（≤1024 元素）。
+// 用途：透明物体/粒子的 GPU 端深度键排序原语；不直接接入 Renderer。
+
+#pragma once
+
+#include <cstdint>
+#include <memory>
+#include <span>
+#include <vector>
+
+#include <ow/rhi/rhi.hpp>
+
+namespace gpu_sort {
+
+class DepthSorter {
+public:
+    // capacity 向上取整到 2 的幂，最大 1024。
+    explicit DepthSorter(ow::rhi::Device& device, std::uint32_t capacity = 1024);
+    ~DepthSorter();
+    DepthSorter(const DepthSorter&) = delete;
+    DepthSorter& operator=(const DepthSorter&) = delete;
+    DepthSorter(DepthSorter&&) = delete;
+    DepthSorter& operator=(DepthSorter&&) = delete;
+
+    // 在已录制的帧内排序（不读回）。depth 数量不得超过 capacity。
+    // descending = true 表示 far→near。
+    bool record(ow::rhi::CommandList& commands, std::span<const float> depths,
+                bool descending);
+
+    // 同步排序（内部 beginFrame/endFrame + waitIdle），用于离线/测试。
+    bool sort(std::span<const float> depths, bool descending,
+              std::vector<std::uint32_t>& out_indices);
+
+    // 读取最近一次 record 的结果（调用前需确保 GPU 已完成并 waitIdle）。
+    // 返回原始索引，已剔除补零项。
+    bool readback(ow::rhi::Device& device, std::vector<std::uint32_t>& out_indices) const;
+
+    [[nodiscard]] std::uint32_t capacity() const noexcept;
+    [[nodiscard]] std::uint32_t lastCount() const noexcept;
+
+private:
+    ow::rhi::Device* device_ = nullptr;
+    std::unique_ptr<ow::rhi::Buffer> buffer_;
+    std::unique_ptr<ow::rhi::Pipeline> pipeline_;
+    std::uint32_t capacity_ = 0;
+    std::uint32_t last_count_ = 0;
+};
+
+} // namespace gpu_sort
