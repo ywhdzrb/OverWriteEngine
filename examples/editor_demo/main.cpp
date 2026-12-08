@@ -588,6 +588,27 @@ int main(int argc, char** argv) {
                         select_only(handle);
                     }
                 }
+                // 拖拽设置父级：把实体列表项拖到另一项上
+                if (ImGui::BeginDragDropSource()) {
+                    ImGui::SetDragDropPayload("OW_ENTITY", &handle, sizeof(handle));
+                    ImGui::Text("设置为 #%u 的子级", handle.index);
+                    ImGui::EndDragDropSource();
+                }
+                if (ImGui::BeginDragDropTarget()) {
+                    if (const ImGuiPayload* payload =
+                            ImGui::AcceptDragDropPayload("OW_ENTITY")) {
+                        const auto dragged =
+                            *static_cast<const ow::life::Handle<ow::scene::Entity>*>(
+                                payload->Data);
+                        if (scene.setParent(dragged, handle)) {
+                            status = std::format("实体 #{} 的父级设为 #{}", dragged.index,
+                                                 handle.index);
+                        } else {
+                            status = "无法设置父级（自指/成环/无效）";
+                        }
+                    }
+                    ImGui::EndDragDropTarget();
+                }
             });
             ImGui::EndChild();
             ImGui::BeginGroup();
