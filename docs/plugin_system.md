@@ -171,7 +171,7 @@ host.stop();  // 析构时也会尽力 stop
 
 - `tests/test_plugin`：注册表（名称序、重名拒绝、registeredNames）、生命周期（顺序/逆序/幂等 start）、onStart 异常不触发 onStop
 - `examples/plugins/hello_plugin` 链入测试可执行，验证"链接即安装"链路与 Context 访问
-- 内置插件各有测试：`test_physics_plugin`、`test_water_plugin`、`test_physics_extensions`、`test_water_interaction`、`test_physics_ragdoll`、`test_physics_fracture`、`test_physics_vehicle`、`test_physics_buoyancy`、`test_webview`
+- 内置插件各有测试：`test_physics_plugin`、`test_water_plugin`、`test_physics_extensions`、`test_water_interaction`、`test_physics_ragdoll`、`test_physics_fracture`、`test_physics_vehicle`、`test_physics_buoyancy`、`test_webview`、`test_raytrace`
 - `tests/test_render_styles` 验证 render_pbr / render_npr 的像素输出
 - ctest 全绿；重名 WARN 与 hello 生命周期日志在测试输出可见
 
@@ -184,5 +184,5 @@ host.stop();  // 析构时也会尽力 stop
 1. `include/ow/plugin/plugin.hpp`（Context/Module/Registry/PluginHost/OW_PLUGIN）+ `src/plugin/registry.cpp`
 2. `examples/plugins/hello_plugin/`
 3. `tests/test_plugin.cpp`（含双 TU 重名 fixture）
-4. 内置插件目录：`plugins/{physics,physics_joints,physics_sensor,physics_character,physics_ragdoll,physics_fracture,physics_vehicle,physics_buoyancy,webview,spin,water,render_pbr,render_npr}`
+4. 内置插件目录：`plugins/{physics,physics_joints,physics_sensor,physics_character,physics_ragdoll,physics_fracture,physics_vehicle,physics_buoyancy,webview,raytrace,spin,water,render_pbr,render_npr}`
 5. CMake 安装（OBJECT 库链接到示例）与 ctest 验证

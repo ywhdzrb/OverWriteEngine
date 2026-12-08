@@ -340,6 +340,10 @@ if(WEBKIT2GTK_FOUND)
         DEPENDS PkgConfig::WEBKIT2GTK)
 endif()
 
+ow_add_plugin(ow_plugin_raytrace
+    SOURCES plugins/raytrace/raytrace.cpp
+    INCLUDE_DIRS plugins/raytrace)
+
 # 渲染风格插件：PBR（写实）与 NPR（Toon）材质预设 + 光照基线
 ow_add_plugin(ow_plugin_render_pbr
     SOURCES plugins/render_pbr/render_pbr.cpp
@@ -1212,6 +1216,11 @@ if(BUILD_TESTING)
     target_link_libraries(test_terrain_import PRIVATE ow_engine)
     target_compile_options(test_terrain_import PRIVATE ${OW_WARNINGS})
     ow_test(test_terrain_import test_terrain_import)
+
+    add_executable(test_raytrace tests/test_raytrace.cpp)
+    target_link_libraries(test_raytrace PRIVATE ow_engine ow_plugin_raytrace)
+    target_compile_options(test_raytrace PRIVATE ${OW_WARNINGS})
+    ow_test(test_raytrace test_raytrace)
 
     if(WEBKIT2GTK_FOUND)
         add_executable(test_webview tests/test_webview.cpp)
