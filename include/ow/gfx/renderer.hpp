@@ -73,8 +73,9 @@ public:
 
     // 渲染屏幕空间速度缓冲（Rgba16Float，RG = 当前帧 UV - 上一帧 UV，A = 覆盖掩码），
     // 供 TAA 运动矢量。在场景 pass 之前调用（内部 beginPass/endPass，不嵌套，每帧一次）；
-    // 只绘制可见的不透明 MeshComponent（实例化对象逐实体；只画 mesh_/基础 LOD 网格），
-    // 蒙皮/透明不写入，TAA 对这些像素回退到相机重投影。
+    // 绘制可见的不透明 MeshComponent（实例化对象逐实体；只画 mesh_/基础 LOD 网格）
+    // 与 SkinnedMeshComponent（当前骨架近似，关节缓冲高槽位 32..63）；
+    // 透明物体不写入，TAA 对其回退到相机重投影。
     void renderVelocity(rhi::CommandList& commands, rhi::RenderTarget& target,
                         const scene::Scene& scene, const Camera& camera);
 
@@ -704,6 +705,7 @@ private:
     std::unique_ptr<rhi::Pipeline> particle_pipeline_;
     // 速度缓冲：当前/上一帧模型矩阵差，输出 UV 空间运动矢量
     std::unique_ptr<rhi::Pipeline> velocity_pipeline_;
+    std::unique_ptr<rhi::Pipeline> velocity_skinned_pipeline_;
     glm::mat4 previous_view_projection_{1.0f};
     bool has_previous_view_projection_ = false;
     // 键 = 实体句柄 (generation << 32 | index)：槽位复用不会产生假历史

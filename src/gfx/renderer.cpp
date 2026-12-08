@@ -1359,6 +1359,89 @@ void Renderer::renderVelocity(rhi::CommandList& commands, rhi::RenderTarget& tar
         commands.drawIndexed(component->mesh_->indexCount());
         current_models.insert_or_assign(key, model);
     });
+    // 蒙皮速度：用当前骨架近似（无骨骼历史），模型/相机运动可正确重投影。
+    // bindJointBuffer 固定绑定场景关节缓冲，速度蒙皮使用其高槽位区（32..63），
+    // 与场景 pass 的槽位（0..31）隔离，避免帧内互相覆盖。
+    if (velocity_skinned_pipeline_ != nullptr) {
+        std::uint32_t skinned_slot = kSkinnedSlots / 2U;
+        scene.forEachEntity([&](life::Handle<scene::Entity> handle,
+                                const scene::Entity& entity) {
+            if (!entity.visible()) {
+                return;
+            }
+            const auto* skinned = entity.get<SkinnedMeshComponent>();
+            if (skinned == nullptr || skinned->mesh_ == nullptr ||
+                skinned->model_ == nullptr) {
+                return;
+            }
+            const Material* material = skinned->material_ != nullptr
+                                           ? skinned->material_.get()
+                                           : &default_material_;
+            if (material->transparent()) {
+                return;
+            }
+            if (skinned_slot >= kSkinnedSlots) {
+                return;
+            }
+            const std::vector<SkeletalSkin>& skins = skinned->model_->skins_;
+            const anim::Skeleton& skeleton =
+                skins.empty()
+                    ? skinned->model_->skeleton_
+                    : skins[std::min<std::size_t>(skinned->skin_index_,
+                                                  skins.size() - 1U)]
+                          .skeleton_;
+            if (skeleton.boneCount() > kMaxJoints) {
+                return;
+            }
+            const anim::Pose* pose = nullptr;
+            if (skinned->pose_override_ != nullptr) {
+                pose = skinned->pose_override_;
+            } else if (skinned->animator_ != nullptr) {
+                pose = &skinned->animator_->pose();
+            } else {
+                if (skinned->rest_pose_.boneCount() != skeleton.boneCount() ||
+                    skinned->rest_pose_skin_ != skinned->skin_index_) {
+                    skinned->rest_pose_.resize(skeleton.boneCount());
+                    for (std::size_t bone = 0; bone < skeleton.boneCount(); ++bone) {
+                        const anim::Bone& rest = skeleton.bone(bone);
+                        skinned->rest_pose_.translation(bone) = rest.rest_translation_;
+                        skinned->rest_pose_.rotation(bone) = rest.rest_rotation_;
+                        skinned->rest_pose_.scale(bone) = rest.rest_scale_;
+                    }
+                    skinned->rest_pose_skin_ = skinned->skin_index_;
+                }
+                pose = &skinned->rest_pose_;
+            }
+            if (!anim::computeSkinningMatrices(skeleton, *pose, joint_scratch_)) {
+                return;
+            }
+            skinned_joint_buffers_[device_.frameSlot()]->updateRange(
+                std::as_bytes(std::span(joint_scratch_)), skinned_slot * kJointSlotBytes);
+            const glm::mat4 model = scene.worldMatrix(handle);
+            const std::uint64_t key =
+                (static_cast<std::uint64_t>(handle.generation) << 32U) |
+                static_cast<std::uint64_t>(handle.index);
+            const auto found = previous_models_.find(key);
+            const glm::mat4 previous =
+                found != previous_models_.end() ? found->second : model;
+            struct VelocityPush {
+                glm::mat4 current_;
+                glm::mat4 previous_;
+            };
+            const VelocityPush push{model, previous};
+            commands.bindPipeline(*velocity_skinned_pipeline_);
+            commands.bindUniformBuffer(*frame_uniforms_[device_.frameSlot()]);
+            commands.pushConstants(&push, static_cast<std::uint32_t>(sizeof(push)));
+            commands.bindVertexBuffer(skinned->mesh_->vertexBuffer());
+            commands.bindIndexBuffer(skinned->mesh_->indexBuffer());
+            commands.bindJointBuffer(*skinned_joint_buffers_[device_.frameSlot()],
+                                     skinned_slot * kJointSlotBytes);
+            commands.drawIndexed(skinned->mesh_->indexCount());
+            current_models.insert_or_assign(key, model);
+            ++skinned_slot;
+        });
+    }
+
     commands.endPass();
     // 只保留本帧仍在绘制的组件，销毁/隐藏的实体不留下陈旧速度
     previous_models_ = std::move(current_models);
@@ -2389,18 +2472,25 @@ void Renderer::drawSkinnedItems(rhi::CommandList& commands, RendererStats& stats
         }
         commands.bindJointBuffer(*skinned_joint_buffers_[device_.frameSlot()],
                                  group.slot_ * kJointSlotBytes);
-        const PushConstants push = makePushConstants(material, glm::mat4(1.0f));
-        commands.pushConstants(&push, static_cast<std::uint32_t>(sizeof(push)));
         bindMaterialTextures(commands, material);
         if (instantiate) {
+            // 实例化：模型矩阵由实例缓冲提供，push 的 model 保持单位阵
+            const PushConstants push = makePushConstants(material, glm::mat4(1.0f));
+            commands.pushConstants(&push, static_cast<std::uint32_t>(sizeof(push)));
             commands.drawIndexedInstanced(group.mesh_->indexCount(),
                                           static_cast<std::uint32_t>(group.items_.size()));
+            ++stats.draw_calls_;
             stats.opaque_ += static_cast<std::uint32_t>(group.items_.size());
         } else {
-            commands.drawIndexed(group.mesh_->indexCount());
-            ++stats.opaque_;
+            // 非实例化：每个实体推送自己的模型矩阵（此前误用单位阵，单实例蒙皮全部画在原点）
+            for (const SkinnedDrawItem* item : group.items_) {
+                const PushConstants push = makePushConstants(material, item->model_);
+                commands.pushConstants(&push, static_cast<std::uint32_t>(sizeof(push)));
+                commands.drawIndexed(group.mesh_->indexCount());
+                ++stats.draw_calls_;
+                ++stats.opaque_;
+            }
         }
-        ++stats.draw_calls_;
     }
 }
 
@@ -3821,6 +3911,24 @@ void Renderer::createPipelines(rhi::Device& device, std::string_view shader_dir)
         skinned_instanced_double_ =
             device.createPipeline(make_skinned_instanced_desc(false, false));
         ensureSkinnedInstanceCapacity(kInstanceCapacityInitial);
+
+        // 蒙皮速度管线：skinned 顶点布局 + 当前/上一帧模型矩阵
+        const std::vector<std::byte> velocity_skinned_vertex =
+            readBinaryFile(std::format("{}/velocity_skinned.vert.spv", shader_dir));
+        const std::vector<std::byte> velocity_fragment =
+            readBinaryFile(std::format("{}/velocity.frag.spv", shader_dir));
+        rhi::PipelineDesc desc{};
+        desc.vertexShader_ = velocity_skinned_vertex;
+        desc.fragmentShader_ = velocity_fragment;
+        desc.vertexLayout_ = {.stride_ = static_cast<std::uint32_t>(sizeof(SkinnedVertex)),
+                              .attributes_ = skinned_attributes};
+        desc.depthTest_ = false;
+        desc.depthWrite_ = false;
+        desc.cullBack_ = true;
+        desc.pushConstantSize_ = static_cast<std::uint32_t>(sizeof(glm::mat4) * 2U);
+        desc.uniformBuffer_ = true;
+        desc.color_format_ = rhi::RenderTargetFormat::Rgba16Float;
+        velocity_skinned_pipeline_ = device.createPipeline(desc);
     }
 
     // 实例化：顶点属性 binding 0，实例模型矩阵 4 列走 binding 1（PER_INSTANCE）

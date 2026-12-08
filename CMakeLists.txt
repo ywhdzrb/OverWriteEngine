@@ -253,7 +253,7 @@ foreach(shader_file shaders/object.vert shaders/object.frag shaders/skinned.vert
         shaders/gi_world_voxel.comp shaders/gi_world_store.comp
         shaders/prefilter_cube.frag shaders/bc7_preview.frag shaders/billboard.vert
         shaders/particle.vert shaders/particle.frag shaders/taa.frag shaders/ssr.frag
-        shaders/velocity.vert shaders/velocity.frag)
+        shaders/velocity.vert shaders/velocity.frag shaders/velocity_skinned.vert)
     get_filename_component(shader_name ${shader_file} NAME)
     set(spirv_file ${OW_SHADER_DIR}/${shader_name}.spv)
     add_custom_command(
@@ -612,6 +612,15 @@ if(BUILD_TESTING)
         OW_SHADER_DIR="${OW_SHADER_DIR}"
     )
     ow_test(test_taa test_taa)
+
+    add_executable(test_taa_motion_skinned tests/test_taa_motion_skinned.cpp)
+    target_link_libraries(test_taa_motion_skinned PRIVATE ow_engine)
+    target_compile_options(test_taa_motion_skinned PRIVATE ${OW_WARNINGS})
+    target_compile_definitions(test_taa_motion_skinned PRIVATE
+        OW_ASSET_DIR="${CMAKE_CURRENT_SOURCE_DIR}/examples/assets"
+        OW_SHADER_DIR="${OW_SHADER_DIR}"
+    )
+    ow_test(test_taa_motion_skinned test_taa_motion_skinned)
 
     add_executable(test_taa_motion tests/test_taa_motion.cpp)
     target_link_libraries(test_taa_motion PRIVATE ow_engine)
