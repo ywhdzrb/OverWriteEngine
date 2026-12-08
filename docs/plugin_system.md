@@ -184,5 +184,5 @@ host.stop();  // 析构时也会尽力 stop
 1. `include/ow/plugin/plugin.hpp`（Context/Module/Registry/PluginHost/OW_PLUGIN）+ `src/plugin/registry.cpp`
 2. `examples/plugins/hello_plugin/`
 3. `tests/test_plugin.cpp`（含双 TU 重名 fixture）
-4. 内置插件目录：`plugins/{physics,physics_joints,physics_sensor,physics_character,physics_ragdoll,physics_fracture,physics_vehicle,physics_buoyancy,webview,raytrace,spin,water,render_pbr,render_npr}`
+4. 内置插件目录：`plugins/{physics,physics_joints,physics_sensor,physics_character,physics_ragdoll,physics_fracture,physics_vehicle,physics_buoyancy,webview,raytrace,gpu_sort,nav_grid,spin,water,render_pbr,render_npr}`
 5. CMake 安装（OBJECT 库链接到示例）与 ctest 验证
