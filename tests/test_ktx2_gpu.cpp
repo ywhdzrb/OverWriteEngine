@@ -222,6 +222,48 @@ int main() {
               "BC7 cube KTX2 多级装载");
     }
 
+    // RGBA8 2D 数组：layers 层连续上传
+    {
+        gfx::Ktx2Image image;
+        image.format_ = rhi::TextureFormat::Rgba8Unorm;
+        image.width_ = 2;
+        image.height_ = 2;
+        image.layers_ = 3;
+        gfx::Ktx2Level level;
+        level.width_ = 2;
+        level.height_ = 2;
+        level.data_.resize(2U * 2U * 4U * 3U);
+        image.levels_.push_back(std::move(level));
+        const std::filesystem::path path = writeTemp(gfx::encodeKtx2(image), "array");
+        temp_files.push_back(path);
+        auto texture = gfx::Texture::load(*device, path.string());
+        check(texture->size().width_ == 2 && texture->size().height_ == 2,
+              "RGBA8 数组 KTX2 装载");
+    }
+
+    // BC7 数组：Texture::load 拒绝
+    {
+        gfx::Ktx2Image image;
+        image.format_ = rhi::TextureFormat::Bc7Unorm;
+        image.width_ = 4;
+        image.height_ = 4;
+        image.layers_ = 2;
+        gfx::Ktx2Level level;
+        level.width_ = 4;
+        level.height_ = 4;
+        level.data_.resize(16U * 2U);
+        image.levels_.push_back(std::move(level));
+        const std::filesystem::path path = writeTemp(gfx::encodeKtx2(image), "bc7array");
+        temp_files.push_back(path);
+        bool threw = false;
+        try {
+            (void)gfx::Texture::load(*device, path.string());
+        } catch (const std::runtime_error&) {
+            threw = true;
+        }
+        check(threw, "BC7 数组装载被拒绝");
+    }
+
     // BC7 多 mip：只验证装载成功与尺寸（readTexture 不支持压缩格式）
     {
         const gfx::Ktx2Image image = makeImage(rhi::TextureFormat::Bc7Unorm, 8, 8, 4);

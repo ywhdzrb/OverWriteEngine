@@ -138,6 +138,9 @@ struct TextureDesc {
     // depth_ > 1 也自动视为 3D。
     bool volume_ = false;
     std::uint32_t depth_ = 1;
+    // 2D 数组纹理：layers_ > 1 时创建 layerCount 层（pixels 为 layers 层连续数据）。
+    // 与 cube_/volume_ 互斥；数组暂不支持 mip 链（generateMipmaps_ 被忽略）。
+    std::uint32_t layers_ = 1;
     // 采样器状态：默认 repeat；纹理图集/预过滤环境需要 clamp 防止跨层采样
     SamplerAddressMode address_u_ = SamplerAddressMode::Repeat;
     SamplerAddressMode address_v_ = SamplerAddressMode::Repeat;

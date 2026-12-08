@@ -411,7 +411,15 @@ public:
         volume_ = desc.volume_ || desc.depth_ > 1;
         storage_ = desc.storage_;
         depth_ = volume_ ? (desc.depth_ > 0 ? desc.depth_ : 1U) : 1U;
+        layers_ = cube_ ? 6U : std::max(desc.layers_, 1U);
+        const bool array = !cube_ && !volume_ && desc.layers_ > 1U;
+        if (volume_ && desc.layers_ > 1U) {
+            throw std::runtime_error("纹理不能同时是 3D 与数组");
+        }
         if (compressed) {
+            if (!cube_ && !volume_ && desc.layers_ > 1U) {
+                throw std::runtime_error("压缩格式不支持数组纹理");
+            }
             if (desc.mips_.empty()) {
                 throw std::runtime_error("BC7 纹理要求提供显式 mip 链");
             }
@@ -436,7 +444,7 @@ public:
             const std::size_t layer_bytes =
                 static_cast<std::size_t>(desc.size_.width_) *
                 static_cast<std::size_t>(desc.size_.height_) * pixel_bytes_;
-            const std::size_t expected = layer_bytes * (cube_ ? 6U : 1U) * depth_;
+            const std::size_t expected = layer_bytes * layers_ * depth_;
             if (!desc.pixels_.empty() && desc.pixels_.size() < expected) {
                 throw std::runtime_error("纹理像素数据长度不足");
             }
@@ -456,7 +464,10 @@ public:
         mip_levels_ = desc.mips_.empty()
                           ? 1U
                           : static_cast<std::uint32_t>(desc.mips_.size());
-        if (desc.mips_.empty() && desc.generateMipmaps_ && !volume_) {
+        if (array) {
+            mip_levels_ = 1;  // 数组暂不支持 mip 链（blit 需逐层处理）
+        }
+        if (desc.mips_.empty() && desc.generateMipmaps_ && !volume_ && !array) {
             const std::uint32_t max_dimension = std::max(desc.size_.width_, desc.size_.height_);
             mip_levels_ = static_cast<std::uint32_t>(std::floor(std::log2(max_dimension))) + 1;
             // 浮点格式不一定支持 blit（mipmap 生成），不支持时退回单级
@@ -677,7 +688,7 @@ private:
         image_info.imageType = volume_ ? VK_IMAGE_TYPE_3D : VK_IMAGE_TYPE_2D;
         image_info.extent = {size.width_, size.height_, depth_};
         image_info.mipLevels = mip_levels;
-        image_info.arrayLayers = cube_ ? 6U : 1U;
+        image_info.arrayLayers = layers_;
         image_info.flags = cube_ ? static_cast<VkImageCreateFlags>(
                                       VK_IMAGE_CREATE_CUBE_COMPATIBLE_BIT)
                                  : static_cast<VkImageCreateFlags>(0);
@@ -717,13 +728,14 @@ private:
         view_info.image = image_;
         view_info.viewType = volume_ ? VK_IMAGE_VIEW_TYPE_3D
                              : cube_ ? VK_IMAGE_VIEW_TYPE_CUBE
-                                     : VK_IMAGE_VIEW_TYPE_2D;
+                             : layers_ > 1U ? VK_IMAGE_VIEW_TYPE_2D_ARRAY
+                                            : VK_IMAGE_VIEW_TYPE_2D;
         view_info.format = format_;
         view_info.subresourceRange.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
         view_info.subresourceRange.baseMipLevel = 0;
         view_info.subresourceRange.levelCount = mip_levels;
         view_info.subresourceRange.baseArrayLayer = 0;
-        view_info.subresourceRange.layerCount = cube_ ? 6U : 1U;
+        view_info.subresourceRange.layerCount = layers_;
         requireSuccess(vkCreateImageView(context_.device(), &view_info, nullptr, &view_),
                        "纹理视图创建");
     }
@@ -862,7 +874,7 @@ private:
         }
         const VkDeviceSize byte_size = static_cast<VkDeviceSize>(size.width_) *
                                        static_cast<VkDeviceSize>(size.height_) * pixel_bytes_ *
-                                       depth_;
+                                       depth_ * layers_;
         RawBuffer staging = createRawBuffer(context_, byte_size, VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
                                             VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT |
                                                 VK_MEMORY_PROPERTY_HOST_COHERENT_BIT);
@@ -881,7 +893,7 @@ private:
                                           VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 0,
                                           VK_ACCESS_TRANSFER_WRITE_BIT,
                                           VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT,
-                                          VK_PIPELINE_STAGE_TRANSFER_BIT);
+                                          VK_PIPELINE_STAGE_TRANSFER_BIT, layers_);
                 }
 
                 // 2. 基级：缓冲 → 图像
@@ -889,7 +901,7 @@ private:
                 copy.imageSubresource.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
                 copy.imageSubresource.mipLevel = 0;
                 copy.imageSubresource.baseArrayLayer = 0;
-                copy.imageSubresource.layerCount = 1;
+                copy.imageSubresource.layerCount = layers_;
                 copy.imageExtent = {size.width_, size.height_, depth_};
                 vkCmdCopyBufferToImage(commands, staging.buffer_, image_,
                                        VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &copy);
@@ -905,7 +917,8 @@ private:
                             VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
                             VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
                             VK_ACCESS_TRANSFER_WRITE_BIT, VK_ACCESS_TRANSFER_READ_BIT,
-                            VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT);
+                            VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT,
+                            layers_);
 
                         const std::int32_t target_width = std::max(source_width / 2, 1);
                         const std::int32_t target_height = std::max(source_height / 2, 1);
@@ -943,7 +956,7 @@ private:
                                  : VK_ACCESS_SHADER_READ_BIT,
                         VK_PIPELINE_STAGE_TRANSFER_BIT,
                         VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT |
-                            VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT);
+                            VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, layers_);
                 }
             });
         } catch (...) {
@@ -1046,6 +1059,7 @@ private:
     bool volume_ = false;
     bool storage_ = false;
     std::uint32_t depth_ = 1;
+    std::uint32_t layers_ = 1;
 };
 
 // ===== 离屏渲染目标 =====

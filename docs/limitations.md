@@ -65,8 +65,8 @@
   （`setCompressionEnabled`，CPU 编码 + 多 mip 上传），编码在主线程同步执行，
   2K 图逐块压缩会明显拉长加载时间；EXR 由 tinyexr 解码为线性 `Rgba16Float`
   （法线 EXR 按 `[-1,1]` 映射到 `[0,1]`），半浮点纹理不参与 BC7 和 2K 降采样；
-  KTX2 容器支持 BC7/RGBA8/RGBA16F 的 2D 单层文件与非压缩 cube/3D（单级），
-  数组/超压缩（Basis/Zstd）未接，未压缩 KTX2 的 mip 链不会保留
+  KTX2 容器支持 BC7/RGBA8/RGBA16F 的 2D 单层文件、非压缩数组（单级）与 cube/3D，
+  超压缩（Basis/Zstd）与 BC7 数组未接，未压缩 KTX2 的 mip 链不会保留
   （GPU 重新生成）；整个文件先读入内存再解码，峰值约为文件大小的 2 倍；HDR 超过
   4K 会降采样。分块流送每上传一张贴图主动让出
   一次，但单张 2K 贴图的 CPU/GPU 上传仍可能超过 2ms 预算，极端 8K 贴图仍需离线降采样

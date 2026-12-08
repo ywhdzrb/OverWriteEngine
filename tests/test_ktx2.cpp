@@ -55,7 +55,7 @@ bool sameImage(const ow::gfx::Ktx2Image& left, const ow::gfx::Ktx2Image& right) 
     if (left.format_ != right.format_ || left.width_ != right.width_ ||
         left.height_ != right.height_ || left.cube_ != right.cube_ ||
         left.volume_ != right.volume_ || left.depth_ != right.depth_ ||
-        left.levels_.size() != right.levels_.size()) {
+        left.layers_ != right.layers_ || left.levels_.size() != right.levels_.size()) {
         return false;
     }
     for (std::size_t index = 0; index < left.levels_.size(); ++index) {
@@ -255,6 +255,43 @@ int main() {
               "深度主导的 3D mip 链往返");
     }
 
+    // 1e. 2D 数组：layerCount 层连续，mip 每级 ×layers
+    {
+        ow::gfx::Ktx2Image array;
+        array.format_ = TextureFormat::Rgba8Srgb;
+        array.width_ = 2;
+        array.height_ = 2;
+        array.layers_ = 3;
+        for (std::uint32_t level_index = 0; level_index < 2; ++level_index) {
+            ow::gfx::Ktx2Level level;
+            level.width_ = std::max(1U, 2U >> level_index);
+            level.height_ = level.width_;
+            level.data_.resize(static_cast<std::size_t>(level.width_) * level.height_ *
+                               4U * 3U);
+            for (std::size_t index = 0; index < level.data_.size(); ++index) {
+                level.data_[index] =
+                    std::byte{static_cast<std::uint8_t>((index + level_index) & 0xFFU)};
+            }
+            array.levels_.push_back(std::move(level));
+        }
+        const std::vector<std::byte> encoded = ow::gfx::encodeKtx2(array);
+        check(getU32(encoded, 32U) == 3U, "数组 layerCount");
+        const auto decoded = ow::gfx::decodeKtx2(encoded);
+        check(decoded.has_value() && decoded->layers_ == 3 && sameImage(array, *decoded),
+              "2D 数组编解码往返");
+
+        // 数组与 cube/3D 互斥
+        ow::gfx::Ktx2Image conflict = array;
+        conflict.cube_ = true;
+        bool threw = false;
+        try {
+            (void)ow::gfx::encodeKtx2(conflict);
+        } catch (const std::invalid_argument&) {
+            threw = true;
+        }
+        check(threw, "数组 + cube 编码拒绝");
+    }
+
     // 2. 头部字段与标识符
     {
         const Ktx2Image image = makeImage(TextureFormat::Bc7Srgb, 8, 8, 4);
@@ -324,11 +361,6 @@ int main() {
             std::vector<std::byte> bad = good;
             putU32(bad, 20U, 20000U);
             check(rejected(bad), "超尺寸上限拒绝");
-        }
-        {
-            std::vector<std::byte> bad = good;
-            putU32(bad, 32U, 1U);
-            check(rejected(bad), "数组纹理拒绝");
         }
         for (const std::uint32_t face_count : {0U, 2U, 3U, 5U, 7U}) {
             std::vector<std::byte> bad = good;

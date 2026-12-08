@@ -29,7 +29,7 @@ public:
     // srgb = true 用于颜色贴图（采样时硬件解码到线性）；法线/遮罩用 false。
     // 从文件加载（stb_image 的 PNG/JPG 等，或 tinyexr 的 EXR）。
     // EXR 解码为线性 Rgba16Float；normal_map=true 时把 EXR 法线的 [-1,1] 映射到 [0,1]。
-    // `.ktx2` 走 KTX2 容器（BC7/RGBA8/RGBA16F，2D 单层；非压缩格式支持 cube），格式取自文件 vkFormat，
+    // `.ktx2` 走 KTX2 容器（BC7/RGBA8/RGBA16F，2D 单层；非压缩格式支持数组/cube/3D），格式取自文件 vkFormat，
     // 此时忽略 srgb/normal_map；未压缩格式只取 level 0，mip 由 GPU 生成。
     [[nodiscard]] static std::shared_ptr<Texture> load(rhi::Device& device,
                                                        std::string_view path, bool srgb = true,
