@@ -1923,6 +1923,11 @@ public:
         vkCmdDrawIndexed(command_buffer_, index_count, 1, 0, 0, 0);
     }
 
+    void drawIndexedRange(std::uint32_t index_count, std::uint32_t first_index,
+                          std::int32_t vertex_offset) override {
+        vkCmdDrawIndexed(command_buffer_, index_count, 1, first_index, vertex_offset, 0);
+    }
+
     void drawIndexedInstanced(std::uint32_t index_count,
                               std::uint32_t instance_count) override {
         vkCmdDrawIndexed(command_buffer_, index_count, instance_count, 0, 0, 0);

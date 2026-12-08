@@ -316,6 +316,10 @@ public:
     // 推送常量：大小上限由后端保证（当前后端保底 128 字节）
     virtual void pushConstants(const void* data, std::uint32_t size) = 0;
     virtual void drawIndexed(std::uint32_t index_count) = 0;
+    // 从索引缓冲的 first_index 开始绘制（首顶点偏移 vertex_offset，通常 0）；
+    // 供每帧重排索引（透明逐三角形排序）复用同一缓冲。
+    virtual void drawIndexedRange(std::uint32_t index_count, std::uint32_t first_index,
+                                  std::int32_t vertex_offset = 0) = 0;
     // 实例化绘制：一次绘制 instance_count 份几何，实例属性由 binding 1 提供
     virtual void drawIndexedInstanced(std::uint32_t index_count,
                                       std::uint32_t instance_count) = 0;

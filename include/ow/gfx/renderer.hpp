@@ -351,6 +351,9 @@ private:
         // 非空 = 远景 impostor：mesh_ 指向共享 quad，贴图/尺寸来自 MeshComponent
         Texture* impostor_texture_ = nullptr;
         glm::vec2 impostor_size_{1.0f, 1.0f};
+        // 非空 = 每帧逐三角形排序后的索引缓冲（透明普通网格；绘制从 index_first_ 开始）
+        rhi::Buffer* index_override_ = nullptr;
+        std::uint32_t index_first_ = 0;
     };
 
     // 每种着色模型一套实例化管线（不透明 + 透明单/双面）
@@ -493,6 +496,7 @@ private:
     void ensureShadowInstanceCapacity(std::uint32_t instance_count);
     void drawParticles(rhi::CommandList& commands, const Camera& camera, RendererStats& stats);
     void ensureParticleInstanceCapacity(std::uint32_t instance_count);
+    void ensureTransparentSortedIndexCapacity(std::uint32_t index_count);
 
     // GPU 蒙皮：每实体一个槽位（最多 256 骨骼 / 16KB），帧槽双缓冲
     static constexpr std::uint32_t kCascadeCount = 4;
@@ -705,6 +709,12 @@ private:
     // 键 = 实体句柄 (generation << 32 | index)：槽位复用不会产生假历史
     std::unordered_map<std::uint64_t, glm::mat4> previous_models_;
     std::unique_ptr<rhi::Buffer> particle_quad_buffer_;
+    // 透明逐三角形排序：每帧槽一个动态索引缓冲，按 item 连续分配偏移
+    std::vector<std::unique_ptr<rhi::Buffer>> transparent_sorted_index_buffers_;
+    std::uint32_t transparent_sorted_index_capacity_ = 0;
+    std::uint32_t transparent_sorted_index_offset_ = 0;
+    std::vector<std::uint32_t> transparent_sort_indices_;
+    std::vector<std::pair<float, std::uint32_t>> transparent_sort_triangles_;
     std::unique_ptr<rhi::Buffer> particle_index_buffer_;
     std::vector<std::unique_ptr<rhi::Buffer>> particle_instance_buffers_;
     std::uint32_t particle_instance_capacity_ = 0;

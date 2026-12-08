@@ -92,6 +92,7 @@ Renderer::Renderer(rhi::Device& device, std::string_view shader_dir,
     skinned_joint_buffers_.resize(frame_slots);
     instance_buffers_.resize(frame_slots);
     particle_instance_buffers_.resize(frame_slots);
+    transparent_sorted_index_buffers_.resize(frame_slots);
     transparent_instance_buffers_.resize(frame_slots);
     skinned_instance_buffers_.resize(frame_slots);
     shadow_instance_buffers_.resize(frame_slots);
@@ -1064,6 +1065,26 @@ RendererStats Renderer::render(rhi::CommandList& commands, rhi::Extent2D extent,
     // 实例化组作为整体参与排序（组内已降序），组内项与其它项不再交错。
     collectTransparentSkinned();
     if (!transparent_items_.empty() || !transparent_skinned_.empty()) {
+        transparent_sorted_index_offset_ = 0;
+        // 预统计本帧排序索引总量并一次性扩容：绘制中扩容会 waitIdle 后销毁
+        // 正在录制的命令缓冲已绑定的旧索引缓冲（UB/首帧黑块）。
+        {
+            std::uint32_t required = 0;
+            for (const DrawItem& item : transparent_items_) {
+                if (item.mesh_ == nullptr || item.impostor_texture_ != nullptr ||
+                    item.lod_fade_ >= 0.0f || item.lod_second_ ||
+                    item.mesh_->indexCount() < 6U ||
+                    item.mesh_->indexCount() > 65536U ||
+                    item.mesh_->cpuIndices().size() != item.mesh_->indexCount() ||
+                    item.mesh_->cpuVertices().size() < 3U) {
+                    continue;
+                }
+                required += item.mesh_->indexCount();
+            }
+            if (required > 0U) {
+                ensureTransparentSortedIndexCapacity(required);
+            }
+        }
         transparent_units_.clear();
         std::size_t item_index = 0;
         std::size_t group_cursor = 0;
@@ -1133,7 +1154,60 @@ RendererStats Renderer::render(rhi::CommandList& commands, rhi::Extent2D extent,
                                  transparent_double_sided);
                     transparent_bound = true;
                 }
-                drawItem(commands, item);
+                DrawItem sorted_item = item;
+                // 逐三角形排序：只处理普通透明网格（有 CPU 索引、非 LOD 过渡/impostor），
+                // 三角形数上限控制每帧 CPU 排序成本
+                const bool sortable =
+                    item.mesh_ != nullptr && item.impostor_texture_ == nullptr &&
+                    item.lod_fade_ < 0.0f && !item.lod_second_ &&
+                    item.mesh_->indexCount() >= 6U &&
+                    item.mesh_->indexCount() <= 65536U &&
+                    item.mesh_->cpuIndices().size() == item.mesh_->indexCount() &&
+                    item.mesh_->cpuVertices().size() >= 3U;
+                if (sortable) {
+                    const std::span<const Vertex> vertices = item.mesh_->cpuVertices();
+                    const std::span<const std::uint32_t> indices = item.mesh_->cpuIndices();
+                    const std::size_t tri_count = indices.size() / 3U;
+                    const glm::vec3 eye = camera.position();
+                    transparent_sort_triangles_.clear();
+                    transparent_sort_triangles_.reserve(tri_count);
+                    for (std::size_t tri = 0; tri < tri_count; ++tri) {
+                        const glm::vec3 world0 =
+                            glm::vec3(item.model_ * glm::vec4(vertices[indices[tri * 3U]].position_, 1.0f));
+                        const glm::vec3 world1 =
+                            glm::vec3(item.model_ * glm::vec4(vertices[indices[tri * 3U + 1U]].position_, 1.0f));
+                        const glm::vec3 world2 =
+                            glm::vec3(item.model_ * glm::vec4(vertices[indices[tri * 3U + 2U]].position_, 1.0f));
+                        const glm::vec3 center = (world0 + world1 + world2) / 3.0f;
+                        transparent_sort_triangles_.push_back(
+                            {glm::length(center - eye), static_cast<std::uint32_t>(tri)});
+                    }
+                    std::sort(transparent_sort_triangles_.begin(),
+                              transparent_sort_triangles_.end(),
+                              [](const auto& left, const auto& right) {
+                                  return left.first > right.first;
+                              });
+                    transparent_sort_indices_.resize(indices.size());
+                    std::size_t cursor = 0;
+                    for (const auto& [distance, tri] : transparent_sort_triangles_) {
+                        transparent_sort_indices_[cursor++] = indices[tri * 3U];
+                        transparent_sort_indices_[cursor++] = indices[tri * 3U + 1U];
+                        transparent_sort_indices_[cursor++] = indices[tri * 3U + 2U];
+                    }
+                    ensureTransparentSortedIndexCapacity(
+                        transparent_sorted_index_offset_ +
+                        static_cast<std::uint32_t>(transparent_sort_indices_.size()));
+                    rhi::Buffer& sorted_buffer =
+                        *transparent_sorted_index_buffers_[device_.frameSlot()];
+                    sorted_buffer.updateRange(
+                        std::as_bytes(std::span(transparent_sort_indices_)),
+                        transparent_sorted_index_offset_ * sizeof(std::uint32_t));
+                    sorted_item.index_override_ = &sorted_buffer;
+                    sorted_item.index_first_ = transparent_sorted_index_offset_;
+                    transparent_sorted_index_offset_ +=
+                        static_cast<std::uint32_t>(transparent_sort_indices_.size());
+                }
+                drawItem(commands, sorted_item);
                 ++stats.draw_calls_;
                 ++stats.transparent_;
                 break;
@@ -1179,6 +1253,29 @@ Renderer::InstanceTransform Renderer::makeInstanceTransform(const glm::mat4& mod
     transform.model_ = model;
     transform.normal_ = glm::transpose(glm::inverse(model));
     return transform;
+}
+
+void Renderer::ensureTransparentSortedIndexCapacity(std::uint32_t index_count) {
+    if (index_count <= transparent_sorted_index_capacity_) {
+        return;
+    }
+    std::uint32_t capacity = std::max(transparent_sorted_index_capacity_, 262144U);
+    while (capacity < index_count) {
+        capacity *= 2;
+    }
+    device_.waitIdle();
+    const std::vector<std::byte> placeholder(
+        static_cast<std::size_t>(capacity) * sizeof(std::uint32_t));
+    for (auto& buffer : transparent_sorted_index_buffers_) {
+        rhi::BufferDesc desc{};
+        desc.usage_ = rhi::BufferUsage::Index;
+        desc.data_ = placeholder;
+        desc.dynamic_ = true;
+        buffer = device_.createBuffer(desc);
+    }
+    transparent_sorted_index_capacity_ = capacity;
+    OW_LOG_INFO("透明排序索引缓冲扩容：{} 个索引（{} KB）", capacity,
+                (capacity * sizeof(std::uint32_t)) / 1024);
 }
 
 void Renderer::ensureParticleInstanceCapacity(std::uint32_t instance_count) {
@@ -2389,8 +2486,13 @@ void Renderer::drawItem(rhi::CommandList& commands, const DrawItem& item) {
     }
 
     commands.bindVertexBuffer(item.mesh_->vertexBuffer());
-    commands.bindIndexBuffer(item.mesh_->indexBuffer());
-    commands.drawIndexed(item.mesh_->indexCount());
+    if (item.index_override_ != nullptr) {
+        commands.bindIndexBuffer(*item.index_override_);
+        commands.drawIndexedRange(item.mesh_->indexCount(), item.index_first_);
+    } else {
+        commands.bindIndexBuffer(item.mesh_->indexBuffer());
+        commands.drawIndexed(item.mesh_->indexCount());
+    }
 }
 
 namespace {
