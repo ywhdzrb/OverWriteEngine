@@ -311,6 +311,22 @@ ow_add_plugin(ow_plugin_character
     SOURCES plugins/physics_character/character_plugin.cpp
     INCLUDE_DIRS plugins/physics_character)
 
+ow_add_plugin(ow_plugin_ragdoll
+    SOURCES plugins/physics_ragdoll/ragdoll_plugin.cpp
+    INCLUDE_DIRS plugins/physics_ragdoll)
+
+ow_add_plugin(ow_plugin_fracture
+    SOURCES plugins/physics_fracture/fracture_plugin.cpp
+    INCLUDE_DIRS plugins/physics_fracture)
+
+ow_add_plugin(ow_plugin_vehicle
+    SOURCES plugins/physics_vehicle/vehicle_plugin.cpp
+    INCLUDE_DIRS plugins/physics_vehicle)
+
+ow_add_plugin(ow_plugin_buoyancy
+    SOURCES plugins/physics_buoyancy/buoyancy_plugin.cpp
+    INCLUDE_DIRS plugins/physics_buoyancy)
+
 # 渲染风格插件：PBR（写实）与 NPR（Toon）材质预设 + 光照基线
 ow_add_plugin(ow_plugin_render_pbr
     SOURCES plugins/render_pbr/render_pbr.cpp
@@ -1183,6 +1199,26 @@ if(BUILD_TESTING)
     target_link_libraries(test_terrain_import PRIVATE ow_engine)
     target_compile_options(test_terrain_import PRIVATE ${OW_WARNINGS})
     ow_test(test_terrain_import test_terrain_import)
+
+    add_executable(test_physics_buoyancy tests/test_physics_buoyancy.cpp)
+    target_link_libraries(test_physics_buoyancy PRIVATE ow_engine ow_plugin_buoyancy)
+    target_compile_options(test_physics_buoyancy PRIVATE ${OW_WARNINGS})
+    ow_test(test_physics_buoyancy test_physics_buoyancy)
+
+    add_executable(test_physics_vehicle tests/test_physics_vehicle.cpp)
+    target_link_libraries(test_physics_vehicle PRIVATE ow_engine ow_plugin_vehicle)
+    target_compile_options(test_physics_vehicle PRIVATE ${OW_WARNINGS})
+    ow_test(test_physics_vehicle test_physics_vehicle)
+
+    add_executable(test_physics_fracture tests/test_physics_fracture.cpp)
+    target_link_libraries(test_physics_fracture PRIVATE ow_engine ow_plugin_fracture)
+    target_compile_options(test_physics_fracture PRIVATE ${OW_WARNINGS})
+    ow_test(test_physics_fracture test_physics_fracture)
+
+    add_executable(test_physics_ragdoll tests/test_physics_ragdoll.cpp)
+    target_link_libraries(test_physics_ragdoll PRIVATE ow_engine ow_plugin_ragdoll)
+    target_compile_options(test_physics_ragdoll PRIVATE ${OW_WARNINGS})
+    ow_test(test_physics_ragdoll test_physics_ragdoll)
 
     add_executable(test_physics_extensions tests/test_physics_extensions.cpp)
     target_link_libraries(test_physics_extensions PRIVATE

@@ -193,11 +193,21 @@ public:
     [[nodiscard]] BodyId findBody(std::uint64_t user_data) const;
     [[nodiscard]] glm::vec3 bodyPosition(BodyId body) const;
     [[nodiscard]] glm::quat bodyRotation(BodyId body) const;
+    // 动态刚体质量（kg）；静态/无效句柄返回 0。
+    [[nodiscard]] float bodyMass(BodyId body) const;
+    // 线性/角速度（世界空间）；无效句柄返回零向量。
+    [[nodiscard]] glm::vec3 bodyLinearVelocity(BodyId body) const;
+    [[nodiscard]] glm::vec3 bodyAngularVelocity(BodyId body) const;
     void setBodyTransform(BodyId body, const glm::vec3& position, const glm::quat& rotation);
     // 遍历动态刚体（不含地面/静态体/角色内部体）；回调内只读，不要施加力/改速度
     void forEachDynamicBody(const std::function<void(const BodySnapshot&)>& callback) const;
     // 持续力（下一物理步生效；用于风场/浮力等）
     void addForce(BodyId body, const glm::vec3& force);
+    // 在世界坐标 position 处施加力/冲量（产生绕质心的力矩，用于悬挂/轮胎）。
+    void addForceAtPosition(BodyId body, const glm::vec3& force,
+                            const glm::vec3& position);
+    void addImpulseAtPosition(BodyId body, const glm::vec3& impulse,
+                              const glm::vec3& position);
     // 瞬时冲量（入水冲击等）
     void addImpulse(BodyId body, const glm::vec3& impulse);
     // 设置线速度（水体阻尼等）

@@ -525,6 +525,44 @@ glm::quat World::bodyRotation(BodyId body) const {
     return fromJolt(impl_->physics_.GetBodyInterface().GetRotation(JPH::BodyID(body.value_)));
 }
 
+float World::bodyMass(BodyId body) const {
+    if (!ownsBody(body)) {
+        return 0.0f;
+    }
+    JPH::BodyLockRead lock(impl_->physics_.GetBodyLockInterface(), JPH::BodyID(body.value_));
+    if (!lock.Succeeded()) {
+        return 0.0f;
+    }
+    const JPH::MotionProperties* motion = lock.GetBody().GetMotionProperties();
+    if (motion == nullptr) {
+        return 0.0f;
+    }
+    const float inverse_mass = motion->GetInverseMass();
+    return inverse_mass > 1.0e-8f ? 1.0f / inverse_mass : 0.0f;
+}
+
+glm::vec3 World::bodyLinearVelocity(BodyId body) const {
+    if (!ownsBody(body)) {
+        return glm::vec3(0.0f);
+    }
+    JPH::BodyLockRead lock(impl_->physics_.GetBodyLockInterface(), JPH::BodyID(body.value_));
+    if (!lock.Succeeded()) {
+        return glm::vec3(0.0f);
+    }
+    return fromJolt(lock.GetBody().GetLinearVelocity());
+}
+
+glm::vec3 World::bodyAngularVelocity(BodyId body) const {
+    if (!ownsBody(body)) {
+        return glm::vec3(0.0f);
+    }
+    JPH::BodyLockRead lock(impl_->physics_.GetBodyLockInterface(), JPH::BodyID(body.value_));
+    if (!lock.Succeeded()) {
+        return glm::vec3(0.0f);
+    }
+    return fromJolt(lock.GetBody().GetAngularVelocity());
+}
+
 void World::setBodyTransform(BodyId body, const glm::vec3& position,
                              const glm::quat& rotation) {
     if (!ownsBody(body)) {
@@ -565,6 +603,24 @@ void World::forEachDynamicBody(
                              : 0.0f;
         callback(snapshot);
     }
+}
+
+void World::addForceAtPosition(BodyId body, const glm::vec3& force,
+                               const glm::vec3& position) {
+    if (!ownsBody(body)) {
+        return;
+    }
+    impl_->physics_.GetBodyInterface().AddForce(JPH::BodyID(body.value_), toJolt(force),
+                                                toJoltPosition(position));
+}
+
+void World::addImpulseAtPosition(BodyId body, const glm::vec3& impulse,
+                                 const glm::vec3& position) {
+    if (!ownsBody(body)) {
+        return;
+    }
+    impl_->physics_.GetBodyInterface().AddImpulse(JPH::BodyID(body.value_), toJolt(impulse),
+                                                  toJoltPosition(position));
 }
 
 void World::addImpulse(BodyId body, const glm::vec3& impulse) {
