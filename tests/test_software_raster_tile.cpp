@@ -67,9 +67,10 @@ int main() {
             return 0;
         }
 
-        // 8×8 tile，每个 tile 内 32 个小三角形（共 2048，深度/位置抖动）
+        // 8×8 tile，每个 tile 内 64 个小三角形（共 4096，深度/位置抖动）。
+        // 工作量放大到 4096 让 GPU 时间压过 CPU 提交抖动，性能断言对系统负载不敏感。
         constexpr int kGrid = 8;
-        constexpr int kPerTile = 32;
+        constexpr int kPerTile = 64;
         std::vector<glm::vec4> positions;
         positions.reserve(kGrid * kGrid * kPerTile * 3);
         std::vector<std::uint32_t> indices;
@@ -221,7 +222,7 @@ int main() {
                     brute_median, ratio_median);
         check(tile_median > 0.0, "tile 光栅帧时有效");
         check(ratio_median < 0.6,
-              "tile 批处理显著快于暴力路径（2048 三角形，逐对比值中位 <0.6x）");
+              "tile 批处理显著快于暴力路径（4096 三角形，逐对比值中位 <0.6x）");
 
         // 像素一致性
         const std::vector<std::byte> vertex_spirv = loadSpirv("fullscreen.vert.spv");
