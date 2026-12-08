@@ -212,15 +212,15 @@ glm::quat fromJolt(const JPH::Quat& value) {
 }
 
 // 由 ShapeDesc 构造 Jolt 形状（所有权转移给 BodyCreationSettings）
-JPH::Shape* createShape(const ShapeDesc& desc) {
+JPH::ShapeRefC createShape(const ShapeDesc& desc) {
     switch (desc.type_) {
         case ShapeType::Sphere:
-            return new JPH::SphereShape(std::max(desc.radius_, 0.01f));
+            return JPH::ShapeRefC(new JPH::SphereShape(std::max(desc.radius_, 0.01f)));
         case ShapeType::Capsule: {
             const float half_cylinder = std::max(desc.half_height_, 0.01f);
             const float radius = std::max(desc.radius_, 0.01f);
             // 胶囊原点在中心；Body 位置即中心
-            return new JPH::CapsuleShape(half_cylinder, radius);
+            return JPH::ShapeRefC(new JPH::CapsuleShape(half_cylinder, radius));
         }
         case ShapeType::ConvexHull: {
             if (desc.points_.size() < 4) {
@@ -235,24 +235,20 @@ JPH::Shape* createShape(const ShapeDesc& desc) {
                                                   static_cast<int>(points.size()));
             const JPH::ShapeSettings::ShapeResult result = settings.Create();
             if (result.IsValid()) {
-                JPH::Shape* shape = result.Get().GetPtr();
-                shape->AddRef();
-                return shape;
+                return result.Get();
             }
             break;
         }
         case ShapeType::Compound: {
             JPH::StaticCompoundShapeSettings settings;
             for (const ShapeDesc& child : desc.children_) {
-                JPH::Shape* sub_shape = createShape(child);
+                const JPH::ShapeRefC sub_shape = createShape(child);
                 settings.AddShape(toJolt(child.local_position_),
-                                  toJolt(child.local_rotation_), sub_shape);
+                                  toJolt(child.local_rotation_), sub_shape.GetPtr());
             }
             const JPH::ShapeSettings::ShapeResult result = settings.Create();
             if (result.IsValid()) {
-                JPH::Shape* shape = result.Get().GetPtr();
-                shape->AddRef();
-                return shape;
+                return result.Get();
             }
             break;
         }
@@ -267,9 +263,7 @@ JPH::Shape* createShape(const ShapeDesc& desc) {
                                                    desc.height_samples_);
             const JPH::ShapeSettings::ShapeResult result = settings.Create();
             if (result.IsValid()) {
-                JPH::Shape* shape = result.Get().GetPtr();
-                shape->AddRef();
-                return shape;
+                return result.Get();
             }
             break;
         }
@@ -285,7 +279,7 @@ JPH::Shape* createShape(const ShapeDesc& desc) {
                 const std::uint32_t ic = desc.mesh_indices_[i + 2];
                 if (ia >= desc.mesh_vertices_.size() || ib >= desc.mesh_vertices_.size() ||
                     ic >= desc.mesh_vertices_.size()) {
-                    return new JPH::BoxShape(JPH::Vec3(0.5f, 0.5f, 0.5f));
+                    return JPH::ShapeRefC(new JPH::BoxShape(JPH::Vec3(0.5f, 0.5f, 0.5f)));
                 }
                 triangles.push_back(JPH::Triangle(toJolt(desc.mesh_vertices_[ia]),
                                                   toJolt(desc.mesh_vertices_[ib]),
@@ -294,9 +288,7 @@ JPH::Shape* createShape(const ShapeDesc& desc) {
             JPH::MeshShapeSettings settings(triangles);
             const JPH::ShapeSettings::ShapeResult result = settings.Create();
             if (result.IsValid()) {
-                JPH::Shape* shape = result.Get().GetPtr();
-                shape->AddRef();
-                return shape;
+                return result.Get();
             }
             break;
         }
@@ -304,9 +296,9 @@ JPH::Shape* createShape(const ShapeDesc& desc) {
         default:
             break;
     }
-    return new JPH::BoxShape(JPH::Vec3(std::max(desc.half_extent_.x, 0.01f),
-                                       std::max(desc.half_extent_.y, 0.01f),
-                                       std::max(desc.half_extent_.z, 0.01f)));
+    return JPH::ShapeRefC(new JPH::BoxShape(JPH::Vec3(std::max(desc.half_extent_.x, 0.01f),
+                                                     std::max(desc.half_extent_.y, 0.01f),
+                                                     std::max(desc.half_extent_.z, 0.01f))));
 }
 
 } // namespace
@@ -440,8 +432,9 @@ bool World::ownsBody(BodyId body) const noexcept {
 
 BodyId World::createBody(const BodyDesc& desc, std::uint64_t user_data) {
     auto& body_interface = impl_->physics_.GetBodyInterface();
+    const JPH::ShapeRefC shape = createShape(desc.shape_);
     JPH::BodyCreationSettings settings(
-        createShape(desc.shape_), toJoltPosition(desc.position_), toJolt(desc.rotation_),
+        shape.GetPtr(), toJoltPosition(desc.position_), toJolt(desc.rotation_),
         desc.dynamic_ ? JPH::EMotionType::Dynamic : JPH::EMotionType::Static,
         desc.dynamic_ ? layers::MOVING : layers::NON_MOVING);
     settings.mRestitution = desc.restitution_;

@@ -6,6 +6,7 @@
 
 #include <ow/gfx/image_decode.hpp>
 
+#include <algorithm>
 #include <cmath>
 #include <cstdio>
 #include <filesystem>
@@ -97,7 +98,11 @@ int main() {
         check(approx(encoded_pixel[2], raw_pixel[2] * 0.5f + 0.5f, 0.01f),
               "法线 Z 映射到 [0,1]");
         const auto byte_pixel = ow::gfx::imagePixel8(*encoded, 1, 0);
-        check(byte_pixel[0] >= 0 && byte_pixel[0] <= 255, "量化到 8-bit 范围");
+        // uint8 天然在 0..255：校验量化值是否贴近期望，而不是恒真范围
+        const int expected_byte = static_cast<int>(
+            std::clamp(raw_pixel[0] * 0.5f + 0.5f, 0.0f, 1.0f) * 255.0f + 0.5f);
+        check(std::abs(static_cast<int>(byte_pixel[0]) - expected_byte) <= 1,
+              "量化到 8-bit 数值正确");
     }
 
     check(approx(ow::gfx::halfToFloat(ow::gfx::floatToHalf(0.5f)), 0.5f, 1e-3f),

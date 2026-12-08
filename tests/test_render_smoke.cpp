@@ -1848,9 +1848,12 @@ int main() {
                         device->readTexture(*color_target, pixels);
                     };
 
+                    const std::size_t validation_before = device->validationErrorCount();
                     render_pbr(false);
                     std::vector<std::byte> without_normal = pixels;
                     render_pbr(true);
+                    check(device->validationErrorCount() == validation_before,
+                          "PBR 蒙皮 set7 绑定无新增验证错误");
                     int different = 0;
                     int sampled = 0;
                     for (int y = 0; y < 256; y += 4) {

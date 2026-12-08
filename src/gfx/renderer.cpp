@@ -2484,8 +2484,32 @@ void Renderer::drawSkinnedItems(rhi::CommandList& commands, RendererStats& stats
         } else {
             // 非实例化：每个实体推送自己的模型矩阵（此前误用单位阵，单实例蒙皮全部画在原点）
             for (const SkinnedDrawItem* item : group.items_) {
-                const PushConstants push = makePushConstants(material, item->model_);
+                PushConstants push = makePushConstants(material, item->model_);
+                Texture* probe_cube = nullptr;
+                if (pbr) {
+                    // pbr.frag 静态采样 set7；未绑定会造成 VUID-08600
+                    probe_cube = selectProbeCube(glm::vec3(item->model_[3]));
+                    push.params2_.w = probe_cube != nullptr ? -1.0f : push.params2_.w;
+                }
                 commands.pushConstants(&push, static_cast<std::uint32_t>(sizeof(push)));
+                if (pbr) {
+                    commands.bindTexture(
+                        probe_cube != nullptr ? probe_cube->rhiTexture()
+                                              : probe_fallback_cube_->rhiTexture(),
+                        rhi::TextureSlot::Probe);
+                }
+                if (!environment_probes_.empty()) {
+                    const auto [radiance, irradiance] =
+                        selectEnvironment(glm::vec3(item->model_[3]));
+                    if (radiance != nullptr) {
+                        commands.bindTexture(radiance->rhiTexture(),
+                                             rhi::TextureSlot::Environment);
+                    }
+                    if (irradiance != nullptr) {
+                        commands.bindTexture(irradiance->rhiTexture(),
+                                             rhi::TextureSlot::Irradiance);
+                    }
+                }
                 commands.drawIndexed(group.mesh_->indexCount());
                 ++stats.draw_calls_;
                 ++stats.opaque_;
