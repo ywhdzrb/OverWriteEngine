@@ -927,6 +927,9 @@ int main() {
             (void)settle({200.0f, 1.6f, 3.2f}, 0);
         }
 
+        // 卸载资产/析构 Mesh 前等待 GPU：避免命令缓冲仍引用流送缓冲导致
+        // vkFreeMemory VUID-00677（析构阶段验证层错误不进入前面的断言）
+        device->waitIdle();
         check(device->validationErrorCount() == 0, "无 Vulkan 验证错误");
         if (g_failures == 0) {
             std::printf("[OK] streamed_sdf 全部用例通过\n");

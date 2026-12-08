@@ -316,6 +316,11 @@ int main() {
                 device->commandList().beginPass(shadow_pass);
                 device->commandList().bindPipeline(*shadow_pipeline);
                 device->commandList().bindUniformBuffer(*frame_ubo);
+                // shadow.frag 静态采样 set1/set2（alpha test），CSM 分支同样要绑
+                device->commandList().bindTexture(shadow_white->rhiTexture(),
+                                                  ow::rhi::TextureSlot::Albedo);
+                device->commandList().bindTexture(shadow_cutoff->rhiTexture(),
+                                                  ow::rhi::TextureSlot::Normal);
                 for (const auto& [mesh, model] :
                      {std::pair<ow::gfx::Mesh*, glm::mat4>{plane.get(), plane_model},
                       std::pair<ow::gfx::Mesh*, glm::mat4>{cube.get(), cube_model}}) {
