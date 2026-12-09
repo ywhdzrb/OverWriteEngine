@@ -255,9 +255,12 @@ void Runtime::remove(std::uint32_t id) {
     if (found == views_.end()) {
         return;
     }
-    found->second->removed_ = true;
+    // 持有 shared_ptr 再等待：GTK tick 可能在 wait 期间销毁并 erase map 节点，
+    // 捕获迭代器会变成悬垂引用（ASAN heap-use-after-free）
+    std::shared_ptr<ViewState> state = found->second;
+    state->removed_ = true;
     const bool destroyed = destroy_cv_.wait_for(
-        lock, std::chrono::seconds(3), [&found] { return found->second->destroyed_; });
+        lock, std::chrono::seconds(3), [state] { return state->destroyed_; });
     if (!destroyed) {
         // 保留在 map 中由 GTK tick 继续销毁；直接 erase 会丢失视图并泄漏 WebKit 对象
         OW_LOG_WARN("WebView 销毁超时，保留状态等待 GTK 线程回收");
