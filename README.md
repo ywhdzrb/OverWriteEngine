@@ -5,8 +5,8 @@
 <h1 align="center">OverWriteEngine</h1>
 
 <p align="center">
-  C++20 游戏引擎，Linux / Wayland 优先<br>
-  引擎只提供通用设施，玩法、工具和演示放在 <code>examples/</code> 与 <code>plugins/</code>
+  想成为一个在Linux / Wayland下开发体验不错的引擎<br>
+  一个用创意和梦想构建的项目～ (∠・ω< )⌒★
 </p>
 
 <p align="center">
@@ -21,18 +21,6 @@
   <img src="https://img.shields.io/github/issues/ywhdzrb/OverWriteEngine?style=flat-square&logo=github&label=issues" alt="GitHub issues">
   <img src="https://img.shields.io/github/last-commit/ywhdzrb/OverWriteEngine?style=flat-square&logo=github&label=last%20commit" alt="Last commit">
 </p>
-
-## 能做什么
-
-| 模块 | 内容 |
-| --- | --- |
-| 场景与渲染 | 材质、光照、实时阴影、全局光照、后处理 |
-| 角色动画 | 骨骼动画、动画状态机、蒙皮 |
-| 物理 | 刚体、关节、角色控制器，多个独立物理世界 |
-| 大世界 | 分块流送、自动 LOD、地形与植被 |
-| 联机 | 快照同步、客户端预测与回滚、延迟补偿、可靠消息通道 |
-| 玩法脚本 | Lua 沙箱、指令与内存预算、热重载 |
-| 工具 | 场景编辑器、运行时调试面板、网格减面、贴图处理 |
 
 ## 快速开始
 
@@ -89,5 +77,6 @@ target_link_libraries(my_game PRIVATE OverWriteEngine::engine)
 
 <p align="center">
   <sub>本项目使用 AI 工具辅助编码、测试与文档撰写</sub><br>
-  <sub>遇到问题欢迎提 Issues 和 PR</sub>
+  <sub>额...好吧,其实全用AI写的.嘻嘻｡(*^▽^*)ゞ</sub><br>
+  <sub>遇到问题欢迎提 Issues 和 PR!</sub>
 </p>
