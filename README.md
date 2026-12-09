@@ -1,5 +1,9 @@
 # OverWriteEngine
 
+<p align="center">
+  <img src="docs/assets/logo.svg" width="180" alt="OverWriteEngine">
+</p>
+
 C++20 游戏引擎，Linux / Wayland 优先。引擎只提供通用设施，玩法、工具和演示放在 `examples/` 与 `plugins/`。
 
 ## 能做什么
