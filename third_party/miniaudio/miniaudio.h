@@ -70916,6 +70916,8 @@ done:
         if (nodeAlreadyExists == MA_FALSE) {
             ma_resource_manager_data_buffer_node_remove(pResourceManager, pDataBufferNode);
             ma_free(pDataBufferNode, &pResourceManager->config.allocationCallbacks);
+            /* OW 修复：下面还会读取 pDataBufferNode 判断是否异步；释放后置空避免 UAF */
+            pDataBufferNode = NULL;
         }
     }
 
@@ -70923,7 +70925,7 @@ done:
     The init notification needs to be uninitialized. This will be used if the node does not already
     exist, and we've specified ASYNC | WAIT_INIT.
     */
-    if (nodeAlreadyExists == MA_FALSE && pDataBufferNode->isDataOwnedByResourceManager && (flags & MA_RESOURCE_MANAGER_DATA_SOURCE_FLAG_ASYNC) != 0) {
+    if (nodeAlreadyExists == MA_FALSE && pDataBufferNode != NULL && pDataBufferNode->isDataOwnedByResourceManager && (flags & MA_RESOURCE_MANAGER_DATA_SOURCE_FLAG_ASYNC) != 0) {
         if ((flags & MA_RESOURCE_MANAGER_DATA_SOURCE_FLAG_WAIT_INIT) != 0) {
             ma_resource_manager_inline_notification_uninit(&initNotification);
         }

@@ -325,7 +325,7 @@ int run(const Options& options) {
         hinge.anchor_a_ = {-20.0f, 6.5f, z};
         hinge.anchor_b_ = {-20.0f, 6.5f, z};
         hinge.axis_ = {0.0f, 0.0f, 1.0f};
-        physics_world.createJoint(hinge);
+        (void)physics_world.createJoint(hinge);
     }
     for (int i = 0; i < 3; ++i) {
         const auto handle = add_entity(sphere_mesh, metal_material,
@@ -703,8 +703,6 @@ int run(const Options& options) {
         post_process.composite(commands, *color_target);
         if (overlay) {
             overlay->beginFrame();
-            const float elapsed =
-                std::chrono::duration<float>(now - start_time).count();
             overlay->setStats({.fps_ = last_frame_ms > 0.0f ? 1000.0f / last_frame_ms : 0.0f,
                                .frame_ms_ = last_frame_ms,
                                .draw_calls_ = last_stats.draw_calls_,

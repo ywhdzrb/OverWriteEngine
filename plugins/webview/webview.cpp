@@ -258,8 +258,13 @@ void Runtime::remove(std::uint32_t id) {
     found->second->removed_ = true;
     const bool destroyed = destroy_cv_.wait_for(
         lock, std::chrono::seconds(3), [&found] { return found->second->destroyed_; });
+    if (!destroyed) {
+        // 保留在 map 中由 GTK tick 继续销毁；直接 erase 会丢失视图并泄漏 WebKit 对象
+        OW_LOG_WARN("WebView 销毁超时，保留状态等待 GTK 线程回收");
+        return;
+    }
     views_.erase(id);
-    if (!destroyed || !views_.empty()) {
+    if (!views_.empty()) {
         return;
     }
     // 最后一个视图销毁后停止 GTK 线程：WebKit 的进程退出清理不能与 GTK 主循环并发

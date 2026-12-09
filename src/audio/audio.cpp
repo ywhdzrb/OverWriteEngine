@@ -3,6 +3,7 @@
 #include "ow/audio/audio.hpp"
 
 #include <algorithm>
+#include <filesystem>
 #include <format>
 #include <stdexcept>
 #include <string>
@@ -71,6 +72,11 @@ Sound::Sound(AudioEngine& engine, std::string_view path, bool loop, float volume
     : impl_(std::make_unique<Impl>()) {
     const ma_uint32 flags = streaming ? 0 : MA_SOUND_FLAG_DECODE;
     const std::string file_path(path);
+    std::error_code file_error;
+    if (!std::filesystem::exists(file_path, file_error)) {
+        throw std::runtime_error(
+            std::format("声音文件不存在：{}", path));
+    }
     const ma_result result =
         ma_sound_init_from_file(&engine.impl_->engine_, file_path.c_str(), flags, nullptr,
                                 nullptr, &impl_->sound_);

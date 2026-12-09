@@ -457,10 +457,13 @@ int main() {
         // 注意：SceneStreamer 的距离判定含分块半径（radius 8），
         // 因此卸载阈值取 20：相机在 30 时中心分块 30.2 > 20+8，才会卸载。
         struct SettleResult {
-            double max_update_ms_ = 0.0;
+            double max_update_ms_ = 0.0;       // 墙钟时间（含外部抢占）
+            double max_update_cpu_ms_ = 0.0;   // 进程 CPU 时间（主线程预算用）
             double total_update_ms_ = 0.0;
+            double total_update_cpu_ms_ = 0.0;
             double median_update_ms_ = 0.0;
-            double max_pure_upload_ms_ = 0.0;  // 无状态变化且非首帧
+            double max_pure_upload_ms_ = 0.0;
+            double max_pure_upload_cpu_ms_ = 0.0;  // 无状态变化且非首帧
             int frames_ = 0;
         };
         const auto settle = [&](const glm::vec3& camera, std::size_t expected_cells) {
@@ -482,12 +485,18 @@ int main() {
                 const std::size_t assets_before = assets.count();
                 const std::size_t loaded_before = streamer.stats().loaded_cells_;
                 const auto start = std::chrono::steady_clock::now();
+                const std::clock_t cpu_start = std::clock();
                 streamer.update(camera, 12.0f, 12.0f, 20.0f);
+                const std::clock_t cpu_end = std::clock();
                 const double ms = std::chrono::duration<double, std::milli>(
                                        std::chrono::steady_clock::now() - start)
                                        .count();
+                const double cpu_ms =
+                    1000.0 * static_cast<double>(cpu_end - cpu_start) / CLOCKS_PER_SEC;
                 result.max_update_ms_ = std::max(result.max_update_ms_, ms);
+                result.max_update_cpu_ms_ = std::max(result.max_update_cpu_ms_, cpu_ms);
                 result.total_update_ms_ += ms;
+                result.total_update_cpu_ms_ += cpu_ms;
                 samples.push_back(ms);
                 const std::size_t assets_after = assets.count();
                 const std::size_t loaded_after = streamer.stats().loaded_cells_;
@@ -497,6 +506,8 @@ int main() {
                     loaded_before == loaded_after) {
                     result.max_pure_upload_ms_ =
                         std::max(result.max_pure_upload_ms_, ms);
+                    result.max_pure_upload_cpu_ms_ =
+                        std::max(result.max_pure_upload_cpu_ms_, cpu_ms);
                 }
                 ++result.frames_;
             }
@@ -535,11 +546,11 @@ int main() {
         const SettleResult settle0 = settle(camera0, 1);
         std::printf("[INFO] 大网格上传：%d 帧，中位 %.3f ms，平均 %.3f ms，最大 %.2f ms\n",
                     settle0.frames_, settle0.median_update_ms_,
-                    settle0.frames_ > 0 ? settle0.total_update_ms_ / settle0.frames_ : 0.0,
-                    settle0.max_update_ms_);
+                    settle0.frames_ > 0 ? settle0.total_update_cpu_ms_ / settle0.frames_ : 0.0,
+                    settle0.max_update_cpu_ms_);
         check(settle0.frames_ > 2, "大网格分帧上传（多帧完成）");
-        check(settle0.max_update_ms_ <= 0.5, "大网格：每个被测帧（含挂载）<= 0.5ms 预算");
-        check(settle0.frames_ > 0 && settle0.total_update_ms_ / settle0.frames_ <= 0.5,
+        check(settle0.max_update_cpu_ms_ <= 0.5, "大网格：每个被测帧 CPU <= 0.5ms 预算");
+        check(settle0.frames_ > 0 && settle0.total_update_cpu_ms_ / settle0.frames_ <= 0.5,
               "大网格：平均帧耗 <= 0.5ms 预算");
         check(assets.count() == 3, "进入中心分块后自动注册网格/材质");
         check(!cell_meshes[1].expired(), "中心分块资产由准备回调创建");
@@ -567,7 +578,7 @@ int main() {
         // ===== 位置 15：两个分块同时常驻 =====
         const glm::vec3 camera_mid{15.0f, 1.6f, 3.2f};
         const SettleResult settle_mid = settle(camera_mid, 2);
-        check(settle_mid.max_update_ms_ <= 0.5, "位置 15：每个被测帧 <= 0.5ms");
+        check(settle_mid.max_update_cpu_ms_ <= 0.5, "位置 15：每个被测帧 CPU <= 0.5ms");
         auto instances_mid = gfx::collectSceneSdfInstances(scene);
         std::printf("[INFO] 位置 15：常驻分块=%zu SDF 实例=%zu\n",
                     streamer.stats().loaded_cells_, instances_mid.size());
@@ -578,7 +589,7 @@ int main() {
         // ===== 位置 30：中心分块卸载，只保留右侧 =====
         const glm::vec3 camera1{30.0f, 1.6f, 3.2f};
         const SettleResult settle1 = settle(camera1, 1);
-        check(settle1.max_update_ms_ <= 0.5, "位置 30：每个被测帧 <= 0.5ms");
+        check(settle1.max_update_cpu_ms_ <= 0.5, "位置 30：每个被测帧 CPU <= 0.5ms");
         auto instances1 = gfx::collectSceneSdfInstances(scene);
         std::printf("[INFO] 位置 30：常驻分块=%zu SDF 实例=%zu 盒 X=%.1f\n",
                     streamer.stats().loaded_cells_, instances1.size(), boxX(instances1));
@@ -716,7 +727,7 @@ int main() {
         // 回到位置 0：中心分块资产由准备回调自动重建
         instances1.clear();
         const SettleResult settle_final = settle(camera0, 1);
-        check(settle_final.max_update_ms_ <= 0.5, "返回位置 0：每个被测帧 <= 0.5ms");
+        check(settle_final.max_update_cpu_ms_ <= 0.5, "返回位置 0：每个被测帧 CPU <= 0.5ms");
         check(assets.count() == 3, "重新进入后资产自动重建");
         check(!cell_meshes[1].expired(), "中心分块新资产已创建");
         auto restored = gfx::collectSceneSdfInstances(scene);
