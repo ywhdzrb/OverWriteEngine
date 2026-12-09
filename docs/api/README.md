@@ -202,3 +202,8 @@ if (device.beginFrame()) {
 - [已知边界](../limitations.md)：当前实现的限制
 - [插件系统](../plugin_system.md)：插件的接入方式与生命周期
 - [GPU 显存验证](../gpu_memory_verification.md)：显存外部测量方法
+
+<p align="center">
+<sub>文档编写大量使用了AI(⁄ ⁄•⁄ω⁄•⁄ ⁄)</sub><br>
+<sub>遇到问题请提Issues(⁄ ⁄>⁄ ▽ ⁄<⁄ ⁄)</sub>
+</p>
