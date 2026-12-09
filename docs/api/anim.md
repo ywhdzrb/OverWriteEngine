@@ -2,6 +2,8 @@
 
 [API 索引](README.md) · 上一篇：[资产](asset.md) · 下一篇：[物理](physics.md)
 
+骨骼、姿态、剪辑、动画器、状态机，加上蒙皮模型的加载与渲染。纯数据在 `ow/anim/`，GPU 部分在 `ow/gfx/skinned_*`。
+
 头文件：`ow/anim/`
 
 ## 骨骼与姿态

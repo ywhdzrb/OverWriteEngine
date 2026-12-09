@@ -2,6 +2,8 @@
 
 [API 索引](README.md) · 上一篇：[场景](scene.md) · 下一篇：[动画与蒙皮](anim.md)
 
+资产表按名字管理 `shared_ptr`；异步加载和热重载都在这层。
+
 ## AssetManager
 
 头文件：`ow/asset/asset_manager.hpp`

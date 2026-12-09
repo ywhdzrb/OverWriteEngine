@@ -1,19 +1,11 @@
 # 路线图：2D 能力与游戏 UI 系统
 
-记录尚未实现的 2D 渲染与 UI 子系统的实施计划。`docs/limitations.md` 只描述当前边界，
-本文件描述后续阶段、接口与验收标准；每完成一个阶段就更新本文件并从 limitations
-删掉对应条目。
+尚未实现的 2D 渲染与 UI 系统的实施计划。`docs/limitations.md` 记录当前边界，
+这里写后续阶段、接口与验收标准。
 
 长期产品目标是让外部开发者零改引擎完成并发行游戏，见
 [`docs/shipping_roadmap.md`](shipping_roadmap.md)。本文件的 2D/UI 阶段是其中的
 基础能力建设，优先级服从发行闭环。
-
-## 约定
-
-- 每个阶段独立提交：实现 + 测试 + 子代理验证 + 全量 `ctest` 通过。
-- 新增测试必须进 CTest（隐藏窗口 `OW_HIDDEN=1`），像素断言使用 `Device::readTexture`。
-- 不引入新的第三方依赖，除非阶段明确列出（字体：stb_truetype，单头 MIT，需 vendored）。
-- ImGui 仅用于调试层/编辑器，不作为游戏 UI 基础。
 
 ## 优先级
 

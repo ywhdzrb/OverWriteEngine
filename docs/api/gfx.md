@@ -2,6 +2,8 @@
 
 [API 索引](README.md) · 上一篇：[RHI](rhi.md) · 下一篇：[场景](scene.md)
 
+窗口、相机、纹理、网格、材质、渲染器、后处理、SDF/GI、流送全在这篇。内容多，按小节查。
+
 ## 平台、窗口、相机
 
 头文件：`ow/gfx/platform.hpp`、`ow/gfx/window.hpp`、`ow/gfx/camera.hpp`

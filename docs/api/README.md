@@ -1,8 +1,8 @@
 # OverWriteEngine API 参考
 
-覆盖 `include/ow/` 全部公共头。只写公开行为：用哪个类、参数含义、失败条件、对象生命周期。内部实现不展开；与头文件注释冲突时以代码为准。
+以 `include/ow/` 的头文件为准，本文补充用法、失败条件和生命周期。
 
-按依赖顺序阅读：
+按依赖顺序读：
 
 | 篇目 | 内容 |
 | --- | --- |
@@ -197,6 +197,8 @@ if (device.beginFrame()) {
 
 - [架构总览](../architecture.md)：模块边界、一帧数据流、关键契约
 - [示例与性能](../examples.md)：示例程序、操作键位、基准数据
+- [2D 与 UI 路线图](../roadmap.md)：尚未实现的 2D 渲染与 UI 计划
+- [发行路线图](../shipping_roadmap.md)：外部开发者发行闭环
 - [已知边界](../limitations.md)：当前实现的限制
-- [插件系统](../plugin_system.md)：插件接入的详细约定
+- [插件系统](../plugin_system.md)：插件的接入方式与生命周期
 - [GPU 显存验证](../gpu_memory_verification.md)：显存外部测量方法

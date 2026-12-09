@@ -1,5 +1,13 @@
 # 架构总览
 
+## 技术栈
+
+- 语言与构建：C++20、CMake 3.28+、Ninja、Clang 或 GCC
+- 平台：SDL3，Wayland 优先，X11 可用
+- 图形：Vulkan 1.3 动态渲染，自研 RHI，GLSL 经 `glslc` 编译为 SPIR-V
+- 第三方库（`third_party/`）：Jolt Physics、Dear ImGui、Lua 5.4、sol2、stb_image、
+  tinyobjloader、cgltf、ufbx、meshoptimizer、bc7enc、miniaudio、nlohmann/json
+
 ## 分层
 
 ```text

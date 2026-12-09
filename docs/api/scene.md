@@ -2,6 +2,8 @@
 
 [API 索引](README.md) · 上一篇：[图形设施](gfx.md) · 下一篇：[资产](asset.md)
 
+实体是场景的单位，组件挂在实体上，每类型一个。场景管增删、父子层级和 JSON 存取。
+
 头文件：`ow/scene/scene.hpp`、`ow/scene/serialize.hpp`
 
 ## 实体与组件

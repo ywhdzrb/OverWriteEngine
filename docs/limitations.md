@@ -1,6 +1,6 @@
 # 已知边界
 
-当前实现的限制，不是 bug 清单。每修掉一条就从这里删掉。
+当前实现的限制，不是 bug 清单。
 
 - 模型加载：glTF/GLB/FBX 支持材质（base color/法线/ORM/自发光/AO）、贴图与骨骼动画；
   骨骼模型材质贴图与静态模型一致（glTF 外部 URI 或 GLB 内嵌 buffer_view，data URI

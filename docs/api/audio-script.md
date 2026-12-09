@@ -2,6 +2,8 @@
 
 [API 索引](README.md) · 上一篇：[物理](physics.md) · 下一篇：[工具与插件](tooling.md)
 
+音频用 miniaudio 封装，脚本用 Lua 5.4 + sol2。两个子系统互不依赖，放一篇只是方便查。
+
 ## 音频
 
 头文件：`ow/audio/audio.hpp`
