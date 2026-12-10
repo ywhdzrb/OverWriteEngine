@@ -25,12 +25,17 @@ jobs:
       - name: 安装系统依赖
         run: |
           sudo apt-get update
+          # X11 / Wayland 两套窗口后端都要装齐：SDL3 的 CMake 在两者都探测不到时
+          # 会直接报错退出（SDL_WAYLAND / SDL_X11 均为 OFF 时触发）
           sudo apt-get install -y --no-install-recommends \
             build-essential clang cmake ninja-build pkg-config \
             libvulkan-dev vulkan-tools glslc glslang-tools \
             libglm-dev zlib1g-dev \
-            libwayland-dev libxkbcommon-dev libdecor-0-dev \
-            libasound2-dev libpulse-dev \
+            libx11-dev libxext-dev libxrandr-dev libxcursor-dev \
+            libxi-dev libxinerama-dev libxss-dev libxtst-dev \
+            libwayland-dev wayland-protocols libxkbcommon-dev libdecor-0-dev \
+            libdrm-dev libgbm-dev \
+            libasound2-dev libpulse-dev libjack-jackd2-dev \
             mesa-vulkan-drivers xvfb
 
       # Ubuntu 24.04 仓库里还没有 SDL3，只能源码装一份。
@@ -38,12 +43,17 @@ jobs:
       # 把 --branch 换成对应 release 标签即可。
       - name: 安装 SDL3
         run: |
-          git clone --depth 1 --branch release-3.2.x https://github.com/libsdl-org/SDL.git /tmp/SDL \
-            || git clone --depth 1 https://github.com/libsdl-org/SDL.git /tmp/SDL
+          # 先试稳定分支，失败要清掉半成品目录再回退，否则第二次 clone 会因目录非空报错
+          if ! git clone --depth 1 --branch release-3.2.x https://github.com/libsdl-org/SDL.git /tmp/SDL; then
+            rm -rf /tmp/SDL
+            git clone --depth 1 https://github.com/libsdl-org/SDL.git /tmp/SDL
+          fi
           cmake -S /tmp/SDL -B /tmp/SDL/build -G Ninja \
             -DCMAKE_BUILD_TYPE=Release \
             -DSDL_TESTS=OFF -DSDL_EXAMPLES=OFF -DSDL_INSTALL_TESTS=OFF
           sudo cmake --install /tmp/SDL/build
+          # 装完确认一下 CMake 包能被找到，失败要在这里就炸，别拖到后面
+          ls /usr/local/lib/cmake/SDL3/SDL3Config.cmake
 
       - name: 配置
         run: |
