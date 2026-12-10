@@ -51,6 +51,8 @@ jobs:
           cmake -S /tmp/SDL -B /tmp/SDL/build -G Ninja \
             -DCMAKE_BUILD_TYPE=Release \
             -DSDL_TESTS=OFF -DSDL_EXAMPLES=OFF -DSDL_INSTALL_TESTS=OFF
+          # --install 只做安装不做编译，必须先 build，否则会报找不到 libSDL3.so
+          cmake --build /tmp/SDL/build --parallel
           sudo cmake --install /tmp/SDL/build
           # 装完确认一下 CMake 包能被找到，失败要在这里就炸，别拖到后面
           ls /usr/local/lib/cmake/SDL3/SDL3Config.cmake
