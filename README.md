@@ -77,6 +77,5 @@ target_link_libraries(my_game PRIVATE OverWriteEngine::engine)
 
 <p align="center">
   <sub>本项目使用 AI 工具辅助编码、测试与文档撰写</sub><br>
-  <sub>额...好吧,其实全用AI写的.嘻嘻｡(*^▽^*)ゞ</sub><br>
   <sub>遇到问题欢迎提 Issues 和 PR!</sub>
 </p>

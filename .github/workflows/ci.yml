@@ -1,0 +1,80 @@
+name: CI
+
+on:
+  push:
+    branches: [ master, main ]
+  pull_request:
+    branches: [ master, main ]
+  workflow_dispatch:
+
+# 同一分支的新提交取消旧跑，省 runner
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: 构建 + 单元测试
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+
+    steps:
+      - name: 检出代码
+        uses: actions/checkout@v4
+
+      - name: 安装系统依赖
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential clang cmake ninja-build pkg-config \
+            libvulkan-dev vulkan-tools glslc glslang-tools \
+            libglm-dev zlib1g-dev \
+            libwayland-dev libxkbcommon-dev libdecor-0-dev \
+            libasound2-dev libpulse-dev \
+            mesa-vulkan-drivers xvfb
+
+      # Ubuntu 24.04 仓库里还没有 SDL3，只能源码装一份。
+      # 跟 main 分支走，SDLX 3.x 的 CMake 包名与接口保持稳定；若要彻底锁版本，
+      # 把 --branch 换成对应 release 标签即可。
+      - name: 安装 SDL3
+        run: |
+          git clone --depth 1 --branch release-3.2.x https://github.com/libsdl-org/SDL.git /tmp/SDL \
+            || git clone --depth 1 https://github.com/libsdl-org/SDL.git /tmp/SDL
+          cmake -S /tmp/SDL -B /tmp/SDL/build -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DSDL_TESTS=OFF -DSDL_EXAMPLES=OFF -DSDL_INSTALL_TESTS=OFF
+          sudo cmake --install /tmp/SDL/build
+
+      - name: 配置
+        run: |
+          cmake -B build -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++
+
+      - name: 编译
+        run: cmake --build build --parallel
+
+      # CPU 测试不依赖 GPU 与显示服务，作为硬性门禁
+      - name: 单元测试（CPU，硬性门禁）
+        run: |
+          ctest --test-dir build --output-on-failure --timeout 300 \
+            -R "^(test_log|test_umbrella|test_life|test_task|test_async_loader|test_hot_reload|test_net|test_prediction|test_reliable|test_lag_compensation|test_delta|test_ownership|test_replication|test_physics_shapes_joints|test_anim|test_state_machine|test_plugin|test_scene|test_physics_plugin|test_water_plugin|test_scene_hierarchy|test_script|test_audio|test_physics_world|test_physics_multi_world|test_nav_grid|test_physics_buoyancy|test_physics_vehicle|test_physics_fracture|test_physics_ragdoll|test_physics_extensions|test_water_interaction|test_render_styles|test_forest_world)$"
+
+      # 渲染相关测试跑在 lavapipe 软件 Vulkan 上，速度慢且受驱动实现差异影响，
+      # 只作为冒烟信号，不阻断合并
+      - name: 冒烟测试（软件 Vulkan + xvfb）
+        continue-on-error: true
+        run: |
+          ICD=$(ls /usr/share/vulkan/icd.d/lvp_icd*.json 2>/dev/null | head -1 || true)
+          if [ -n "$ICD" ]; then export VK_ICD_FILENAMES="$ICD"; fi
+          echo "使用 ICD: ${VK_ICD_FILENAMES:-默认}"
+          xvfb-run -a ctest --test-dir build --output-on-failure --timeout 600 \
+            -E "test_example_"
+
+      - name: 上传测试日志
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: test-logs
+          path: build/Testing/Temporary/
+          if-no-files-found: ignore
