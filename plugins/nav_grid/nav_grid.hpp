@@ -1,6 +1,6 @@
 // 网格导航插件：从物理世界烘焙可行走格子，A* 寻路 + 视线平滑。
 // 用途：NPC/角色寻路；不依赖 Scene 网格，按物理射线与胶囊净空判定。
-// 限制：静态烘焙（动态障碍需要重新 build），格子级路径，无 NavMesh 多边形。
+// 限制：烘焙后的几何变化需要重新 build；支持 setBlocked 动态阻挡；格子级路径，无 NavMesh 多边形。
 
 #pragma once
 
@@ -34,6 +34,10 @@ public:
     bool findPath(const glm::vec3& start, const glm::vec3& end,
                   std::vector<glm::vec3>& out_path) const;
 
+    // 动态阻挡：世界 XZ 矩形内的格子加/清阻挡标记，不重新烘焙。
+    // blocked=false 只清除动态标记，不会把烘焙不可走的格子改成可走。
+    void setBlocked(const glm::vec3& min, const glm::vec3& max, bool blocked) noexcept;
+
     [[nodiscard]] bool walkable(std::uint32_t x, std::uint32_t z) const noexcept;
     [[nodiscard]] const glm::vec3& cellCenter(std::uint32_t x, std::uint32_t z) const noexcept;
     [[nodiscard]] std::uint32_t width() const noexcept;
@@ -44,7 +48,12 @@ private:
     struct Cell {
         float height_ = 0.0f;
         bool walkable_ = false;
+        bool dynamic_blocked_ = false;
     };
+
+    [[nodiscard]] bool cellWalkable(std::size_t index) const noexcept {
+        return cells_[index].walkable_ && !cells_[index].dynamic_blocked_;
+    }
 
     [[nodiscard]] bool cellCoords(const glm::vec3& world, int& x, int& z) const noexcept;
     [[nodiscard]] int nearestWalkable(int x, int z, int radius) const;

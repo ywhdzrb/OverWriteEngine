@@ -94,8 +94,9 @@
   gizmo 支持世界/局部轴切换（局部轴随实体旋转），
   撤销栈带重做按钮与快捷键。
 - 网格导航插件是静态烘焙的格子 A*（向下射线取地面、双层球体净空、8 邻接禁切角、
-  视线平滑），没有 NavMesh 多边形/动态障碍重烘焙/流式分块；网格尺寸受 `max_nodes_`
-  限制，动态刚体移动后需要重新 `build`
+  视线平滑），支持 `setBlocked` 标记动态阻挡（不重烘焙，A*/平滑即时生效）；
+  没有 NavMesh 多边形/流式分块；几何变化后仍需重新 `build`；网格尺寸受 `max_nodes_`
+  限制
 - GPU 深度排序插件是单 workgroup bitonic sort（≤2048 元素，补零到 2 的幂；16KB shared memory 为 Vulkan 保底下限），
   同步 `sort` 会 beginFrame + waitIdle，适合离线/测试；`record` 可在帧内异步排序，
   但结果回读仍需 GPU 完成；未接入 Renderer 的透明/粒子排序路径

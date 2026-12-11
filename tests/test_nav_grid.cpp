@@ -84,6 +84,27 @@ int main() {
     check(!grid.findPath({-100.0f, 0.0f, 0.0f}, {2.0f, 0.0f, 0.0f}, path),
           "起点在网格外返回 false");
 
+    // 动态阻挡：z=2 的直线被挡住后绕行，清除后恢复可走
+    std::vector<glm::vec3> direct;
+    check(grid.findPath({-2.0f, 0.0f, 2.0f}, {2.0f, 0.0f, 2.0f}, direct),
+          "动态阻挡前直线路径存在");
+    check(grid.walkable(8, 12), "动态阻挡前中心格可走");
+    grid.setBlocked({-0.5f, -1.0f, 1.5f}, {0.5f, 3.0f, 2.5f}, true);
+    check(!grid.walkable(8, 12), "动态阻挡后中心格不可走");
+    std::vector<glm::vec3> detour;
+    const bool detour_found =
+        grid.findPath({-2.0f, 0.0f, 2.0f}, {2.0f, 0.0f, 2.0f}, detour);
+    check(detour_found, "动态阻挡后仍可绕行");
+    bool avoids_dynamic = true;
+    for (const glm::vec3& point : detour) {
+        if (inside(point, {0.0f, 0.0f, 2.0f}, {0.5f, 0.0f, 0.5f})) {
+            avoids_dynamic = false;
+        }
+    }
+    check(avoids_dynamic, "路径避开动态阻挡区域");
+    grid.setBlocked({-0.5f, -1.0f, 1.5f}, {0.5f, 3.0f, 2.5f}, false);
+    check(grid.walkable(8, 12), "清除动态阻挡后恢复可走");
+
     if (g_failures == 0) {
         std::printf("[OK] 网格导航：烘焙/A*/绕障/平滑\n");
         return 0;

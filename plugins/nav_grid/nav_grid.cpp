@@ -103,11 +103,39 @@ void NavGrid::build(ow::physics::World& world) {
     }
 }
 
+void NavGrid::setBlocked(const glm::vec3& min, const glm::vec3& max,
+                          bool blocked) noexcept {
+    if (width_ == 0 || depth_ == 0) {
+        return;
+    }
+    const float min_x = std::min(min.x, max.x);
+    const float max_x = std::max(min.x, max.x);
+    const float min_z = std::min(min.z, max.z);
+    const float max_z = std::max(min.z, max.z);
+    if (max_x < desc_.min_.x || min_x > desc_.max_.x ||
+        max_z < desc_.min_.z || min_z > desc_.max_.z) {
+        return;
+    }
+    const auto to_cell = [&](float world, float origin, std::uint32_t count) {
+        const int value = static_cast<int>(std::floor((world - origin) / desc_.cell_size_));
+        return static_cast<std::uint32_t>(std::clamp(value, 0, static_cast<int>(count) - 1));
+    };
+    const std::uint32_t x0 = to_cell(min_x, desc_.min_.x, width_);
+    const std::uint32_t x1 = to_cell(max_x, desc_.min_.x, width_);
+    const std::uint32_t z0 = to_cell(min_z, desc_.min_.z, depth_);
+    const std::uint32_t z1 = to_cell(max_z, desc_.min_.z, depth_);
+    for (std::uint32_t z = z0; z <= z1; ++z) {
+        for (std::uint32_t x = x0; x <= x1; ++x) {
+            cells_[static_cast<std::size_t>(z) * width_ + x].dynamic_blocked_ = blocked;
+        }
+    }
+}
+
 bool NavGrid::walkable(std::uint32_t x, std::uint32_t z) const noexcept {
     if (x >= width_ || z >= depth_) {
         return false;
     }
-    return cells_[static_cast<std::size_t>(z) * width_ + x].walkable_;
+    return cellWalkable(static_cast<std::size_t>(z) * width_ + x);
 }
 
 const glm::vec3& NavGrid::cellCenter(std::uint32_t x, std::uint32_t z) const noexcept {
@@ -128,8 +156,8 @@ std::uint32_t NavGrid::depth() const noexcept {
 
 std::size_t NavGrid::walkableCount() const noexcept {
     std::size_t count = 0;
-    for (const Cell& cell : cells_) {
-        count += cell.walkable_ ? 1U : 0U;
+    for (std::size_t index = 0; index < cells_.size(); ++index) {
+        count += cellWalkable(index) ? 1U : 0U;
     }
     return count;
 }
@@ -216,7 +244,7 @@ bool NavGrid::findPath(const glm::vec3& start, const glm::vec3& end,
                 continue;
             }
             const int neighbor = nz * static_cast<int>(width_) + nx;
-            if (!cells_[static_cast<std::size_t>(neighbor)].walkable_) {
+            if (!cellWalkable(static_cast<std::size_t>(neighbor))) {
                 continue;
             }
             const bool diagonal = offset[0] != 0 && offset[1] != 0;
