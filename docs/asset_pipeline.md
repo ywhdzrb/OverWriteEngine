@@ -125,8 +125,8 @@ ow::gfx::Texture::setCompressionEnabled(true);  // >=1024 的 2D 纹理走 BC7
 BC7 由 vendored `bc7enc` 在 CPU 端逐级压缩，完整 mip 链通过 `TextureDesc::mips_`
 多 mip 上传；sRGB 颜色用 `Bc7Srgb`，法线/ORM 用 `Bc7Unorm`。编码耗时较高，建议在
 异步/流送线程或离线阶段开启。KTX2 容器已接入（`ow/gfx/ktx2.hpp`）：`Texture::load`
-可直接读取 BC7/RGBA8/RGBA16F 的 2D 单层文件与非压缩数组/cube/3D，BC7 与未压缩 2D
-均保留文件 mip 链；`encodeKtx2` 可在离线工具里生成 KTX2。
+可直接读取 BC7/RGBA8/RGBA16F 的 2D 单层文件与数组/cube/3D，BC7 与未压缩的 2D 单层、
+2D 数组均保留文件 mip 链；`encodeKtx2` 可在离线工具里生成 KTX2。
 
 ## 2D 图集打包
 

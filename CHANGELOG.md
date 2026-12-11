@@ -14,7 +14,7 @@
   透明逐三角排序（无固定索引上限）、实例化、GPU 蒙皮、cluster 剔除与 HZB、SDF GI。
 - 场景与资产：实体层级、JSON 场景、OBJ/glTF/FBX、KTX2/BC7、自动 LOD、异步加载与
   热重载、分块流送；glTF 支持内嵌 data URI 的 buffer 与贴图；KTX2 未压缩 2D 保留
-  文件 mip 链。
+  文件 mip 链；KTX2 BC7 2D 数组支持多 mip 与 sampler2DArray 采样。
 - 物理、动画、音频、Lua 脚本、网络同步、2D SpriteBatch（正交相机、图集、层级、
   旋转、裁剪、多纹理分段绘制）、精灵帧动画与图集打包工具。
 - 编辑器示例：gizmo、多选、子树多选、撤销、资源浏览器、运行时模型导入与重导入、
@@ -25,4 +25,4 @@
 - SDK 共享库安装与 `find_package`。
 - `blank`、`first_person`、`2d` 三个模板，支持源码树外构建。
 - 插件 SDK 独立打包。
-- 135 项自动化测试。
+- 136 项自动化测试。

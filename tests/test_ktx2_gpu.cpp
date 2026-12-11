@@ -241,7 +241,7 @@ int main() {
               "RGBA8 数组 KTX2 装载");
     }
 
-    // BC7 数组：Texture::load 拒绝
+    // BC7 数组：装载成功（layer/mip 采样由 test_ktx2_bc7_array 覆盖）
     {
         gfx::Ktx2Image image;
         image.format_ = rhi::TextureFormat::Bc7Unorm;
@@ -255,13 +255,10 @@ int main() {
         image.levels_.push_back(std::move(level));
         const std::filesystem::path path = writeTemp(gfx::encodeKtx2(image), "bc7array");
         temp_files.push_back(path);
-        bool threw = false;
-        try {
-            (void)gfx::Texture::load(*device, path.string());
-        } catch (const std::runtime_error&) {
-            threw = true;
-        }
-        check(threw, "BC7 数组装载被拒绝");
+        auto texture = gfx::Texture::load(*device, path.string());
+        check(texture != nullptr && texture->size().width_ == 4 &&
+                  texture->size().height_ == 4,
+              "BC7 数组 KTX2 装载");
     }
 
     // BC7 多 mip：只验证装载成功与尺寸（readTexture 不支持压缩格式）

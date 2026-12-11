@@ -238,14 +238,16 @@ std::shared_ptr<Texture> Texture::load(rhi::Device& device, std::string_view pat
                 desc.generateMipmaps_ = false;
             }
         } else if (image->layers_ > 1U) {
-            if (compressed) {
-                throw std::runtime_error(
-                    std::format("KTX2 BC7 数组暂不支持：{}（RHI 限制）", path));
-            }
-            // 2D 数组：只取 level 0（数组不支持 mip），layers 层数据连续
+            // 2D 数组：保留 mip 链，每级 layers 层数据连续
             desc.layers_ = image->layers_;
-            desc.pixels_ = std::span<const std::byte>(image->levels_[0].data_.data(),
-                                                      image->levels_[0].data_.size());
+            desc.mips_.reserve(image->levels_.size());
+            for (const Ktx2Level& level : image->levels_) {
+                rhi::TextureMipData mip;
+                mip.size_ = {level.width_, level.height_};
+                mip.pixels_ = std::span<const std::byte>(level.data_.data(),
+                                                         level.data_.size());
+                desc.mips_.push_back(mip);
+            }
             desc.generateMipmaps_ = false;
         } else if (compressed) {
             desc.mips_.reserve(image->levels_.size());

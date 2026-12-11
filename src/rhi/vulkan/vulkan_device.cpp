@@ -424,13 +424,9 @@ public:
             throw std::runtime_error("纹理不能同时是 3D 与数组");
         }
         if (compressed) {
-            if (!cube_ && !volume_ && desc.layers_ > 1U) {
-                throw std::runtime_error("压缩格式不支持数组纹理");
-            }
             if (desc.mips_.empty()) {
                 throw std::runtime_error("BC7 纹理要求提供显式 mip 链");
             }
-            const std::size_t face_count = cube_ ? 6U : 1U;
             for (std::size_t level = 0; level < desc.mips_.size(); ++level) {
                 const TextureMipData& mip = desc.mips_[level];
                 const Extent2D expected{
@@ -440,10 +436,11 @@ public:
                     volume_ ? static_cast<std::size_t>(
                                   std::max(1U, depth_ >> level))
                             : 1U;
+                const std::size_t mip_layers = volume_ ? mip_depth : layers_;
                 if (mip.size_.width_ != expected.width_ ||
                     mip.size_.height_ != expected.height_ ||
                     mip.pixels_.size() <
-                        compressedLayerBytes(mip.size_) * face_count * mip_depth) {
+                        compressedLayerBytes(mip.size_) * mip_layers) {
                     throw std::runtime_error("BC7 mip 尺寸或数据长度非法");
                 }
             }
@@ -471,9 +468,6 @@ public:
         mip_levels_ = desc.mips_.empty()
                           ? 1U
                           : static_cast<std::uint32_t>(desc.mips_.size());
-        if (array) {
-            mip_levels_ = 1;  // 数组暂不支持 mip 链（blit 需逐层处理）
-        }
         if (desc.mips_.empty() && desc.generateMipmaps_ && !volume_ && !array) {
             const std::uint32_t max_dimension = std::max(desc.size_.width_, desc.size_.height_);
             mip_levels_ = static_cast<std::uint32_t>(std::floor(std::log2(max_dimension))) + 1;
@@ -820,14 +814,14 @@ private:
             return static_cast<std::size_t>(size.width_) * size.height_ * pixel_bytes_;
         };
         try {
-            const std::size_t face_count = cube_ ? 6U : 1U;
             for (std::size_t level = 0; level < mips.size(); ++level) {
                 const std::size_t mip_depth =
                     volume_ ? static_cast<std::size_t>(
                                   std::max(1U, depth_ >> level))
                             : 1U;
+                const std::size_t mip_layers = volume_ ? mip_depth : layers_;
                 const std::size_t bytes =
-                    layerBytes(mips[level].size_) * face_count * mip_depth;
+                    layerBytes(mips[level].size_) * mip_layers;
                 if (mips[level].pixels_.size() < bytes) {
                     throw std::runtime_error("mip 像素数据长度不足");
                 }
@@ -849,11 +843,11 @@ private:
                         static_cast<std::uint32_t>(level), VK_IMAGE_LAYOUT_UNDEFINED,
                         VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 0,
                         VK_ACCESS_TRANSFER_WRITE_BIT, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT,
-                        VK_PIPELINE_STAGE_TRANSFER_BIT, face_count);
+                        VK_PIPELINE_STAGE_TRANSFER_BIT, layers_);
                     VkBufferImageCopy region{};
                     region.imageSubresource = {
                         VK_IMAGE_ASPECT_COLOR_BIT, static_cast<std::uint32_t>(level), 0,
-                        static_cast<std::uint32_t>(face_count)};
+                        layers_};
                     const std::size_t region_depth =
                         volume_ ? static_cast<std::size_t>(std::max(1U, depth_ >> level))
                                 : 1U;
@@ -871,7 +865,7 @@ private:
                         VK_ACCESS_TRANSFER_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT,
                         VK_PIPELINE_STAGE_TRANSFER_BIT,
                         VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT |
-                            VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, face_count);
+                            VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, layers_);
                 }
             });
         } catch (...) {
