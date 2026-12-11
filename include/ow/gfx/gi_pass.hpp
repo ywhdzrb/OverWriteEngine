@@ -110,7 +110,7 @@ private:
     void createWorldGiTargets();
     void createPipelines(std::string_view shader_dir);
     void renderWorldGi(rhi::CommandList& commands, rhi::Texture& depth,
-                       const glm::mat4& view_projection);
+                       const glm::mat4& view_projection, rhi::Texture& sdf_texture);
     [[nodiscard]] std::uint32_t frameSlotCount() const noexcept;
 
     rhi::Device& device_;
@@ -134,6 +134,7 @@ private:
     // 世界空间 GI 缓存：GPU compute 逐帧写入（每帧槽一张 3D 纹理）
     std::unique_ptr<rhi::Pipeline> world_voxel_pipeline_;
     std::unique_ptr<rhi::Pipeline> world_store_pipeline_;
+    std::unique_ptr<rhi::Pipeline> world_fill_pipeline_;
     std::vector<std::unique_ptr<rhi::Buffer>> world_voxel_buffers_;
     std::vector<std::shared_ptr<Texture>> world_gi_textures_;
     // 固定世界包围盒：不随 SDF clipmap 重心移动，避免采样到旧 bounds 的缓存

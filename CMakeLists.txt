@@ -331,7 +331,7 @@ foreach(shader_file shaders/object.vert shaders/object.frag shaders/skinned.vert
         shaders/gi_accumulate.comp shaders/mrt_test.frag shaders/gi_scene.frag
         shaders/clear_counters.comp shaders/mrt_forward.frag
         shaders/gi_screen.frag shaders/gi_reproject.frag
-        shaders/gi_world_voxel.comp shaders/gi_world_store.comp
+        shaders/gi_world_voxel.comp shaders/gi_world_store.comp shaders/gi_world_fill.comp
         shaders/prefilter_cube.frag shaders/bc7_preview.frag shaders/billboard.vert
         shaders/particle.vert shaders/particle.frag shaders/taa.frag shaders/ssr.frag
         shaders/velocity.vert shaders/velocity.frag shaders/velocity_skinned.vert
@@ -1478,6 +1478,11 @@ if(BUILD_TESTING)
     target_link_libraries(test_physics_multi_world PRIVATE ow_engine)
     target_compile_options(test_physics_multi_world PRIVATE ${OW_WARNINGS})
     ow_test(test_physics_multi_world test_physics_multi_world)
+
+    add_executable(test_gi_world_fill tests/test_gi_world_fill.cpp)
+    target_link_libraries(test_gi_world_fill PRIVATE ow_engine)
+    target_compile_options(test_gi_world_fill PRIVATE ${OW_WARNINGS})
+    ow_test(test_gi_world_fill test_gi_world_fill)
 
     add_executable(test_sdf_textured_reflection tests/test_sdf_textured_reflection.cpp)
     target_link_libraries(test_sdf_textured_reflection PRIVATE ow_engine)

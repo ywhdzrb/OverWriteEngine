@@ -696,6 +696,9 @@ renderer.setGiTexture(&gi.result());
 必须在场景离屏 pass 结束之后、交换链 pass 之前调用。`setBounceCount(1..4)` 控制路径追踪反弹次数；相机瞬移后调 `resetHistory()`。
 
 `render()` 同时维护世界空间 GI 缓存：屏幕深度转成世界体素索引，再把屏幕累积 GI 写进 `Rgba32Float` 3D 纹理（默认 64³、世界包围盒 128×64×128m，每帧槽一张）。`setWorldGiBounds(min, size, resolution)` 可改范围与每轴体素数（16..128，须在帧外调用，纹理重建并清零）；渲染器需用 `worldGiBoundsMin/Size` 设置采样包围盒。只有几何覆盖的体素更新，写入时与旧值按 0.12 混合抑制闪烁；屏外体素保留旧内容。
+从未被写入的体素（A<0.5）每帧由 `gi_world_fill` 用 SDF 反照率 × 环境色
+（0.12/0.13/0.15）补光并标记 A=1，避免从未进入视锥的物体在返回相机后全黑；
+真实屏幕 GI 写入后按 0.12 混合逐步覆盖。
 
 ```cpp
 // 每帧 render 之后同步给材质；世界 GI 只补屏幕 GI 缺失的区域

@@ -1,0 +1,32 @@
+#version 450
+// 世界 GI 缓存补光：从未被屏幕 GI 覆盖的体素（A < 0.5）用 SDF 反照率 ×
+// 环境色填充，并标记 A=1；之后真实 GI 写入按 0.12 混合逐步覆盖。
+// 修复“从未进入视锥的物体没有缓存值”导致返回相机时该区域间接光全黑。
+layout(local_size_x = 8, local_size_y = 8, local_size_z = 8) in;
+
+layout(set = 0, binding = 0, rgba32f) uniform image3D world_gi;
+layout(set = 1, binding = 0) uniform sampler3D sdf_texture;
+
+layout(push_constant) uniform Push {
+    vec4 bounds_min;
+    vec4 bounds_size;
+    uint resolution;
+    uint pad0;
+    uint pad1;
+    uint pad2;
+    vec4 ambient;
+} push;
+
+void main() {
+    const ivec3 voxel = ivec3(gl_GlobalInvocationID);
+    if (any(greaterThanEqual(voxel, ivec3(int(push.resolution))))) {
+        return;
+    }
+    const vec4 current = imageLoad(world_gi, voxel);
+    if (current.a >= 0.5) {
+        return;  // 已有真实 GI，不覆盖
+    }
+    const vec3 uv = (vec3(voxel) + 0.5) / float(push.resolution);
+    const vec3 albedo = texture(sdf_texture, uv).gba;
+    imageStore(world_gi, voxel, vec4(albedo * push.ambient.rgb, 1.0));
+}

@@ -33,6 +33,16 @@ struct WorldStorePush {
 };
 static_assert(sizeof(WorldStorePush) == 12, "世界 GI 写入 push 常量布局");
 
+// 世界 GI 未初始化体素补光：与 gi_world_fill.comp 的 push constant 对齐
+struct WorldFillPush {
+    glm::vec4 bounds_min_{0.0f};
+    glm::vec4 bounds_size_{1.0f};
+    std::uint32_t resolution_ = 64;
+    std::uint32_t pad_[3]{0, 0, 0};
+    glm::vec4 ambient_{0.12f, 0.13f, 0.15f, 1.0f};
+};
+static_assert(sizeof(WorldFillPush) == 64, "世界 GI 补光 push 常量布局");
+
 std::vector<std::byte> readBinary(const std::string& path) {
     std::ifstream file(path, std::ios::binary | std::ios::ate);
     if (!file.is_open()) {
@@ -212,10 +222,21 @@ void GiPass::createPipelines(std::string_view shader_dir) {
     store_desc.sampled_texture_ = true;
     store_desc.pushConstantSize_ = static_cast<std::uint32_t>(sizeof(WorldStorePush));
     world_store_pipeline_ = device_.createComputePipeline(store_desc);
+
+    // 未初始化体素补光：每帧全量 dispatch（已初始化体素亚像素级跳过）
+    const std::vector<std::byte> fill_code =
+        readBinary(std::format("{}/gi_world_fill.comp.spv", shader_dir));
+    rhi::ComputePipelineDesc fill_desc{};
+    fill_desc.computeShader_ = fill_code;
+    fill_desc.storage_buffer_count_ = 0;
+    fill_desc.storage_image_count_ = 1;
+    fill_desc.sampled_texture_ = true;
+    fill_desc.pushConstantSize_ = static_cast<std::uint32_t>(sizeof(WorldFillPush));
+    world_fill_pipeline_ = device_.createComputePipeline(fill_desc);
 }
 
 void GiPass::renderWorldGi(rhi::CommandList& commands, rhi::Texture& depth,
-                           const glm::mat4& view_projection) {
+                           const glm::mat4& view_projection, rhi::Texture& sdf_texture) {
     if (world_voxel_pipeline_ == nullptr || world_store_pipeline_ == nullptr ||
         world_gi_textures_.empty()) {
         return;
@@ -254,6 +275,24 @@ void GiPass::renderWorldGi(rhi::CommandList& commands, rhi::Texture& depth,
     commands.pushConstants(&store_push, static_cast<std::uint32_t>(sizeof(store_push)));
     commands.dispatch(groups_x, groups_y, 1);
     commands.computeBarrier();
+
+    // 从未进入视锥的体素用 SDF 反照率 × 环境色补光，避免返回相机时全黑
+    if (world_fill_pipeline_ != nullptr) {
+        WorldFillPush fill_push{};
+        fill_push.bounds_min_ = glm::vec4(world_gi_min_, 0.0f);
+        fill_push.bounds_size_ = glm::vec4(world_gi_size_, 0.0f);
+        fill_push.resolution_ = world_gi_resolution_;
+        commands.bindComputePipeline(*world_fill_pipeline_);
+        commands.bindComputeStorageImage(world_gi_textures_[frame_slot]->rhiTexture(), 0,
+                                         0);
+        commands.bindComputeTexture(sdf_texture, 1);
+        commands.pushConstants(&fill_push,
+                               static_cast<std::uint32_t>(sizeof(fill_push)));
+        const std::uint32_t groups =
+            (world_gi_resolution_ + 7U) / 8U;
+        commands.dispatch(groups, groups, groups);
+        commands.computeBarrier();
+    }
 }
 
 void GiPass::render(rhi::CommandList& commands, rhi::Texture& depth, rhi::Texture& sdf_texture,
@@ -345,7 +384,7 @@ void GiPass::render(rhi::CommandList& commands, rhi::Texture& depth, rhi::Textur
     }
 
     history_ = output;
-    renderWorldGi(commands, depth, view_projection);
+    renderWorldGi(commands, depth, view_projection, sdf_texture);
     previous_view_projection_ = view_projection;
     has_previous_ = true;
     ++frame_index_;
