@@ -3,8 +3,8 @@
 //
 // 线程模型：构造时启动共享 GTK 线程，WebKit 全部操作在该线程；
 // update() 在主线程把最新快照上传到 RHI 纹理。多个 WebView 共享同一 GTK 线程。
-// 限制：默认 10fps 快照刷新；提供点击、键盘按下/抬起、滚轮与拖拽事件注入
-// （拖拽是合成的 pointer/mouse 序列，不触发原生 HTML5 拖放），IME 未接入。
+// 限制：默认 10fps 快照刷新；提供点击、键盘、滚轮、拖拽与合成 IME 预编辑事件注入
+// （合成事件不触发原生 HTML5 拖放/系统输入法），真实 IME 与光标定位需平台集成。
 
 #pragma once
 
@@ -48,6 +48,9 @@ public:
     // 注入鼠标拖拽事件序列（pointer + mouse，应用层监听可收到；
     // 合成事件不触发浏览器原生 HTML5 拖放）。steps 1..64。
     void drag(float from_x, float from_y, float to_x, float to_y, int steps = 8);
+    // 注入合成 IME 预编辑事件：text 作为 compositionupdate/end 的 data。
+    // commit=false 只更新预编辑，commit=true 结束组合；不接管系统输入法与光标定位。
+    void imeCompose(std::string_view text, bool commit);
 
     // 快照刷新间隔（毫秒，默认 100）
     void setRefreshInterval(std::uint32_t milliseconds);

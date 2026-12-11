@@ -111,8 +111,9 @@
   GBM 分配失败）；页面按快照刷新（默认 10fps，可调 16ms-5s），每次上传纹理
   `updateTexture` 会等待 GPU 空闲；提供点击注入（`elementFromPoint().click()`）、
   键盘按下/抬起注入（`KeyboardEvent`，key/code 限 ASCII 标识符）、滚轮注入
-  （`WheelEvent` + `window.scrollBy`）与鼠标拖拽序列（合成的 pointer/mouse 事件，
-  不触发原生 HTML5 拖放）；IME 未接入；每个视图独立 WebKitWebContext 以便销毁时清理
+  （`WheelEvent` + `window.scrollBy`）、鼠标拖拽序列（合成的 pointer/mouse 事件，
+  不触发原生 HTML5 拖放）与合成 IME 预编辑事件（`compositionstart/update/end`，
+  不接管系统输入法与光标定位）；每个视图独立 WebKitWebContext 以便销毁时清理
 - GPU 测试不能并发跑（同一块卡）；大规模实体测试默认 6 万-100 万级，耗时几十秒到几分钟
 - 2D：SpriteBatch 多纹理按层排序后相邻同纹理合批，纹理切换拆成多次实例化绘制；
   裁剪为每批一个世界坐标矩形，

@@ -7,6 +7,7 @@
 #include <chrono>
 #include <cmath>
 #include <condition_variable>
+#include <cstdio>
 #include <cstring>
 #include <mutex>
 #include <thread>
@@ -559,6 +560,77 @@ void WebView::drag(float from_x, float from_y, float to_x, float to_y, int steps
         "element.dispatchEvent(new MouseEvent('mousemove', init(x, y, 1))); }"
         "target.dispatchEvent(new PointerEvent('pointerup', init(x1, y1, 0)));"
         "target.dispatchEvent(new MouseEvent('mouseup', init(x1, y1, 0))); })()";
+    std::lock_guard<std::mutex> lock(runtime().mutex_);
+    impl_->state_->pending_scripts_.push_back(script);
+}
+
+namespace {
+std::string escapeJsString(std::string_view text) {
+    std::string out;
+    out.reserve(text.size() + 8);
+    for (std::size_t i = 0; i < text.size(); ++i) {
+        const unsigned char c = static_cast<unsigned char>(text[i]);
+        switch (c) {
+            case '\\':
+                out += "\\\\";
+                break;
+            case '\'':
+                out += "\\'";
+                break;
+            case '\n':
+                out += "\\n";
+                break;
+            case '\r':
+                out += "\\r";
+                break;
+            case '\t':
+                out += "\\t";
+                break;
+            default:
+                // U+2028/U+2029 在 JS 字符串字面量中不安全
+                if (c == 0xE2 && i + 2 < text.size() &&
+                    static_cast<unsigned char>(text[i + 1]) == 0x80) {
+                    const unsigned char tail = static_cast<unsigned char>(text[i + 2]);
+                    if (tail == 0xA8 || tail == 0xA9) {
+                        out += tail == 0xA8 ? "\\u2028" : "\\u2029";
+                        i += 2;
+                        break;
+                    }
+                }
+                if (c < 0x20) {
+                    char buffer[8];
+                    std::snprintf(buffer, sizeof(buffer), "\\u%04x", c);
+                    out += buffer;
+                } else {
+                    out += static_cast<char>(c);
+                }
+                break;
+        }
+    }
+    return out;
+}
+} // namespace
+
+void WebView::imeCompose(std::string_view text, bool commit) {
+    if (text.size() > 256U) {
+        std::lock_guard<std::mutex> lock(runtime().mutex_);
+        impl_->state_->error_ = "imeCompose：文本超过 256 字节";
+        return;
+    }
+    const std::string escaped = escapeJsString(text);
+    const std::string script =
+        "(() => { const target = document.activeElement || document.body;"
+        "if (!window.__owImeActive) {"
+        "target.dispatchEvent(new CompositionEvent('compositionstart',"
+        "{data: '', bubbles: true, cancelable: true}));"
+        "window.__owImeActive = true; }"
+        "target.dispatchEvent(new CompositionEvent('compositionupdate',"
+        "{data: '" + escaped + "', bubbles: true, cancelable: true}));" +
+        (commit ? "target.dispatchEvent(new CompositionEvent('compositionend',"
+                  "{data: '" + escaped + "', bubbles: true, cancelable: true}));"
+                  "window.__owImeActive = false;"
+                : std::string()) +
+        " })()";
     std::lock_guard<std::mutex> lock(runtime().mutex_);
     impl_->state_->pending_scripts_.push_back(script);
 }

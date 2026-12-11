@@ -1411,6 +1411,12 @@ if(BUILD_TESTING)
             ow_engine ow_plugin_webview PkgConfig::WEBKIT2GTK)
         target_compile_options(test_webview_drag PRIVATE ${OW_WARNINGS})
         ow_test(test_webview_drag test_webview_drag)
+
+        add_executable(test_webview_ime tests/test_webview_ime.cpp)
+        target_link_libraries(test_webview_ime PRIVATE
+            ow_engine ow_plugin_webview PkgConfig::WEBKIT2GTK)
+        target_compile_options(test_webview_ime PRIVATE ${OW_WARNINGS})
+        ow_test(test_webview_ime test_webview_ime)
     endif()
 
     add_executable(test_physics_buoyancy tests/test_physics_buoyancy.cpp)
