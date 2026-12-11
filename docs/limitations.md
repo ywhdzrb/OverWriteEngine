@@ -62,7 +62,9 @@
   `World` 的公开接口限主线程，`BodyId` 带 World 标签，跨 World/失效句柄是安全无操作；
   约束锚点在创建时按世界坐标固定，之后不随实体移动；角色控制器与刚体系统独立更新
   （不参与刚体间碰撞响应）
-- 水体：纯 CPU SPH/PBF（1000 粒子级），与动态刚体有浮力/阻尼/入水扰动；角色没有游泳（可穿过水面）；
+- 水体：纯 CPU SPH/PBF（1000 粒子级），与动态刚体有浮力/阻尼/入水扰动；
+  `Character` 提供 `setGravityScale`/`setVerticalVelocity`，配合 `Water::isUnderwater`
+  可在应用层实现游泳/浮力；water_demo 未接入角色；
   水面网格每 2 个固定子步重建一次；Water 组件参数参与场景序列化（粒子不保存，
   加载后由调用方 `resetParticles`/`initializeWater` 重建）
 - 纹理：默认 2K 上限 + CPU box 降采样（sRGB 在线性空间平均）；BC7 已接入

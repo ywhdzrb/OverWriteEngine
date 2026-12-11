@@ -87,6 +87,9 @@ void stepWater(Water& water, float delta_seconds);
 // 水与刚体交互：浮力 + 入水阻尼 + 附近粒子扰动（需要物理世界；每帧调用）
 void updateBuoyancy(Water& water, ow::physics::World& world, float delta_seconds);
 
+// 查询世界点是否在水体范围内且低于水面估计（margin 同时扩大水平半径与水面高度）。
+bool isUnderwater(const Water& water, const glm::vec3& point, float margin = 0.0f) noexcept;
+
 // Surface Nets 等值面生成（纯 CPU，不依赖 GPU）：输出水面网格顶点与三角形索引
 void buildSurface(const Water& water, std::vector<ow::gfx::Vertex>& vertices,
                   std::vector<std::uint32_t>& indices);

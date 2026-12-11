@@ -159,6 +159,10 @@ public:
 
     // 水平速度（m/s）；垂直分量由重力与跳跃决定
     void setVelocity(const glm::vec3& horizontal_velocity);
+    // 垂直速度（m/s）：游泳/飞行用，update 前设置；之后重力仍按 gravityScale 叠加
+    void setVerticalVelocity(float speed);
+    // 重力缩放（默认 1；游泳时设 0 可保持垂直速度）
+    void setGravityScale(float scale);
     // 请求跳跃：仅在着地时生效（速度 m/s）
     void requestJump(float speed);
     // 推进角色（每帧调用；与 World::step 独立）

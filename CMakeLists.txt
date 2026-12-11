@@ -1450,6 +1450,11 @@ if(BUILD_TESTING)
     target_compile_options(test_water_interaction PRIVATE ${OW_WARNINGS})
     ow_test(test_water_interaction test_water_interaction)
 
+    add_executable(test_character_swim tests/test_character_swim.cpp)
+    target_link_libraries(test_character_swim PRIVATE ow_engine ow_plugin_water)
+    target_compile_options(test_character_swim PRIVATE ${OW_WARNINGS})
+    ow_test(test_character_swim test_character_swim)
+
     add_executable(test_render_styles tests/test_render_styles.cpp)
     target_link_libraries(test_render_styles PRIVATE
         ow_engine ow_plugin_render_pbr ow_plugin_render_npr)

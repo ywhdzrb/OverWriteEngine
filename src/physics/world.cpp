@@ -401,6 +401,7 @@ struct Character::Impl {
     glm::vec3 horizontal_velocity_{0.0f};
     float jump_speed_ = 0.0f;
     bool jump_requested_ = false;
+    float gravity_scale_ = 1.0f;
 };
 
 World::World(const WorldDesc& desc) {
@@ -916,6 +917,19 @@ void Character::setVelocity(const glm::vec3& horizontal_velocity) {
     impl_->horizontal_velocity_ = horizontal_velocity;
 }
 
+void Character::setVerticalVelocity(float speed) {
+    if (impl_->character == nullptr) {
+        return;
+    }
+    const JPH::Vec3 velocity = impl_->character->GetLinearVelocity();
+    impl_->character->SetLinearVelocity(
+        JPH::Vec3(velocity.GetX(), speed, velocity.GetZ()));
+}
+
+void Character::setGravityScale(float scale) {
+    impl_->gravity_scale_ = std::clamp(scale, 0.0f, 4.0f);
+}
+
 void Character::requestJump(float speed) {
     impl_->jump_speed_ = speed;
     impl_->jump_requested_ = true;
@@ -937,7 +951,7 @@ void Character::update(float delta_seconds) {
         }
         impl_->jump_requested_ = false;
     }
-    vertical += impl_->gravity_.y * delta_seconds;
+    vertical += impl_->gravity_.y * impl_->gravity_scale_ * delta_seconds;
 
     character.SetLinearVelocity(
         JPH::Vec3(impl_->horizontal_velocity_.x, vertical, impl_->horizontal_velocity_.z));

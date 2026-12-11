@@ -697,6 +697,13 @@ void stepWater(Water& water, float delta_seconds) {
 }
 
 // 水与刚体交互：浮力 + 阻尼 + 入水扰动
+bool isUnderwater(const Water& water, const glm::vec3& point, float margin) noexcept {
+    const glm::vec2 delta{point.x - water.spawn_center_.x, point.z - water.spawn_center_.z};
+    const float radius = std::max(water.boundary_extent_ + margin, 0.0f);
+    return glm::dot(delta, delta) <= radius * radius &&
+           point.y <= water.surface_height_ + margin;
+}
+
 void updateBuoyancy(Water& water, ow::physics::World& world, float delta_seconds) {
     if (water.particles_.empty()) {
         return;

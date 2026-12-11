@@ -70,7 +70,7 @@ auto id = world.createJoint(joint);
 | `raycast(from, to, out_distance)` | 射线检测 |
 | `createCharacter(CharacterDesc)` | 角色控制器 |
 
-`Character` 是 `CharacterVirtual`，不是刚体：`setVelocity(水平速度)`、`requestJump(speed)`、`update(dt)`、`velocity()`、`position()`、`onGround()`。角色与刚体各自更新，不参与刚体碰撞响应。
+`Character` 是 `CharacterVirtual`，不是刚体：`setVelocity(水平速度)`、`setVerticalVelocity(speed)`、`setGravityScale(scale)`、`requestJump(speed)`、`update(dt)`、`velocity()`、`position()`、`onGround()`。角色与刚体各自更新，不参与刚体碰撞响应。游泳/飞行由应用层组合：水下把重力缩放设为 0 并设置垂直速度，出水恢复为 1。
 
 `World::step` 单帧最多补 8 个固定步，防止卡顿后死亡螺旋。
 
