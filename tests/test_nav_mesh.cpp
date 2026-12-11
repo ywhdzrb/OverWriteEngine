@@ -1,0 +1,157 @@
+// 多边形导航网格测试：三角形邻接、A*、漏斗平滑、不可达与分块流式。
+
+#include "nav_mesh.hpp"
+
+#include <array>
+#include <cmath>
+#include <cstdio>
+#include <optional>
+#include <utility>
+#include <vector>
+
+namespace {
+
+int g_failures = 0;
+
+void check(bool condition, const char* what) {
+    if (condition) {
+        std::printf("[OK] %s\n", what);
+    } else {
+        std::printf("[FAIL] %s\n", what);
+        ++g_failures;
+    }
+}
+
+std::array<nav_mesh::Triangle, 2> quad(float x, float y, float size) {
+    const glm::vec2 a{x, y};
+    const glm::vec2 b{x + size, y};
+    const glm::vec2 c{x + size, y + size};
+    const glm::vec2 d{x, y + size};
+    return {nav_mesh::Triangle{a, b, c}, nav_mesh::Triangle{a, c, d}};
+}
+
+std::vector<nav_mesh::Triangle> grid(float cell, int nx, int ny,
+                                     std::optional<std::pair<int, int>> skip = {}) {
+    std::vector<nav_mesh::Triangle> triangles;
+    for (int y = 0; y < ny; ++y) {
+        for (int x = 0; x < nx; ++x) {
+            if (skip.has_value() && skip->first == x && skip->second == y) {
+                continue;
+            }
+            const auto [first, second] =
+                quad(static_cast<float>(x) * cell, static_cast<float>(y) * cell, cell);
+            triangles.push_back(first);
+            triangles.push_back(second);
+        }
+    }
+    return triangles;
+}
+
+float pathLength(const std::vector<glm::vec2>& path) {
+    float length = 0.0f;
+    for (std::size_t i = 1; i < path.size(); ++i) {
+        length += glm::length(path[i] - path[i - 1]);
+    }
+    return length;
+}
+
+} // namespace
+
+int main() {
+    using namespace nav_mesh;
+
+    // 直线路径：3x3 网格不跳块
+    {
+        NavMesh mesh;
+        const std::vector<Triangle> triangles = grid(3.0f, 3, 3);
+        check(mesh.addChunk(1, triangles), "构建 3x3 网格");
+        check(mesh.triangleCount() == 18 && mesh.chunkCount() == 1, "三角形与分块计数");
+        check(mesh.contains({4.5f, 4.5f}), "网格内点");
+        check(!mesh.contains({-1.0f, 4.5f}), "网格外点");
+        const std::vector<glm::vec2> path = mesh.findPath({0.5f, 0.5f}, {8.5f, 8.5f});
+        check(!path.empty(), "直线路径存在");
+        if (!path.empty()) {
+            check(glm::length(path.front() - glm::vec2{0.5f, 0.5f}) < 1e-4f,
+                  "路径保留起点");
+            check(glm::length(path.back() - glm::vec2{8.5f, 8.5f}) < 1e-4f,
+                  "路径保留终点");
+            check(pathLength(path) < 12.0f, "直线路径接近直线距离");
+            std::printf("[INFO] 直线路径点数=%zu 长度=%.2f\n", path.size(),
+                        pathLength(path));
+        }
+    }
+
+    // 中心障碍：路径必须绕行
+    {
+        NavMesh mesh;
+        const std::vector<Triangle> triangles = grid(3.0f, 3, 3, std::pair{1, 1});
+        check(mesh.addChunk(1, triangles), "构建带中心障碍的网格");
+        const std::vector<glm::vec2> path = mesh.findPath({1.5f, 4.5f}, {7.5f, 4.5f});
+        check(!path.empty(), "绕行路径存在");
+        if (!path.empty()) {
+            std::printf("[INFO] 绕行路径点数=%zu 长度=%.2f\n", path.size(),
+                        pathLength(path));
+            check(path.size() >= 3, "绕行路径有拐点");
+            check(pathLength(path) > 6.5f, "绕行路径长于直线");
+        }
+        // 起点在障碍内：网格外
+        check(mesh.findPath({4.5f, 4.5f}, {7.5f, 7.5f}).empty(), "起点在障碍内返回空");
+    }
+
+    // 不可达区域
+    {
+        NavMesh mesh;
+        const auto left = quad(0.0f, 0.0f, 4.0f);
+        const auto right = quad(10.0f, 0.0f, 4.0f);
+        mesh.addChunk(1, std::span<const Triangle>(left));
+        mesh.addChunk(2, std::span<const Triangle>(right));
+        check(mesh.findPath({1.0f, 1.0f}, {11.0f, 1.0f}).empty(), "分离区域不可达");
+    }
+
+    // 分块流式：跨块共享边连接/断开
+    {
+        NavMesh mesh;
+        // 左列（x 0..4.5，y 0..9）与右列（x 4.5..9）
+        std::vector<Triangle> left;
+        std::vector<Triangle> right;
+        for (int y = 0; y < 3; ++y) {
+            const float y0 = static_cast<float>(y) * 3.0f;
+            const auto left_quad = quad(0.0f, y0, 3.0f);
+            left.insert(left.end(), left_quad.begin(), left_quad.end());
+            const auto right_quad = quad(3.0f, y0, 3.0f);
+            right.insert(right.end(), right_quad.begin(), right_quad.end());
+        }
+        check(mesh.addChunk(1, left), "加载左分块");
+        check(mesh.findPath({1.0f, 1.0f}, {5.0f, 1.0f}).empty(),
+              "右分块缺失时跨块路径为空");
+        check(!mesh.findPath({1.0f, 1.0f}, {1.0f, 8.0f}).empty(), "左分块内部可达");
+        check(mesh.addChunk(2, right), "加载右分块");
+        check(!mesh.findPath({1.0f, 1.0f}, {5.0f, 1.0f}).empty(), "加载后可跨块寻路");
+        mesh.removeChunk(2);
+        check(mesh.findPath({1.0f, 1.0f}, {5.0f, 1.0f}).empty(), "卸载后跨块路径断开");
+        check(mesh.chunkCount() == 1, "卸载后分块计数");
+        mesh.clear();
+        check(mesh.triangleCount() == 0 && mesh.chunkCount() == 0, "clear 清空");
+    }
+
+    // 最近三角形与退化输入
+    {
+        NavMesh mesh;
+        const auto triangles = quad(0.0f, 0.0f, 4.0f);
+        check(mesh.addChunk(7, std::span<const Triangle>(triangles)), "构建单个方块");
+        const std::optional<std::uint32_t> nearest = mesh.nearestTriangle({-1.0f, 2.0f});
+        check(nearest.has_value(), "网格外吸附到最近三角形");
+        const Triangle degenerate{{0.0f, 0.0f}, {1.0f, 0.0f}, {2.0f, 0.0f}};
+        NavMesh empty_mesh;
+        check(!empty_mesh.addChunk(1, std::span<const Triangle>(&degenerate, 1)),
+              "全退化三角形拒绝");
+        check(empty_mesh.triangleCount() == 0, "拒绝后没有三角形");
+    }
+
+    if (g_failures == 0) {
+        std::printf("[OK] 多边形导航网格全部用例通过\n");
+        return 0;
+    }
+    std::printf("[FAIL] %d 项失败\n", g_failures);
+    return 1;
+}

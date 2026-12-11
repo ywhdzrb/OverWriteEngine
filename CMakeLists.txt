@@ -447,6 +447,11 @@ ow_add_plugin(ow_plugin_nav_grid
     SOURCES plugins/nav_grid/nav_grid.cpp
     INCLUDE_DIRS plugins/nav_grid)
 
+# 多边形导航：三角形单元 + 共享边邻接 + A* + 漏斗平滑（支持分块流式）
+ow_add_plugin(ow_plugin_nav_mesh
+    SOURCES plugins/nav_mesh/nav_mesh.cpp
+    INCLUDE_DIRS plugins/nav_mesh)
+
 # 渲染风格插件：PBR（写实）与 NPR（Toon）材质预设 + 光照基线
 ow_add_plugin(ow_plugin_render_pbr
     SOURCES plugins/render_pbr/render_pbr.cpp
@@ -1447,6 +1452,12 @@ if(BUILD_TESTING)
     target_link_libraries(test_terrain_import PRIVATE ow_engine)
     target_compile_options(test_terrain_import PRIVATE ${OW_WARNINGS})
     ow_test(test_terrain_import test_terrain_import)
+
+    add_executable(test_nav_mesh tests/test_nav_mesh.cpp)
+    target_link_libraries(test_nav_mesh PRIVATE ow_engine ow_plugin_nav_mesh)
+    target_compile_options(test_nav_mesh PRIVATE ${OW_WARNINGS})
+    target_include_directories(test_nav_mesh PRIVATE plugins/nav_mesh)
+    ow_test(test_nav_mesh test_nav_mesh)
 
     add_executable(test_nav_grid tests/test_nav_grid.cpp)
     target_link_libraries(test_nav_grid PRIVATE ow_engine ow_plugin_nav_grid)
