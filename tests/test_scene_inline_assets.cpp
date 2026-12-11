@@ -1,0 +1,129 @@
+// 匿名网格/材质序列化测试：无资产名的 MeshComponent 存为内嵌几何+材质参数，
+// 加载后用带 Device 的 resolveSceneAssets 重建，并可再次保存。
+
+#include <ow/asset/asset_manager.hpp>
+#include <ow/gfx/mesh_component.hpp>
+#include <ow/gfx/platform.hpp>
+#include <ow/gfx/window.hpp>
+#include <ow/rhi/rhi.hpp>
+#include <ow/rhi/vulkan.hpp>
+#include <ow/scene/scene.hpp>
+#include <ow/scene/serialize.hpp>
+
+#include <cmath>
+#include <cstddef>
+#include <cstdint>
+#include <cstdio>
+#include <memory>
+#include <string>
+#include <vector>
+
+namespace {
+
+int g_failures = 0;
+
+void check(bool condition, const char* what) {
+    if (condition) {
+        std::printf("[OK] %s\n", what);
+    } else {
+        std::printf("[FAIL] %s\n", what);
+        ++g_failures;
+    }
+}
+
+} // namespace
+
+int main() {
+    if (std::getenv("WAYLAND_DISPLAY") == nullptr && std::getenv("DISPLAY") == nullptr) {
+        std::printf("[SKIP] 无显示环境，跳过匿名资产序列化测试\n");
+        return 0;
+    }
+
+    using namespace ow;
+    try {
+        gfx::Platform platform;
+        gfx::Window window("OW 匿名资产测试", 64, 64);
+        const std::unique_ptr<rhi::Device> device = rhi::createVulkanDevice({
+            .native_window_ = window.nativeHandle(),
+            .enable_validation_ = true,
+            .sample_count_ = 1,
+        });
+
+        std::vector<gfx::Vertex> vertices(3);
+        vertices[0].position_ = {-0.5f, 0.0f, 0.0f};
+        vertices[1].position_ = {0.5f, 0.0f, 0.0f};
+        vertices[2].position_ = {0.0f, 1.0f, 0.0f};
+        vertices[0].normal_ = {0.0f, 0.0f, 1.0f};
+        vertices[1].normal_ = {0.0f, 0.0f, 1.0f};
+        vertices[2].normal_ = {0.0f, 0.0f, 1.0f};
+        const std::vector<std::uint32_t> indices = {0, 1, 2};
+        auto mesh = std::make_shared<gfx::Mesh>(*device, vertices, indices);
+
+        auto material = std::make_shared<gfx::Material>();
+        material->base_color_ = {0.2f, 0.4f, 0.6f};
+        material->metallic_ = 0.7f;
+        material->roughness_ = 0.25f;
+        material->alpha_ = 0.8f;
+        material->double_sided_ = true;
+        material->emission_ = {1.0f, 2.0f, 3.0f};
+        material->shading_ = gfx::ShadingModel::Pbr;
+
+        scene::Scene scene;
+        const auto entity = scene.createEntity();
+        scene.getEntity(entity)->add<gfx::MeshComponent>(mesh, material);
+
+        const std::string json = scene::saveScene(scene);
+        check(json.find("inline_mesh") != std::string::npos, "保存内嵌网格");
+        check(json.find("inline_material") != std::string::npos, "保存内嵌材质");
+
+        scene::Scene loaded;
+        scene::loadScene(loaded, json);
+        bool embedded_found = false;
+        loaded.forEachEntity([&](life::Handle<scene::Entity>, scene::Entity& node) {
+            const auto* component = node.get<gfx::MeshComponent>();
+            if (component != nullptr && component->embedded_.has_value()) {
+                embedded_found = component->mesh_ == nullptr &&
+                                 component->embedded_->vertices_.size() == 3 &&
+                                 component->embedded_->indices_.size() == 3 &&
+                                 component->embedded_->has_material_;
+            }
+        });
+        check(embedded_found, "加载后保留内嵌数据");
+
+        asset::AssetManager assets;
+        gfx::resolveSceneAssets(loaded, assets, *device);
+        bool rebuilt = false;
+        loaded.forEachEntity([&](life::Handle<scene::Entity>, scene::Entity& node) {
+            const auto* component = node.get<gfx::MeshComponent>();
+            if (component == nullptr || component->mesh_ == nullptr ||
+                component->material_ == nullptr) {
+                return;
+            }
+            rebuilt = component->mesh_->cpuVertices().size() == 3 &&
+                      component->mesh_->cpuIndices().size() == 3 &&
+                      std::abs(component->material_->base_color_.x - 0.2f) < 1e-5f &&
+                      std::abs(component->material_->metallic_ - 0.7f) < 1e-5f &&
+                      std::abs(component->material_->roughness_ - 0.25f) < 1e-5f &&
+                      std::abs(component->material_->alpha_ - 0.8f) < 1e-5f &&
+                      component->material_->double_sided_ &&
+                      std::abs(component->material_->emission_.y - 2.0f) < 1e-5f &&
+                      component->material_->shading_ == gfx::ShadingModel::Pbr;
+        });
+        check(rebuilt, "带 Device 的 resolve 重建匿名网格/材质");
+
+        const std::string json2 = scene::saveScene(loaded);
+        check(json2.find("inline_mesh") != std::string::npos,
+              "重建后再次保存仍内嵌");
+        check(device->validationErrorCount() == 0, "无 Vulkan 验证错误");
+
+        if (g_failures == 0) {
+            std::printf("[OK] 匿名资产序列化全部用例通过\n");
+            return 0;
+        }
+        std::printf("[FAIL] %d 项失败\n", g_failures);
+        return 1;
+    } catch (const std::exception& error) {
+        std::printf("[FAIL] 匿名资产序列化异常：%s\n", error.what());
+        return 1;
+    }
+}

@@ -3,8 +3,9 @@
 //   - 场景文档保存实体顺序、可见性、Transform 与全部已注册组件
 //   - 组件编解码由注册时挂接（OW_REGISTER_COMPONENT_SERIALIZED），
 //     组件自身决定字段布局；未注册或未提供编解码的组件在保存时显式报错（不静默丢数据）
-//   - 引用型资源（网格/材质）只保存资产名，加载后由应用经 AssetManager 解析
-//     （见 gfx::resolveSceneAssets），引擎不假设资产存放策略
+//   - 引用型资源优先保存资产名；匿名基础网格/材质内嵌几何与常用材质参数，
+//     加载后经 gfx::resolveSceneAssets(scene, assets, device) 重建
+//     （纹理/子网格/LOD 链仍需资产名）
 //   - 加载采用"清空后重建"：先清空目标场景，避免句柄混用
 // 依赖：nlohmann/json（vendored 单头）。本头文件会展开 JSON 模板，仅序列化相关 TU 包含。
 // 线程安全：无。主线程使用。

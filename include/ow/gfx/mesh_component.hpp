@@ -1,23 +1,29 @@
 // 网格组件：实体渲染一个共享网格资产，可附带共享材质。
 // 所有权：共享指针——网格/材质生命周期独立于实体，同一资源可被任意多个实体复用。
-// 序列化：只保存资产名（asset_name_/material_name_），加载后经
-//         resolveSceneAssets 从 AssetManager 解析出实际资源。
+// 序列化：优先保存资产名（asset_name_/material_name_）；没有资产名的匿名网格/材质
+//         内嵌几何与常用材质参数，加载后由带 Device 的 resolveSceneAssets 重建。
+//         纹理、子网格与 LOD 链仍需资产名。
 
 #pragma once
 
 #include <memory>
+#include <optional>
 #include <string>
 #include <utility>
 #include <vector>
 
 #include "ow/gfx/clusterized_mesh.hpp"
-#include "ow/gfx/clusterized_mesh.hpp"
 #include "ow/gfx/material.hpp"
+#include "ow/gfx/mesh.hpp"
 #include "ow/scene/scene.hpp"
 
 namespace ow::asset {
 class AssetManager;
 } // namespace ow::asset
+
+namespace ow::rhi {
+class Device;
+} // namespace ow::rhi
 
 namespace ow::gfx {
 
@@ -58,6 +64,15 @@ struct MeshComponent final : scene::Component {
     std::vector<std::string> lod_asset_names_;
     std::string asset_name_;              // 网格资产名（序列化用）
     std::string material_name_;           // 材质资产名（序列化用）
+    // 匿名网格/材质的内嵌数据：加载后由带 Device 的 resolveSceneAssets 重建。
+    // 保留数据便于再次保存；纹理不内嵌。
+    struct EmbeddedMesh {
+        std::vector<Vertex> vertices_;
+        std::vector<std::uint32_t> indices_;
+        bool has_material_ = false;
+        Material material_;
+    };
+    std::optional<EmbeddedMesh> embedded_;
     // 稳定 SDF 实例 ID：流送分块卸载/重载后保持同一 SDF/GI 身份。
     // 0 = 由实体句柄推导（普通场景）；非 0 时 SDF delta 按该 ID 匹配。
     std::uint64_t sdf_instance_id_ = 0;
@@ -73,6 +88,14 @@ struct MeshComponent final : scene::Component {
 
 // 单实体资产解析：按资产名解析网格/材质引用（流送挂载单个实体时使用）
 void resolveEntityAssets(scene::Entity& entity, const asset::AssetManager& assets);
+// 带 Device：在按名解析后，用内嵌几何/材质参数重建匿名资源
+void resolveEntityAssets(scene::Entity& entity, const asset::AssetManager& assets,
+                         rhi::Device& device);
+
+// 整场景资产解析
+void resolveSceneAssets(scene::Scene& scene, const asset::AssetManager& assets);
+void resolveSceneAssets(scene::Scene& scene, const asset::AssetManager& assets,
+                        rhi::Device& device);
 
 // 场景加载后按资产名解析网格/材质引用；缺失时保留空指针并记录警告。
 // 引擎不假设资产命名策略，解析入口由应用显式调用。

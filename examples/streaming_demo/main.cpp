@@ -47,7 +47,9 @@ namespace {
 
 // 强制链接 mesh_component.cpp：静态库会丢弃未引用编译单元的静态初始化，
 // 否则后台 loadSceneFile 找不到 MeshComponent 的序列化注册
-[[maybe_unused]] const auto kForceMeshComponentLink = &ow::gfx::resolveSceneAssets;
+[[maybe_unused]] const auto kForceMeshComponentLink =
+    static_cast<void (*)(ow::scene::Scene&, const ow::asset::AssetManager&)>(
+        &ow::gfx::resolveSceneAssets);
 
 struct Options {
     int frames = 0;

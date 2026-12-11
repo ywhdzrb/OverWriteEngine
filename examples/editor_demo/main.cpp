@@ -294,7 +294,7 @@ int main(int argc, char** argv) {
                 }
             });
             ow::scene::loadSceneFile(scene, kScenePath);
-            ow::gfx::resolveSceneAssets(scene, assets);
+            ow::gfx::resolveSceneAssets(scene, assets, *device);
             const std::size_t after = scene.entityCount();
             if (before != after) {
                 std::fprintf(stderr, "[FAIL] 实体数不一致：%zu -> %zu\n", before, after);
@@ -363,7 +363,7 @@ int main(int argc, char** argv) {
             } else {
                 ow::scene::saveSceneFile(scene, kScenePath);
                 ow::scene::loadSceneFile(scene, kScenePath);
-                ow::gfx::resolveSceneAssets(scene, assets);
+                ow::gfx::resolveSceneAssets(scene, assets, *device);
                 bool persisted = false;
                 scene.forEachEntity([&](ow::life::Handle<ow::scene::Entity>,
                                         const ow::scene::Entity& entity) {
@@ -419,7 +419,7 @@ int main(int argc, char** argv) {
 
                     ow::scene::saveSceneFile(scene, kScenePath);
                     ow::scene::loadSceneFile(scene, kScenePath);
-                    ow::gfx::resolveSceneAssets(scene, assets);
+                    ow::gfx::resolveSceneAssets(scene, assets, *device);
                     // load 重建了实体，原句柄失效：按修改后的位置重新查找 cube
                     ow::life::Handle<ow::scene::Entity> reloaded_handle{};
                     bool reloaded_found = false;
@@ -789,7 +789,7 @@ int main(int argc, char** argv) {
     const auto load_scene = [&] {
         try {
             ow::scene::loadSceneFile(scene, kScenePath);
-            ow::gfx::resolveSceneAssets(scene, assets);
+            ow::gfx::resolveSceneAssets(scene, assets, *device);
             clear_selection();
             status = std::string("已加载 ") + kScenePath;
             OW_LOG_INFO("场景已加载：{}（{} 实体）", kScenePath, scene.entityCount());

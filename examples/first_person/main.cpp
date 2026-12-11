@@ -255,7 +255,7 @@ int main(int argc, char** argv) {
     const auto load_scene = [&]() {
         try {
             ow::scene::loadSceneFile(scene, scene_path);
-            ow::gfx::resolveSceneAssets(scene, assets);
+            ow::gfx::resolveSceneAssets(scene, assets, *device);
         } catch (const std::exception& error) {
             OW_LOG_ERROR("场景加载失败：{}", error.what());
         }

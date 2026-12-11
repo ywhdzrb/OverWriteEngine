@@ -88,11 +88,11 @@ ow::scene::loadSceneFile(scene, "level.json");   // 先清空再重建
 
 也提供字符串版本 `saveScene(scene)` / `loadScene(scene, json)`。
 
-保存内容：实体顺序、可见性、Transform、全部已注册且带编解码的组件。网格/材质只存资产名，加载后需要调用：
+保存内容：实体顺序、可见性、Transform、全部已注册且带编解码的组件。网格/材质优先存资产名；没有资产名的匿名基础网格/材质会内嵌几何与常用材质参数，加载后需要调用带 Device 的重载：
 
 ```cpp
 ow::gfx::resolveSceneAssets(scene, assets);   // 全场景
 ow::gfx::resolveEntityAssets(entity, assets); // 单个（流送挂载用）
 ```
 
-组件不可序列化时 `saveScene` 直接抛异常，不会静默丢字段。`MeshComponent` 的 LOD 链要求运行时挂指针时同时填 `lod_asset_names_`，否则存档缺资产名。
+组件不可序列化时 `saveScene` 直接抛异常，不会静默丢字段。匿名网格只支持基础几何与材质参数；纹理、子网格与 LOD 链仍需资产名，`MeshComponent` 的 LOD 链要求运行时挂指针时同时填 `lod_asset_names_`。

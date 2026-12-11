@@ -50,7 +50,9 @@
 namespace {
 
 // 强制链接 mesh_component.cpp：否则静态库可能丢弃序列化注册
-[[maybe_unused]] const auto kForceMeshComponentLink = &ow::gfx::resolveSceneAssets;
+[[maybe_unused]] const auto kForceMeshComponentLink =
+    static_cast<void (*)(ow::scene::Scene&, const ow::asset::AssetManager&)>(
+        &ow::gfx::resolveSceneAssets);
 
 int g_failures = 0;
 

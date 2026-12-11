@@ -1347,6 +1347,11 @@ if(BUILD_TESTING)
     target_compile_options(test_serialize PRIVATE ${OW_WARNINGS})
     ow_test(test_serialize test_serialize)
 
+    add_executable(test_scene_inline_assets tests/test_scene_inline_assets.cpp)
+    target_link_libraries(test_scene_inline_assets PRIVATE ow_engine)
+    target_compile_options(test_scene_inline_assets PRIVATE ${OW_WARNINGS})
+    ow_test(test_scene_inline_assets test_scene_inline_assets)
+
     add_executable(test_script tests/test_script.cpp)
     target_link_libraries(test_script PRIVATE ow_engine)
     target_compile_options(test_script PRIVATE ${OW_WARNINGS})
