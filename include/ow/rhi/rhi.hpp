@@ -103,6 +103,7 @@ enum class TextureSlot : std::uint32_t {
     PrefilteredEnvironment = 17,  // set18：GGX 预过滤环境反射图集（sampler2D）
     Ssr = 18,  // set19：屏幕空间反射（RGB=反射色，A=命中掩码）
     ShadowMask = 19,  // set20：光追太阳阴影遮罩（R=可见度，1=无阴影）
+    SceneDepth = 20,  // set21：上一帧场景深度（软粒子淡出）
 };
 
 // 清屏色（线性空间；sRGB 交换链显示时由后端编码）

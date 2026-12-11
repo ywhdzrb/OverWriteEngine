@@ -105,6 +105,7 @@ struct RenderPassDesc {
 | `PrefilteredEnvironment` | 18 | GGX 预过滤环境 |
 | `Ssr` | 19 | 屏幕空间反射 |
 | `ShadowMask` | 20 | 光追太阳阴影遮罩（R=可见度） |
+| `SceneDepth` | 21 | 上一帧场景深度（软粒子淡出） |
 
 ## Device
 

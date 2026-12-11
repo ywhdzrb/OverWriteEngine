@@ -755,6 +755,11 @@ if(BUILD_TESTING)
     )
     ow_test(test_particle_render test_particle_render)
 
+    add_executable(test_particle_depth_soft tests/test_particle_depth_soft.cpp)
+    target_link_libraries(test_particle_depth_soft PRIVATE ow_engine)
+    target_compile_options(test_particle_depth_soft PRIVATE ${OW_WARNINGS})
+    ow_test(test_particle_depth_soft test_particle_depth_soft)
+
     add_executable(test_particle_soft tests/test_particle_soft.cpp)
     target_link_libraries(test_particle_soft PRIVATE ow_engine)
     target_compile_options(test_particle_soft PRIVATE ${OW_WARNINGS})

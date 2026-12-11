@@ -91,6 +91,11 @@ public:
     // 本帧粒子：调用方每帧 update 后设置；texture 可空（白色），alpha 混合。
     // 指针只在本次 render 内使用，render 结束自动清空。
     void setParticles(const ParticleSystem& system, Texture* texture = nullptr);
+    // 上一帧场景深度（软粒子淡出）：粒子片元接近几何时按距离淡入。
+    // 空 = 关闭深度淡出；深度纹理必须在当前帧只读（上一帧的深度附件）。
+    void setParticleDepthTexture(rhi::Texture* texture) noexcept {
+        particle_depth_texture_ = texture;
+    }
 
     // 本帧屏幕空间反射纹理（RGB + alpha 命中掩码）；指针只在本次 render 内使用。
     void setSsrTexture(rhi::Texture* texture);
@@ -752,6 +757,7 @@ private:
     static constexpr std::uint32_t kParticleCapacityInitial = 256;
     const ParticleSystem* particle_system_ = nullptr;
     Texture* particle_texture_ = nullptr;
+    rhi::Texture* particle_depth_texture_ = nullptr;
     std::vector<InstanceKey> instance_keys_;
     std::vector<InstanceGroup> instance_groups_;
     // 实例变换：模型矩阵 + 逆转置法线矩阵（非均匀缩放正确）

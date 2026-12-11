@@ -26,6 +26,8 @@
   嵌套滚动容器裁剪与父级求交。
 - 编辑器：框选（`editor::boxSelect` 世界原点投影 + 示例拖拽矩形），隐藏实体与
   相机后方实体不参与，Shift 追加选择。
+- 渲染：深度缓冲软粒子 `Renderer::setParticleDepthTexture`（上一帧深度，
+  0.5m 线性淡出，set21），消除粒子与不透明几何交界硬边。
 - 纹理：KTX2 Basis 超压缩（ETC1S/UASTC）经 vendored Basis Universal 转码为
   RGBA8（2D 单图，块对齐 padding 裁剪）。
 - 导航：多边形 NavMesh 插件（`nav_mesh`，三角形单元 + 共享边邻接 + A*/漏斗/
@@ -59,4 +61,4 @@
 - SDK 共享库安装与 `find_package`。
 - `blank`、`first_person`、`2d` 三个模板，支持源码树外构建。
 - 插件 SDK 独立打包。
-- 152 项自动化测试。
+- 153 项自动化测试。

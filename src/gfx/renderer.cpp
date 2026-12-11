@@ -1531,6 +1531,10 @@ void Renderer::drawParticles(rhi::CommandList& commands, const Camera& camera,
     if (sdf_texture_ != nullptr && sdf_texture_ != default_sdf_texture_) {
         push.sdf_params_ = glm::vec4(0.35f, 1.0f, 0.0f, 0.0f);
     }
+    // 深度缓冲软粒子：0.5m 淡出距离；无深度纹理时 z=0 关闭
+    if (particle_depth_texture_ != nullptr) {
+        push.sdf_params_.z = 0.5f;
+    }
 
     commands.bindPipeline(*particle_pipeline_);
     commands.bindUniformBuffer(*frame_uniforms_[device_.frameSlot()]);
@@ -1541,6 +1545,10 @@ void Renderer::drawParticles(rhi::CommandList& commands, const Camera& camera,
     commands.bindTexture(sdf_texture_ != nullptr ? sdf_texture_->rhiTexture()
                                                  : default_sdf_texture_->rhiTexture(),
                          rhi::TextureSlot::Sdf);
+    commands.bindTexture(particle_depth_texture_ != nullptr
+                             ? *particle_depth_texture_
+                             : white_texture_->rhiTexture(),
+                         rhi::TextureSlot::SceneDepth);
     commands.bindVertexBuffer(*particle_quad_buffer_);
     commands.bindInstanceBuffer(*instance_buffer, 0);
     commands.bindIndexBuffer(*particle_index_buffer_);
