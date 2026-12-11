@@ -143,6 +143,7 @@ add_library(ow_engine
     src/rhi/vulkan/vulkan_device.cpp
     src/gfx/platform.cpp
     src/gfx/window.cpp
+    src/gfx/sprite_batch.cpp
     src/gfx/mesh.cpp
     src/gfx/clusterized_mesh.cpp
     src/gfx/sdf.cpp
@@ -323,7 +324,7 @@ foreach(shader_file shaders/object.vert shaders/object.frag shaders/skinned.vert
         shaders/prefilter_cube.frag shaders/bc7_preview.frag shaders/billboard.vert
         shaders/particle.vert shaders/particle.frag shaders/taa.frag shaders/ssr.frag
         shaders/velocity.vert shaders/velocity.frag shaders/velocity_skinned.vert
-        shaders/gpu_sort.comp shaders/ray_query_test.comp)
+        shaders/gpu_sort.comp shaders/ray_query_test.comp shaders/sprite.vert shaders/sprite.frag)
     get_filename_component(shader_name ${shader_file} NAME)
     set(spirv_file ${OW_SHADER_DIR}/${shader_name}.spv)
     set(shader_extra_flags "")
@@ -1067,6 +1068,14 @@ if(BUILD_TESTING)
         OW_SHADER_DIR="${OW_SHADER_DIR}"
     )
     ow_test(test_ray_tracing test_ray_tracing)
+
+    add_executable(test_sprite_batch tests/test_sprite_batch.cpp)
+    target_link_libraries(test_sprite_batch PRIVATE ow_engine)
+    target_compile_options(test_sprite_batch PRIVATE ${OW_WARNINGS})
+    target_compile_definitions(test_sprite_batch PRIVATE
+        OW_SHADER_DIR="${OW_SHADER_DIR}"
+    )
+    ow_test(test_sprite_batch test_sprite_batch)
 
     add_executable(test_cluster_mesh tests/test_cluster_mesh.cpp)
     target_link_libraries(test_cluster_mesh PRIVATE ow_engine)

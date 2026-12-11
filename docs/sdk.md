@@ -56,6 +56,7 @@ target_link_libraries(my_game PRIVATE OverWriteEngine::engine)
 | --- | --- |
 | `templates/blank` | 最小渲染循环：窗口、相机、一个自转立方体 |
 | `templates/first_person` | 鼠标视角、WASD 移动、立方体场景 |
+| `templates/2d` | 正交相机、SpriteBatch、程序生成图集与旋转/混合 |
 
 ```bash
 cmake -S templates/blank -B /tmp/blank -G Ninja \
@@ -64,8 +65,7 @@ cmake --build /tmp/blank
 /tmp/blank/blank --frames 60
 ```
 
-2D 模板依赖 2D 渲染与 UI 能力，尚在 [`docs/roadmap.md`](roadmap.md) 的 2D-A/UI-A
-阶段，尚未提供。
+3D 与 2D 模板都已可用。UI 控件树仍在 [`docs/roadmap.md`](roadmap.md) 的 UI-A 阶段。
 
 ## 自动化冒烟
 

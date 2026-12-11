@@ -36,6 +36,40 @@ camera.setTarget({0, 1, 0});
 
 `Camera` 默认透视 60°、近平面 0.1、远平面 1000。绑定窗口后宽高比自动跟着窗口走；未绑定时用 `setAspectRatio` 的备用值。视图矩阵右手系、深度 0..1，`GLM_FORCE_DEPTH_ZERO_TO_ONE` 由 CMake 注入。
 
+2D 用 `setOrthographic(view_height, aspect)` 切到正交投影：世界 `(0,0)` 在屏幕中心，`+Y` 向上，宽度由宽高比推导。之后调用 `setPerspective` 可切回透视。
+
+## 2D 精灵批处理
+
+头文件：`ow/gfx/sprite_batch.hpp`。整批使用一张图集，按 `layer_` 稳定排序后一次实例化绘制。
+
+```cpp
+ow::gfx::SpriteBatch batch(device, OW_SHADER_DIR);  // 默认容量 4096
+ow::gfx::Camera camera;
+camera.setOrthographic(10.0f, 16.0f / 9.0f);
+camera.bindToWindow(window);
+
+batch.begin(commands, camera, atlas_texture);
+ow::gfx::Sprite sprite;
+sprite.position_ = {0.0f, 0.0f};
+sprite.size_ = {2.0f, 2.0f};
+sprite.anchor_ = {0.5f, 0.5f};          // 0..1，默认中心
+sprite.rotation_ = 0.3f;                // 弧度，逆时针
+sprite.layer_ = 1;                      // 小的先画
+sprite.uv_ = {0.0f, 0.0f, 0.5f, 0.5f};  // 图集子矩形
+sprite.color_ = {1.0f, 1.0f, 1.0f, 0.8f};
+batch.draw(sprite);
+batch.end();
+```
+
+`SpriteBatch` 使用 alpha 混合、关闭深度测试与背面剔除，必须在当前渲染 pass 内录制。`begin` 与 `end` 之间只接受一个纹理；切换图集需要重新 `begin`。绘制到离屏目标时构造参数要传与附件一致的 `color_format` 和 `sample_count`（交换链默认 0，即跟随交换链）。
+
+| 接口 | 说明 |
+| --- | --- |
+| `begin(commands, camera, texture)` | 开始一批，记录投影与纹理 |
+| `draw(sprite)` | 加入精灵，超过容量抛异常 |
+| `end()` | 排序、上传实例、提交一次绘制 |
+| `spriteCount()` / `capacity()` | 当前数量与容量 |
+
 ## 纹理
 
 头文件：`ow/gfx/texture.hpp`

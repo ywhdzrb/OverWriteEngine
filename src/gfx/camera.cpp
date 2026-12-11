@@ -12,6 +12,22 @@ void Camera::setPerspective(float fov_y_degrees, float near_plane, float far_pla
     fov_y_degrees_ = fov_y_degrees;
     near_plane_ = near_plane;
     far_plane_ = far_plane;
+    orthographic_ = false;
+}
+
+void Camera::setOrthographic(float view_height, float aspect) noexcept {
+    orthographic_ = true;
+    ortho_height_ = view_height;
+    fallback_aspect_ = aspect;
+    jitter_ = glm::vec2{0.0f};
+}
+
+bool Camera::orthographic() const noexcept {
+    return orthographic_;
+}
+
+float Camera::orthoHeight() const noexcept {
+    return ortho_height_;
 }
 
 void Camera::setPosition(const glm::vec3& position) noexcept {
@@ -39,6 +55,15 @@ glm::mat4 Camera::viewMatrix() const noexcept {
 }
 
 glm::mat4 Camera::projectionMatrix() const noexcept {
+    if (orthographic_) {
+        // 2D 正交：屏幕中心为世界原点，+Y 向上；Z 范围足够覆盖默认 lookAt 视图
+        const float half_height = ortho_height_ * 0.5f;
+        const float half_width = half_height * aspectRatio();
+        glm::mat4 projection =
+            glm::ortho(-half_width, half_width, -half_height, half_height, -1000.0f, 1000.0f);
+        projection[1][1] *= -1.0f;
+        return projection;
+    }
     glm::mat4 projection =
         glm::perspective(glm::radians(fov_y_degrees_), aspectRatio(), near_plane_, far_plane_);
     // GLM 产出 GL 约定的投影（NDC Y 向上），Vulkan 的 NDC Y 向下：

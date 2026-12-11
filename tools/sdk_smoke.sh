@@ -25,7 +25,7 @@ cmake --build "$BUILD"
 cmake --install "$BUILD"
 
 echo "[3/4] 源码树外构建模板"
-for tpl in blank first_person; do
+for tpl in blank first_person 2d; do
     cmake -S "$ROOT/templates/$tpl" -B "$WORK/tpl-$tpl" -G Ninja \
         -DCMAKE_BUILD_TYPE=RelWithDebInfo \
         -DCMAKE_PREFIX_PATH="$PREFIX"
@@ -34,7 +34,7 @@ done
 
 if [[ -n "${WAYLAND_DISPLAY:-}" || -n "${DISPLAY:-}" ]]; then
     echo "[4/4] 运行模板 ${FRAMES} 帧"
-    for tpl in blank first_person; do
+    for tpl in blank first_person 2d; do
         echo "--- $tpl ---"
         OW_HIDDEN=1 "$WORK/tpl-$tpl/$tpl" --frames "$FRAMES"
     done

@@ -21,6 +21,12 @@ public:
     // 投影参数：垂直视场角（度）、近/远平面（正值）
     void setPerspective(float fov_y_degrees, float near_plane, float far_plane) noexcept;
 
+    // 正交投影（2D）：view_height 为可见世界高度，宽度由宽高比推导；
+    // 世界 (0,0) 位于屏幕中心，+Y 向上。之后调用 setPerspective 可切回透视。
+    void setOrthographic(float view_height, float aspect) noexcept;
+    [[nodiscard]] bool orthographic() const noexcept;
+    [[nodiscard]] float orthoHeight() const noexcept;
+
     void setPosition(const glm::vec3& position) noexcept;
     void setTarget(const glm::vec3& target) noexcept;
     void setUp(const glm::vec3& up) noexcept;
@@ -55,6 +61,8 @@ private:
     float far_plane_ = 1000.0f;
     glm::vec2 jitter_{0.0f};
     float fallback_aspect_ = 16.0f / 9.0f;
+    bool orthographic_ = false;
+    float ortho_height_ = 10.0f;
     const Window* window_ = nullptr;
 };
 
