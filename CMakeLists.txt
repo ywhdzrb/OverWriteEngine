@@ -47,6 +47,18 @@ if(ZSTD_LIBRARY AND ZSTD_INCLUDE_DIR)
     set(OW_HAVE_ZSTD ON)
 endif()
 
+# Basis Universal KTX2 转码器（vendored，Apache-2.0，仅 transcoder）
+add_library(basisu_transcoder STATIC
+    third_party/basisu_transcoder/basisu_transcoder.cpp)
+target_include_directories(basisu_transcoder PUBLIC
+    third_party/basisu_transcoder)
+target_compile_features(basisu_transcoder PUBLIC cxx_std_17)
+target_compile_options(basisu_transcoder PRIVATE -w)
+if(OW_HAVE_ZSTD)
+    target_include_directories(basisu_transcoder PRIVATE ${ZSTD_INCLUDE_DIR})
+    target_link_libraries(basisu_transcoder PUBLIC ${ZSTD_LIBRARY})
+endif()
+
 # Jolt Physics（vendored 源码，v5.6.0；仅保留 Jolt/ 与 Build/）
 # 关闭 -Werror、LTO 与 GPU compute 后端，避免污染主工程构建配置
 set(USE_ASSERTS OFF CACHE BOOL "" FORCE)
@@ -210,6 +222,8 @@ if(OW_HAVE_ZSTD)
     target_include_directories(ow_engine PRIVATE ${ZSTD_INCLUDE_DIR})
     target_link_libraries(ow_engine PRIVATE ${ZSTD_LIBRARY})
 endif()
+target_include_directories(ow_engine PRIVATE third_party/basisu_transcoder)
+target_link_libraries(ow_engine PRIVATE basisu_transcoder)
 target_include_directories(ow_engine
     PUBLIC
         $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
@@ -861,6 +875,9 @@ if(BUILD_TESTING)
     add_executable(test_ktx2 tests/test_ktx2.cpp)
     target_link_libraries(test_ktx2 PRIVATE ow_engine)
     target_compile_options(test_ktx2 PRIVATE ${OW_WARNINGS})
+    target_compile_definitions(test_ktx2 PRIVATE
+        OW_ASSET_DIR="${CMAKE_CURRENT_SOURCE_DIR}/tests/assets"
+    )
     if(OW_HAVE_ZSTD)
         target_compile_definitions(test_ktx2 PRIVATE OW_HAVE_ZSTD)
         target_include_directories(test_ktx2 PRIVATE ${ZSTD_INCLUDE_DIR})
@@ -871,6 +888,9 @@ if(BUILD_TESTING)
     add_executable(test_ktx2_gpu tests/test_ktx2_gpu.cpp)
     target_link_libraries(test_ktx2_gpu PRIVATE ow_engine)
     target_compile_options(test_ktx2_gpu PRIVATE ${OW_WARNINGS})
+    target_compile_definitions(test_ktx2_gpu PRIVATE
+        OW_ASSET_DIR="${CMAKE_CURRENT_SOURCE_DIR}/tests/assets"
+    )
     ow_test(test_ktx2_gpu test_ktx2_gpu)
 
     add_executable(test_ktx2_mip tests/test_ktx2_mip.cpp)

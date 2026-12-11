@@ -11,6 +11,7 @@
 #include <algorithm>
 #include <cstddef>
 #include <cstdio>
+#include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <memory>
@@ -292,6 +293,34 @@ int main() {
     }
 
     check(device->validationErrorCount() == 0, "KTX2 GPU 无验证错误");
+
+    // Basis 超压缩：Texture::load 转码上传，读回与 CPU 解码一致
+    {
+        const std::string path = std::string(OW_ASSET_DIR) + "/basis_512.ktx2";
+        auto texture = gfx::Texture::load(*device, path);
+        check(texture->size().width_ == 512 && texture->size().height_ == 512,
+              "Basis 纹理尺寸 512x512");
+        std::vector<std::byte> pixels;
+        device->readTexture(texture->rhiTexture(), pixels);
+        check(pixels.size() == 512U * 512U * 4U, "Basis 纹理读回长度");
+        std::ifstream input(path, std::ios::binary);
+        const std::vector<char> raw((std::istreambuf_iterator<char>(input)),
+                                    std::istreambuf_iterator<char>());
+        std::vector<std::byte> bytes(raw.size());
+        std::memcpy(bytes.data(), raw.data(), raw.size());
+        const auto image = gfx::decodeKtx2(bytes);
+        if (image.has_value() && !image->levels_.empty() &&
+            image->levels_[0].data_.size() == pixels.size()) {
+            const std::size_t center = (256U * 512U + 256U) * 4U;
+            check(std::equal(pixels.begin() + static_cast<std::ptrdiff_t>(center),
+                             pixels.begin() + static_cast<std::ptrdiff_t>(center + 4),
+                             image->levels_[0].data_.begin() +
+                                 static_cast<std::ptrdiff_t>(center)),
+                  "Basis 上传与 CPU 解码中心像素一致");
+        } else {
+            check(false, "Basis CPU 解码可用于对比");
+        }
+    }
 
     if (g_failures == 0) {
         std::printf("[OK] KTX2 GPU：RGBA8/RGBA16F 读回一致、BC7/cube 装载、畸形拒绝\n");

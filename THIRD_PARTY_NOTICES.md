@@ -21,6 +21,7 @@
 | meshoptimizer | vendored | MIT | Copyright 2016-2026 Arseny Kapoulkine |
 | bc7enc | vendored | MIT / public domain | Richard Geldreich, Jr. |
 | tinyexr | vendored | BSD-3-Clause | Copyright 2014-2021 Syoyo Fujita and contributors |
+| Basis Universal (transcoder) | vendored | Apache-2.0 | Copyright 2019-2025 Binomial LLC |
 
 完整许可证文本位于各组件目录（`LICENSE`/`COPYING` 或源文件头部）。cgltf 内嵌的
 string view 实现版权归 Serge A. Zaitsev，MIT。

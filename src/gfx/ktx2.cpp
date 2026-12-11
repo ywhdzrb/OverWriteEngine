@@ -4,9 +4,12 @@
 
 #include "ow/gfx/ktx2.hpp"
 
+#include <basisu_transcoder.h>
+
 #include <algorithm>
 #include <array>
 #include <cstring>
+#include <mutex>
 #include <new>
 #include <stdexcept>
 
@@ -242,6 +245,82 @@ std::size_t alignUp(std::size_t value, std::size_t alignment) {
 
 } // namespace
 
+// Basis 超压缩（ETC1S/UASTC）转码为 RGBA8；只支持单图 2D、无 padding 裁剪。
+std::optional<Ktx2Image> transcodeBasisKtx2(std::span<const std::byte> data) {
+    // 转码查找表只初始化一次（XUASTC/UASTC 路径依赖）
+    static std::once_flag init_flag;
+    std::call_once(init_flag, [] { basist::basisu_transcoder_init(); });
+    basist::ktx2_transcoder transcoder;
+    const auto size = static_cast<std::uint32_t>(data.size());
+    if (!transcoder.init(data.data(), size)) {
+        return std::nullopt;
+    }
+    if (!transcoder.start_transcoding()) {
+        return std::nullopt;
+    }
+    if (transcoder.get_faces() != 1U || transcoder.get_layers() != 0U) {
+        return std::nullopt;
+    }
+    const std::uint32_t levels = transcoder.get_levels();
+    if (levels == 0U || levels > kMaxLevels) {
+        return std::nullopt;
+    }
+    if (transcoder.get_width() == 0U || transcoder.get_height() == 0U ||
+        transcoder.get_width() > kMaxDimension ||
+        transcoder.get_height() > kMaxDimension) {
+        return std::nullopt;
+    }
+    // sRGB 从 DFD 的 transfer function 读取（与引擎自身的 KTX2 编码约定一致）
+    const std::uint32_t dfd_offset = readU32(data, 48U);
+    const std::uint32_t dfd_length = readU32(data, 52U);
+    bool srgb = true;
+    if (static_cast<std::size_t>(dfd_offset) + dfd_length <= data.size() &&
+        dfd_length > 14U) {
+        srgb = std::to_integer<std::uint8_t>(
+                   data[static_cast<std::size_t>(dfd_offset) + 14U]) == kDfdTransferSrgb;
+    }
+    Ktx2Image image;
+    image.format_ =
+        srgb ? rhi::TextureFormat::Rgba8Srgb : rhi::TextureFormat::Rgba8Unorm;
+    image.width_ = transcoder.get_width();
+    image.height_ = transcoder.get_height();
+    for (std::uint32_t level = 0; level < levels; ++level) {
+        basist::ktx2_image_level_info level_info{};
+        if (!transcoder.get_image_level_info(level_info, level, 0, 0)) {
+            return std::nullopt;
+        }
+        // 块对齐的物理尺寸可能大于原始尺寸（如 XUASTC 5x5 块）：按物理尺寸
+        // 转码后逐行裁剪到 m_orig_width/m_orig_height
+        const std::size_t physical_pixels =
+            static_cast<std::size_t>(level_info.m_width) * level_info.m_height;
+        std::vector<std::byte> rgba(physical_pixels * 4U);
+        if (!transcoder.transcode_image_level(
+                level, 0, 0, rgba.data(),
+                static_cast<std::uint32_t>(physical_pixels),
+                basist::transcoder_texture_format::cTFRGBA32)) {
+            return std::nullopt;
+        }
+        Ktx2Level out;
+        out.width_ = level_info.m_orig_width;
+        out.height_ = level_info.m_orig_height;
+        const std::size_t row_bytes =
+            static_cast<std::size_t>(level_info.m_orig_width) * 4U;
+        if (row_bytes == static_cast<std::size_t>(level_info.m_width) * 4U) {
+            out.data_ = std::move(rgba);
+        } else {
+            out.data_.resize(row_bytes * level_info.m_orig_height);
+            for (std::uint32_t row = 0; row < level_info.m_orig_height; ++row) {
+                std::memcpy(out.data_.data() + static_cast<std::size_t>(row) * row_bytes,
+                            rgba.data() + static_cast<std::size_t>(row) *
+                                              level_info.m_width * 4U,
+                            row_bytes);
+            }
+        }
+        image.levels_.push_back(std::move(out));
+    }
+    return image;
+}
+
 std::optional<Ktx2Image> decodeKtx2(std::span<const std::byte> data) {
     if (data.size() < kHeaderSize) {
         return std::nullopt;
@@ -259,6 +338,14 @@ std::optional<Ktx2Image> decodeKtx2(std::span<const std::byte> data) {
     const std::uint32_t level_count = readU32(data, 40U);
     const std::uint32_t supercompression = readU32(data, 44U);
 
+    // Basis 超压缩：vkFormat = 0，由 Basis 转码器解码（只支持 2D 单图）
+    if (vk_format == 0U) {
+        if (layer_count != 0U || face_count != 1U || depth != 0U ||
+            (supercompression != 1U && supercompression != 2U)) {
+            return std::nullopt;
+        }
+        return transcodeBasisKtx2(data);
+    }
     const std::optional<rhi::TextureFormat> format = formatFromVk(vk_format);
     if (!format.has_value() || type_size != formatTypeSize(*format)) {
         return std::nullopt;

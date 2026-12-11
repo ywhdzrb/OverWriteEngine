@@ -6,7 +6,10 @@
 #include <algorithm>
 #include <cstdio>
 #include <cstring>
+#include <fstream>
+#include <iterator>
 #include <limits>
+#include <string>
 #include <stdexcept>
 
 #ifdef OW_HAVE_ZSTD
@@ -687,8 +690,40 @@ int main() {
         expectThrow(over_chain, "超过完整 mip 链拒绝");
     }
 
+    // Basis 超压缩 KTX2（UASTC 算术编码）：转码为 RGBA8
+    {
+        const std::string path = std::string(OW_ASSET_DIR) + "/basis_512.ktx2";
+        std::ifstream input(path, std::ios::binary);
+        if (!input.is_open()) {
+            std::fprintf(stderr, "[SKIP] 缺少 Basis 测试资产：%s\n", path.c_str());
+        } else {
+            const std::vector<char> raw(
+                (std::istreambuf_iterator<char>(input)), std::istreambuf_iterator<char>());
+            std::vector<std::byte> bytes(raw.size());
+            std::memcpy(bytes.data(), raw.data(), raw.size());
+            const auto image = ow::gfx::decodeKtx2(bytes);
+            check(image.has_value(), "Basis KTX2 解码");
+            if (image.has_value()) {
+                check(image->width_ == 512U && image->height_ == 512U,
+                      "Basis 转码尺寸 512x512");
+                check(image->format_ == ow::rhi::TextureFormat::Rgba8Srgb ||
+                          image->format_ == ow::rhi::TextureFormat::Rgba8Unorm,
+                      "Basis 转码为 RGBA8");
+                check(!image->levels_.empty() &&
+                          image->levels_[0].data_.size() == 512U * 512U * 4U,
+                      "Basis 像素数据完整");
+                if (!image->levels_.empty()) {
+                    const std::size_t stride = 512U * 4U;
+                    const std::size_t center = (256U * stride) + 256U * 4U;
+                    check(image->levels_[0].data_[center + 3U] != std::byte{0},
+                          "Basis 中心像素不透明");
+                }
+            }
+        }
+    }
+
     if (g_failures == 0) {
-        std::printf("[OK] KTX2：三格式往返/mip 链/布局/畸形拒绝\n");
+        std::printf("[OK] KTX2：三格式往返/mip 链/布局/畸形拒绝/Basis 转码\n");
         return 0;
     }
     std::fprintf(stderr, "[FAIL] 共 %d 项失败\n", g_failures);

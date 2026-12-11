@@ -26,6 +26,8 @@
   嵌套滚动容器裁剪与父级求交。
 - 编辑器：框选（`editor::boxSelect` 世界原点投影 + 示例拖拽矩形），隐藏实体与
   相机后方实体不参与，Shift 追加选择。
+- 纹理：KTX2 Basis 超压缩（ETC1S/UASTC）经 vendored Basis Universal 转码为
+  RGBA8（2D 单图，块对齐 padding 裁剪）。
 - 导航：多边形 NavMesh 插件（`nav_mesh`，三角形单元 + 共享边邻接 + A*/漏斗/
   视线拉直 + 分块流式）。
 - 网络：`ReplicationScheduler` 每 peer 令牌桶发送调度（字节预算、突发容量、

@@ -1,7 +1,7 @@
 // KTX2 纹理容器读写：BC7（UNORM/SRGB）、RGBA8（UNORM/SRGB）、RGBA16F。
 // 支持 2D 单面、2D 数组（layerCount>0）、2D cube（faceCount=6，六面数据连续）
-// 与 3D（pixelDepth>0），levelCount 1..32；读取支持 Zstd 超压缩（scheme=2），
-// Basis 超压缩未接。
+// 与 3D（pixelDepth>0），levelCount 1..32；读取支持 Zstd 超压缩（scheme=2）与
+// Basis 超压缩（ETC1S/UASTC，经 Basis Universal 转码为 RGBA8，仅 2D 单图）。
 // 数据层（本文件）不接触 GPU；GPU 上传由 Texture::load 完成。
 // 解码对不可信输入严格校验，失败返回 nullopt；编码对非法参数抛 std::invalid_argument。
 // 线程安全：无共享状态，纯函数可并发调用。
