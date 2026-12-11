@@ -1070,6 +1070,10 @@ private:
     bool cube_ = false;
     bool volume_ = false;
     bool storage_ = false;
+
+public:
+    [[nodiscard]] bool storageMode() const noexcept { return storage_; }
+
     std::uint32_t depth_ = 1;
     std::uint32_t layers_ = 1;
 };
@@ -1397,15 +1401,17 @@ public:
 
             // set0 = 帧 UBO；set1..13 = 材质/环境/阴影/探针/splat/自发光/AO/SDF 纹理槽位；
             // set14 = pass 级 UBO（GI 等独立通道）；set15/16 = GI；
-            // set17 = 自发光颜色因子；set18 = GGX 预过滤环境；set19 = SSR
-            const VkDescriptorSetLayout layouts[20] = {
+            // set17 = 自发光颜色因子；set18 = GGX 预过滤环境；set19 = SSR；
+            // set20 = 光追太阳阴影遮罩
+            const VkDescriptorSetLayout layouts[21] = {
                 set0_layout, set1_layout, set1_layout, set1_layout, set1_layout,
                 set1_layout, set1_layout, set1_layout, set1_layout, set1_layout,
                 set1_layout, set1_layout, set1_layout, set1_layout, pass_layout,
-                set1_layout, set1_layout, set1_layout, set1_layout, set1_layout};
+                set1_layout, set1_layout, set1_layout, set1_layout, set1_layout,
+                set1_layout};
             VkPipelineLayoutCreateInfo layout_info{};
             layout_info.sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO;
-            layout_info.setLayoutCount = 20;
+            layout_info.setLayoutCount = 21;
             layout_info.pSetLayouts = layouts;
             if (desc.pushConstantSize_ > 0) {
                 layout_info.pushConstantRangeCount = 1;
@@ -2662,6 +2668,7 @@ public:
         bool is_depth = false;
         bool is_cube = false;
         bool is_volume = false;
+        bool is_storage = false;
         std::uint32_t texture_depth = 1;
         std::size_t pixel_bytes = 4;
         if (auto* render_target = dynamic_cast<VulkanRenderTarget*>(&texture)) {
@@ -2675,6 +2682,7 @@ public:
             extent = plain->size();
             is_cube = plain->isCube();
             is_volume = plain->isVolume();
+            is_storage = plain->storageMode();
             texture_depth = plain->depth();
             pixel_bytes = plain->pixelBytes();
         } else {
@@ -2723,12 +2731,22 @@ public:
                 vkCmdPipelineBarrier(commands, src_stage, dst_stage, 0, 0, nullptr, 0, nullptr,
                                      1, &barrier);
             };
+            // storage 纹理常驻 GENERAL（compute 可写），读回前后保持该布局
+            const VkImageLayout read_layout = is_storage
+                                                  ? VK_IMAGE_LAYOUT_GENERAL
+                                                  : VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+            const VkAccessFlags read_access =
+                is_storage ? (VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT)
+                           : VK_ACCESS_SHADER_READ_BIT;
+            const VkPipelineStageFlags read_stage =
+                is_storage ? (VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT |
+                              VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT)
+                           : VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT;
             submitOnce(context_, [&](VkCommandBuffer commands) {
                 for (std::uint32_t layer = 0; layer < layer_count; ++layer) {
-                    transition_one(commands, layer, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
-                                   VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
-                                   VK_ACCESS_SHADER_READ_BIT, VK_ACCESS_TRANSFER_READ_BIT,
-                                   VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
+                    transition_one(commands, layer, read_layout,
+                                   VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, read_access,
+                                   VK_ACCESS_TRANSFER_READ_BIT, read_stage,
                                    VK_PIPELINE_STAGE_TRANSFER_BIT);
                 }
                 VkBufferImageCopy region{};
@@ -2738,10 +2756,8 @@ public:
                                        staging.buffer_, 1, &region);
                 for (std::uint32_t layer = 0; layer < layer_count; ++layer) {
                     transition_one(commands, layer, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
-                                   VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
-                                   VK_ACCESS_TRANSFER_READ_BIT, VK_ACCESS_SHADER_READ_BIT,
-                                   VK_PIPELINE_STAGE_TRANSFER_BIT,
-                                   VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT);
+                                   read_layout, VK_ACCESS_TRANSFER_READ_BIT, read_access,
+                                   VK_PIPELINE_STAGE_TRANSFER_BIT, read_stage);
                 }
             });
             void* mapped = nullptr;

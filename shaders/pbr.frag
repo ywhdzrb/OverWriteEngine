@@ -49,6 +49,8 @@ layout(set = 17, binding = 0) uniform sampler2D emissive_factor_texture;
 layout(set = 18, binding = 0) uniform sampler2D prefiltered_environment_texture;
 // set19：屏幕空间反射（RGB=上一帧反射色，A=命中掩码）
 layout(set = 19, binding = 0) uniform sampler2D ssr_texture;
+// set20：光追太阳阴影遮罩（R=可见度，默认白纹理 = 无阴影）
+layout(set = 20, binding = 0) uniform sampler2D shadow_mask_texture;
 // set8/9/10：地形 splat 三层（与 object.frag 的槽位一致；非地形材质绑白纹理）
 layout(set = 8, binding = 0) uniform sampler2D layer1_texture;
 layout(set = 9, binding = 0) uniform sampler2D layer2_texture;
@@ -428,6 +430,9 @@ void main() {
     vec3 specular = (ndf * geometry) * fresnel / max(4.0 * ndotv * ndotl, 1e-4);
     vec3 diffuse_weight = (vec3(1.0) - fresnel) * (1.0 - metallic);
     vec3 sun = frame.sun_color.rgb * frame.sun_direction.w;
+    // 光追太阳阴影遮罩（屏幕空间；未启用时为白色）
+    sun *= texture(shadow_mask_texture,
+                   gl_FragCoord.xy / vec2(textureSize(shadow_mask_texture, 0))).r;
     vec3 direct = (diffuse_weight * albedo / PI + specular) * sun * ndotl;
     direct *= shadowFactor(in_world_position, normal);
 

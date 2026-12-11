@@ -543,6 +543,7 @@ cmd.endPass();
 | `setSceneSdf(tex, bounds_min, bounds_max)` | 材质用场景 SDF 做 AO/间接光 |
 | `clearSceneSdf()` | 恢复 1x1 远距离纹理 |
 | `setGiTexture(rhi::Texture*)` | 屏幕空间 GI，设置后关闭每像素 SDF 间接光 |
+| `setShadowMaskTexture(tex)` | 光追太阳阴影遮罩（R=可见度），与 CSM 相乘；空 = 无阴影 |
 | `setWorldGi(tex, bounds_min, bounds_size)` | 世界空间 GI 缓存（sampler3D），屏外像素的回退光源 |
 | `setInstancingEnabled(bool)` | 关闭后逐物体绘制，用于 draw call 对比 |
 | `setGpuClusterCulling(bool)` | false = CPU 逐簇剔除，true = GPU compute |
@@ -558,6 +559,22 @@ cmd.endPass();
 `Renderer::render` 的绘制顺序是不透明全部先于透明；透明按距离降序，普通单物体、透明实例化组与透明蒙皮统一排序后交错绘制（实例化组作为整体，组内近似降序；粒子固定在最后）。透明排序可以用 `setTransparentSorter` 替换：`sorter->sort(distances, order)` 在 `render` 录制期间调用，把远到近的单元下标写入 `order` 并返回 true；返回 false 或顺序不是合法排列时回退 CPU 排序。实现可以调用 `Device::submitCompute` 独立提交 GPU 排序（不呈现），但会同步等待完成。普通透明网格额外按三角形中心逐三角排序，用每帧动态索引缓冲绘制（无固定索引上限，成本随三角形数增长）；实例化组/蒙皮不逐三角排序。蒙皮走独立管线和关节槽。开启 LOD 的实体在切换带内各画一份，用 Bayer dither 互补 discard。
 
 `RendererStats`：`draw_calls_ / opaque_ / transparent_ / culled_ / cluster_visible_ / cluster_total_`。
+
+### 硬件光追阴影
+
+头文件：`ow/gfx/rt_shadow.hpp`。`RtShadowPass` 把场景静态不透明网格收集成 BLAS/TLAS，从当前帧深度重建世界坐标，向太阳发射 ray query，输出屏幕空间可见度遮罩：
+
+```cpp
+ow::gfx::RtShadowPass shadows(device, OW_SHADER_DIR, width, height);
+shadows.build(scene);  // 几何变化后重建（同步）
+
+renderer.setShadowMaskTexture(shadows.shadowTexture());  // 上一帧结果
+// ... 场景 pass ...
+commands.endPass();
+shadows.render(commands, *depth_target, camera, sun_direction);  // 本帧深度转可采样后计算
+```
+
+遮罩为 RGBA8，R 通道是 3 次抖动射线的可见度（1=无遮挡）。第一帧为全白；每帧写背面纹理并与采样面交换，避免同帧读写竞争。Lambert 与 PBR 的太阳直射项都乘该遮罩，与 CSM 阴影叠加。设备不支持硬件光追时 `supported()` 为 false，`render` 为 no-op，纹理保持白色。只收集基础网格与子网格（不含蒙皮、LOD、虚拟几何、impostor 和透明材质）。
 
 ## 后处理与全屏通道
 

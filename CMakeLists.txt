@@ -169,6 +169,7 @@ add_library(ow_engine
     src/gfx/fbx_skeletal_model.cpp
     src/gfx/fbx_morph.cpp
     src/gfx/morph_weights.cpp
+    src/gfx/rt_shadow.cpp
     src/gfx/mesh_component.cpp
     src/gfx/texture.cpp
     src/gfx/image_decode.cpp
@@ -318,12 +319,12 @@ foreach(shader_file shaders/object.vert shaders/object.frag shaders/skinned.vert
         shaders/prefilter_cube.frag shaders/bc7_preview.frag shaders/billboard.vert
         shaders/particle.vert shaders/particle.frag shaders/taa.frag shaders/ssr.frag
         shaders/velocity.vert shaders/velocity.frag shaders/velocity_skinned.vert
-        shaders/gpu_sort.comp shaders/ray_query_test.comp shaders/sprite.vert shaders/sprite.frag
+        shaders/gpu_sort.comp shaders/ray_query_test.comp shaders/rt_shadow.comp shaders/sprite.vert shaders/sprite.frag
         shaders/texture_lod.frag shaders/texture_array.frag)
     get_filename_component(shader_name ${shader_file} NAME)
     set(spirv_file ${OW_SHADER_DIR}/${shader_name}.spv)
     set(shader_extra_flags "")
-    if(shader_name STREQUAL "ray_query_test.comp")
+    if(shader_name STREQUAL "ray_query_test.comp" OR shader_name STREQUAL "rt_shadow.comp")
         # 光追查询需要 Vulkan 1.2 目标环境（SPIR-V 1.5）
         set(shader_extra_flags --target-env=vulkan1.2)
     endif()
@@ -1103,6 +1104,11 @@ if(BUILD_TESTING)
         OW_SHADER_DIR="${OW_SHADER_DIR}"
     )
     ow_test(test_compute test_compute)
+
+    add_executable(test_rt_shadow tests/test_rt_shadow.cpp)
+    target_link_libraries(test_rt_shadow PRIVATE ow_engine)
+    target_compile_options(test_rt_shadow PRIVATE ${OW_WARNINGS})
+    ow_test(test_rt_shadow test_rt_shadow)
 
     add_executable(test_ray_tracing tests/test_ray_tracing.cpp)
     target_link_libraries(test_ray_tracing PRIVATE ow_engine)

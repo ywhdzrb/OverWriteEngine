@@ -120,7 +120,8 @@
   `build` 重建 BVH；默认输出 RGBA8 色调映射预览，`linear_output_` 输出 Rgba16Float
   线性辐射度，可作为屏幕空间 GI 传给 `Renderer::setGiTexture`（相机视角需与主渲染
   一致）。RHI 另提供硬件光追最小接口（BLAS/TLAS + compute ray query，只支持静态
-  三角形、`update` 同步重建），渲染器与插件尚未接入
+  三角形、`update` 同步重建）；太阳阴影经 `RtShadowPass` + `setShadowMaskTexture`
+  接入渲染器（3 次抖动射线、不含蒙皮/透明/虚拟几何），CPU 光追插件仍用于离线预览
 - WebView 插件依赖系统 `webkit2gtk-4.1`（GTK3），未安装时插件不构建；
   WebKit 在独立共享 GTK 线程运行，Wayland 下强制禁用 DMABUF 渲染器（否则线程内
   GBM 分配失败）；页面按快照刷新（默认 10fps，可调 16ms-5s），每次上传纹理

@@ -40,6 +40,8 @@ layout(set = 13, binding = 0) uniform sampler3D sdf_texture;
 layout(set = 15, binding = 0) uniform sampler2D gi_texture;
 layout(set = 16, binding = 0) uniform sampler3D world_gi_texture;
 layout(set = 17, binding = 0) uniform sampler2D emissive_factor_texture;
+// set20：光追太阳阴影遮罩（R=可见度，默认白纹理 = 无阴影）
+layout(set = 20, binding = 0) uniform sampler2D shadow_mask_texture;
 
 // 场景 SDF 采样（阶段 1：世界范围固定 [-8, 8]^3）
 float sampleSceneSdf(vec3 world_position) {
@@ -339,7 +341,11 @@ void main() {
                      pc.params0.x * ndotl;
 
     const float shadow = shadowFactor(in_world_position, normalize(in_normal));
-    vec3 color = ambient + (diffuse + frame.sun_color.rgb * specular) * shadow;
+    const float rt_visibility =
+        texture(shadow_mask_texture,
+                gl_FragCoord.xy / vec2(textureSize(shadow_mask_texture, 0))).r;
+    vec3 color =
+        ambient + (diffuse + frame.sun_color.rgb * specular) * shadow * rt_visibility;
     // 自发光：直接叠加，不受光照/阴影影响（黑纹理 = 无自发光）
     const vec3 emissive = texture(emissive_texture, in_uv * pc.params0.zw).rgb *
                           texture(emissive_factor_texture, vec2(0.5)).rgb;

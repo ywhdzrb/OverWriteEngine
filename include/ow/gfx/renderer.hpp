@@ -245,6 +245,11 @@ public:
     // 同时关闭每像素 SDF 间接光（避免重复计算）；nullptr 恢复默认黑纹理。
     // 纹理必须与场景颜色目标同尺寸，并在使用期间保持存活。
     void setGiTexture(rhi::Texture* texture) noexcept { gi_texture_ = texture; }
+    // 光追太阳阴影遮罩（R=可见度，由 RtShadowPass 生成）；空 = 无阴影（白纹理）。
+    // 与 CSM 阴影相乘；Lambert 与 PBR 的直射太阳项都采样。
+    void setShadowMaskTexture(rhi::Texture* texture) noexcept {
+        shadow_mask_texture_ = texture;
+    }
     // 世界空间 GI 缓存（GiPass::worldGiTexture）+ 世界包围盒；材质着色采样
     void setWorldGi(std::shared_ptr<Texture> texture, const glm::vec3& bounds_min,
                     const glm::vec3& bounds_size);
@@ -491,7 +496,8 @@ private:
     std::shared_ptr<Texture> default_sdf_texture_;  // 1x1x1 远距离（无遮蔽）
     glm::vec3 sdf_bounds_min_{0.0f};
     glm::vec3 sdf_bounds_size_{1.0f};
-    rhi::Texture* gi_texture_ = nullptr;  // 累积 GI（为空时用黑纹理 + 每像素 SDF GI）
+    rhi::Texture* gi_texture_ = nullptr;
+    rhi::Texture* shadow_mask_texture_ = nullptr;  // 累积 GI（为空时用黑纹理 + 每像素 SDF GI）
     std::vector<std::unique_ptr<rhi::Buffer>> cluster_planes_buffers_;
     std::unordered_map<ClusterResourceKey, ClusterGpuResources, ClusterResourceKeyHash>
         cluster_resources_;

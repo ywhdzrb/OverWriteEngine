@@ -102,6 +102,9 @@ struct RenderPassDesc {
 | `Sdf` | 13 | 场景 SDF（sampler3D） |
 | `Gi` | 15 | 屏幕空间 GI；set14 留给 pass UBO |
 | `WorldGi` | 16 | 世界空间 GI 缓存（sampler3D） |
+| `PrefilteredEnvironment` | 18 | GGX 预过滤环境 |
+| `Ssr` | 19 | 屏幕空间反射 |
+| `ShadowMask` | 20 | 光追太阳阴影遮罩（R=可见度） |
 
 ## Device
 

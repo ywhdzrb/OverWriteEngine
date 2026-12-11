@@ -2218,6 +2218,9 @@ void Renderer::bindMaterialTextures(rhi::CommandList& commands, const Material& 
     bindTexture(material.layer2_, white_texture_, rhi::TextureSlot::Layer2);
     bindTexture(material.splat_map_, white_texture_, rhi::TextureSlot::SplatMap);
     // 自发光：贴图优先；无贴图时用 Material::emission_ 生成 1×1 HDR 纹理
+    commands.bindTexture(
+        shadow_mask_texture_ != nullptr ? *shadow_mask_texture_ : white_texture_->rhiTexture(),
+        rhi::TextureSlot::ShadowMask);
     if (material.emissive_ != nullptr) {
         commands.bindTexture(material.emissive_->rhiTexture(), rhi::TextureSlot::Emissive);
     } else if (material.emission_ != glm::vec3(0.0f)) {
