@@ -1,0 +1,248 @@
+// 2D UI 控件树实现。
+
+#include "ow/ui/ui.hpp"
+
+#include "ow/gfx/sprite_batch.hpp"
+
+#include <algorithm>
+#include <utility>
+
+namespace ow::ui {
+
+namespace {
+
+// 纯色矩形：使用 SpriteBatch 的默认纹理（调用方 begin 时传 1x1 白）
+void drawRect(gfx::SpriteBatch& batch, const glm::vec2& center, const glm::vec2& size,
+              const glm::vec4& color) {
+    gfx::Sprite sprite;
+    sprite.position_ = center;
+    sprite.size_ = size;
+    sprite.color_ = color;
+    batch.draw(sprite);
+}
+
+} // namespace
+
+Element& Element::setRect(const glm::vec2& position, const glm::vec2& size) noexcept {
+    position_ = position;
+    size_ = glm::max(size, glm::vec2(0.0f));
+    return *this;
+}
+
+glm::vec2 Element::worldPosition() const noexcept {
+    return parent_ != nullptr ? parent_->worldPosition() + position_ : position_;
+}
+
+bool Element::contains(const glm::vec2& point) const noexcept {
+    const glm::vec2 origin = worldPosition();
+    return point.x >= origin.x && point.y >= origin.y && point.x <= origin.x + size_.x &&
+           point.y <= origin.y + size_.y;
+}
+
+Element& Element::add(std::unique_ptr<Element> child) {
+    child->parent_ = this;
+    Element& reference = *child;
+    children_.push_back(std::move(child));
+    return reference;
+}
+
+Element* Element::hitTest(const glm::vec2& point) noexcept {
+    if (!visible_ || !enabled_ || !contains(point)) {
+        return nullptr;
+    }
+    // 后添加的在上层，先测
+    for (auto it = children_.rbegin(); it != children_.rend(); ++it) {
+        if (Element* hit = (*it)->hitTest(point); hit != nullptr) {
+            return hit;
+        }
+    }
+    return parent_ != nullptr ? this : nullptr;
+}
+
+void Element::draw(gfx::SpriteBatch& batch) const {
+    if (!visible_) {
+        return;
+    }
+    drawChildren(batch);
+}
+
+void Element::drawChildren(gfx::SpriteBatch& batch) const {
+    for (const std::unique_ptr<Element>& child : children_) {
+        child->draw(batch);
+    }
+}
+
+glm::vec2 Element::worldCenter() const noexcept {
+    return worldPosition() + size_ * 0.5f;
+}
+
+void Panel::draw(gfx::SpriteBatch& batch) const {
+    if (!visible_) {
+        return;
+    }
+    drawRect(batch, worldCenter(), size_, color_);
+    drawChildren(batch);
+}
+
+void Image::draw(gfx::SpriteBatch& batch) const {
+    if (!visible_) {
+        return;
+    }
+    if (texture_ != nullptr) {
+        gfx::Sprite sprite;
+        sprite.position_ = worldCenter();
+        sprite.size_ = size_;
+        sprite.color_ = tint_;
+        sprite.uv_ = uv_;
+        batch.draw(sprite, *texture_);
+    }
+    drawChildren(batch);
+}
+
+void Label::draw(gfx::SpriteBatch& batch) const {
+    if (!visible_ || font_ == nullptr || text_.empty()) {
+        return;
+    }
+    // 文本左上角 = 元素左上角（世界坐标 +Y 向上）
+    const glm::vec2 origin = worldPosition() + glm::vec2(0.0f, size_.y);
+    gfx::drawText(batch, *font_, text_, origin, color_, wrap_width_, scale_);
+    drawChildren(batch);
+}
+
+bool Button::onPointerDown(const Pointer& pointer) {
+    if (!enabled_ || !contains(pointer.position_)) {
+        return false;
+    }
+    pressed_ = true;
+    return true;
+}
+
+void Button::onPointerUp(const Pointer& pointer) {
+    if (!pressed_) {
+        return;
+    }
+    pressed_ = false;
+    if (enabled_ && contains(pointer.position_) && on_click_) {
+        on_click_();
+    }
+}
+
+void Button::draw(gfx::SpriteBatch& batch) const {
+    if (!visible_) {
+        return;
+    }
+    glm::vec4 color = normal_color_;
+    if (!enabled_) {
+        color = pressed_color_;
+    } else if (pressed_) {
+        color = pressed_color_;
+    } else if (hovered_) {
+        color = hover_color_;
+    }
+    drawRect(batch, worldCenter(), size_, color);
+    if (font_ != nullptr && !text_.empty()) {
+        const glm::vec2 extent = font_->measure(text_);
+        const glm::vec2 center = worldCenter();
+        const glm::vec2 origin = center + glm::vec2(-extent.x * 0.5f, extent.y * 0.5f);
+        gfx::drawText(batch, *font_, text_, origin, text_color_);
+    }
+    drawChildren(batch);
+}
+
+Slider::Slider(float minimum, float maximum, float value) {
+    minimum_ = minimum;
+    maximum_ = maximum;
+    setValue(value);
+}
+
+Slider& Slider::setValue(float value) noexcept {
+    value_ = std::clamp(value, minimum_, maximum_);
+    return *this;
+}
+
+void Slider::updateFromPointer(const Pointer& pointer) {
+    const float width = std::max(size_.x, 1e-4f);
+    const float t = std::clamp((pointer.position_.x - worldPosition().x) / width, 0.0f,
+                               1.0f);
+    const float next = minimum_ + t * (maximum_ - minimum_);
+    if (next != value_) {
+        value_ = next;
+        if (on_change_) {
+            on_change_(value_);
+        }
+    }
+}
+
+bool Slider::onPointerDown(const Pointer& pointer) {
+    if (!enabled_ || !contains(pointer.position_)) {
+        return false;
+    }
+    dragging_ = true;
+    updateFromPointer(pointer);
+    return true;
+}
+
+void Slider::onPointerMove(const Pointer& pointer) {
+    if (dragging_) {
+        updateFromPointer(pointer);
+    }
+}
+
+void Slider::onPointerUp(const Pointer& /*pointer*/) {
+    dragging_ = false;
+}
+
+void Slider::draw(gfx::SpriteBatch& batch) const {
+    if (!visible_) {
+        return;
+    }
+    const glm::vec2 origin = worldPosition();
+    const float track_height = 6.0f;
+    const float track_y = origin.y + size_.y * 0.5f - track_height * 0.5f;
+    drawRect(batch, {origin.x + size_.x * 0.5f, track_y + track_height * 0.5f},
+             {size_.x, track_height}, track_color_);
+    const float range = maximum_ - minimum_;
+    const float t = range > 0.0f ? (value_ - minimum_) / range : 0.0f;
+    const float fill_width = size_.x * t;
+    if (fill_width > 0.0f) {
+        drawRect(batch, {origin.x + fill_width * 0.5f, track_y + track_height * 0.5f},
+                 {fill_width, track_height}, fill_color_);
+    }
+    const float knob = 12.0f;
+    drawRect(batch, {origin.x + size_.x * t, origin.y + size_.y * 0.5f},
+             {knob, knob}, enabled_ ? glm::vec4(0.92f, 0.94f, 0.98f, 1.0f)
+                                    : glm::vec4(0.5f, 0.5f, 0.55f, 1.0f));
+    drawChildren(batch);
+}
+
+bool UiRoot::update(const Pointer& pointer) {
+    Element* target = hitTest(pointer.position_);
+    // 悬停状态切换（只记录最上层命中元素）
+    if (hovered_ != nullptr && hovered_ != target) {
+        hovered_->hovered_ = false;
+    }
+    if (target != nullptr) {
+        target->hovered_ = true;
+    }
+    hovered_ = target;
+
+    bool consumed = target != nullptr;
+    if (pointer.pressed_ && captured_ == nullptr && target != nullptr) {
+        if (target->onPointerDown(pointer)) {
+            captured_ = target;
+        }
+    }
+    if (captured_ != nullptr) {
+        if (pointer.down_) {
+            captured_->onPointerMove(pointer);
+        }
+        if (pointer.released_) {
+            captured_->onPointerUp(pointer);
+            captured_ = nullptr;
+        }
+        consumed = true;
+    }
+    return consumed;
+}
+
+} // namespace ow::ui

@@ -15,6 +15,7 @@
 | [物理](physics.md) | Jolt 包装：刚体、约束、查询、角色 |
 | [音频与脚本](audio-script.md) | miniaudio、Lua 绑定 |
 | [网络](net.md) | 快照/输入编解码、快照增量、客户端插值、预测回滚、服务器延迟补偿、实体所有权与生命周期事件、复制相关性过滤、可靠消息通道、UDP socket |
+| [UI 与 2D 文本](ui.md) | 字体烘焙、文本绘制、保留模式控件树与指针路由 |
 | [工具与插件](tooling.md) | ImGui 调试层、编辑器辅助、插件系统 |
 
 ## 通用约定
@@ -40,6 +41,7 @@
 | `ow::net` | `ow/net/` | 快照/输入编解码、增量压缩、插值缓冲、预测回滚、延迟补偿、实体所有权与生命周期事件、复制相关性过滤、可靠消息、UDP socket |
 | `ow::debug` | `ow/debug/` | ImGui 叠加层 |
 | `ow::editor` | `ow/editor/` | 编辑器辅助（gizmo 数学、多选、撤销栈） |
+| `ow::ui` | `ow/ui/` | UI 控件树、字体与 2D 文本 |
 | `ow::plugin` | `ow/plugin/` | 插件注册与生命周期 |
 
 构建目标为 `ow_engine`（静态库），外部项目使用别名 `OverWriteEngine::engine`。链接后即可使用以上全部模块。

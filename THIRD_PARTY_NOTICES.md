@@ -12,6 +12,7 @@
 | Lua | 5.4.8 | MIT | Copyright 1994-2025 Lua.org, PUC-Rio |
 | sol2 | vendored | MIT | Copyright 2013-2022 Rapptz, ThePhD and contributors |
 | stb_image | 2.30 | Public domain / MIT | Sean Barrett |
+| stb_truetype | 1.28 | Public domain / MIT | Sean Barrett |
 | tinyobjloader | vendored | MIT | Copyright 2012-Present Syoyo Fujita and contributors |
 | cgltf | vendored | MIT | Copyright 2018-2021 Johannes Kuhlmann |
 | ufbx | vendored | MIT（双许可，本项目选择 MIT） | Copyright 2020 Samuli Raivio |

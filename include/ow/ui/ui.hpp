@@ -1,0 +1,247 @@
+// 2D UI：保留模式控件树、绝对定位、指针命中与事件路由。
+// 职责：面板/标签/按钮/滑杆的最小控件集，绘制复用 SpriteBatch 与 Font。
+// 设计：
+//   - 坐标是 2D 世界坐标（+Y 向上，与 Camera::setOrthographic 一致），
+//     元素 position_ 为左下角，子元素位置相对父元素累加
+//   - 控件按添加顺序绘制，后添加的覆盖在上；命中测试从上层往下
+//   - 指针事件由 UiRoot::update 分发：按下命中元素后捕获指针，直到抬起
+//   - 绘制只依赖 SpriteBatch（默认纹理画纯色）与 Font（文字）
+// 线程安全：限主线程。
+
+#pragma once
+
+#include <cstddef>
+#include <cstdint>
+#include <functional>
+#include <memory>
+#include <string>
+#include <string_view>
+#include <vector>
+
+#include <glm/glm.hpp>
+
+#include "ow/gfx/font.hpp"
+
+namespace ow::gfx {
+class SpriteBatch;
+class Texture;
+} // namespace ow::gfx
+
+namespace ow::ui {
+
+// 指针状态：pressed/released 表示本帧的边沿，down 表示当前按住
+struct Pointer {
+    glm::vec2 position_{0.0f};
+    bool down_ = false;
+    bool pressed_ = false;
+    bool released_ = false;
+};
+
+class UiRoot;
+
+class Element {
+    friend class UiRoot;  // 根节点维护悬停状态
+public:
+    virtual ~Element() = default;
+    Element(const Element&) = delete;
+    Element& operator=(const Element&) = delete;
+
+    // 位置为相对父元素的左下角；尺寸为世界单位
+    Element& setRect(const glm::vec2& position, const glm::vec2& size) noexcept;
+    [[nodiscard]] const glm::vec2& position() const noexcept { return position_; }
+    [[nodiscard]] const glm::vec2& size() const noexcept { return size_; }
+    [[nodiscard]] glm::vec2 worldPosition() const noexcept;
+    [[nodiscard]] bool contains(const glm::vec2& point) const noexcept;
+
+    Element& setVisible(bool visible) noexcept {
+        visible_ = visible;
+        return *this;
+    }
+    [[nodiscard]] bool visible() const noexcept { return visible_; }
+    Element& setEnabled(bool enabled) noexcept {
+        enabled_ = enabled;
+        return *this;
+    }
+    [[nodiscard]] bool enabled() const noexcept { return enabled_; }
+    [[nodiscard]] bool hovered() const noexcept { return hovered_; }
+
+    // 添加子元素（拥有所有权）；返回引用便于链式设置
+    Element& add(std::unique_ptr<Element> child);
+
+    // 命中测试：返回最上层（最后添加）可见且启用的元素；point 为世界坐标。
+    // 没有父节点的根节点不把自身作为命中结果（避免全屏根吞掉全部输入）。
+    [[nodiscard]] Element* hitTest(const glm::vec2& point) noexcept;
+
+    // 事件回调：返回 true 表示消费，UiRoot 会捕获指针到抬起
+    virtual bool onPointerDown(const Pointer& /*pointer*/) { return false; }
+    virtual void onPointerMove(const Pointer& /*pointer*/) {}
+    virtual void onPointerUp(const Pointer& /*pointer*/) {}
+
+    // 绘制自身与子元素；调用方需已 SpriteBatch::begin（默认纹理建议 1x1 白色）
+    virtual void draw(gfx::SpriteBatch& batch) const;
+
+protected:
+    Element() = default;
+
+    // 子类绘制用：世界坐标矩形中心与尺寸
+    [[nodiscard]] glm::vec2 worldCenter() const noexcept;
+    void drawChildren(gfx::SpriteBatch& batch) const;
+
+    glm::vec2 position_{0.0f};
+    glm::vec2 size_{0.0f};
+    bool visible_ = true;
+    bool enabled_ = true;
+    Element* parent_ = nullptr;
+    std::vector<std::unique_ptr<Element>> children_;
+    bool hovered_ = false;
+    bool pressed_ = false;
+};
+
+// 纯色面板：作为容器与背景
+class Panel final : public Element {
+public:
+    Panel& setColor(const glm::vec4& color) noexcept {
+        color_ = color;
+        return *this;
+    }
+    void draw(gfx::SpriteBatch& batch) const override;
+
+private:
+    glm::vec4 color_{0.12f, 0.13f, 0.16f, 0.92f};
+};
+
+// 图片：引用外部纹理（不拥有），可指定 UV 子矩形与着色
+class Image final : public Element {
+public:
+    Image& setTexture(gfx::Texture* texture) noexcept {
+        texture_ = texture;
+        return *this;
+    }
+    Image& setUv(const glm::vec4& uv) noexcept {
+        uv_ = uv;
+        return *this;
+    }
+    Image& setTint(const glm::vec4& tint) noexcept {
+        tint_ = tint;
+        return *this;
+    }
+    void draw(gfx::SpriteBatch& batch) const override;
+
+private:
+    gfx::Texture* texture_ = nullptr;
+    glm::vec4 uv_{0.0f, 0.0f, 1.0f, 1.0f};
+    glm::vec4 tint_{1.0f};
+};
+
+// 文本标签：左上角对齐元素左上角，支持 \n 与自动换行
+class Label final : public Element {
+public:
+    Label& setFont(gfx::Font* font) noexcept {
+        font_ = font;
+        return *this;
+    }
+    Label& setText(std::string text) {
+        text_ = std::move(text);
+        return *this;
+    }
+    Label& setColor(const glm::vec4& color) noexcept {
+        color_ = color;
+        return *this;
+    }
+    Label& setScale(float scale) noexcept {
+        scale_ = scale;
+        return *this;
+    }
+    Label& setWrapWidth(float width) noexcept {
+        wrap_width_ = width;
+        return *this;
+    }
+    [[nodiscard]] const std::string& text() const noexcept { return text_; }
+    void draw(gfx::SpriteBatch& batch) const override;
+
+private:
+    gfx::Font* font_ = nullptr;
+    std::string text_;
+    glm::vec4 color_{0.92f, 0.93f, 0.95f, 1.0f};
+    float scale_ = 1.0f;
+    float wrap_width_ = 0.0f;
+};
+
+// 按钮：悬停/按压变色，抬起时指针仍在按钮内触发回调
+class Button final : public Element {
+public:
+    Button& setFont(gfx::Font* font) noexcept {
+        font_ = font;
+        return *this;
+    }
+    Button& setText(std::string text) {
+        text_ = std::move(text);
+        return *this;
+    }
+    Button& setOnClick(std::function<void()> callback) {
+        on_click_ = std::move(callback);
+        return *this;
+    }
+    [[nodiscard]] const std::string& text() const noexcept { return text_; }
+
+    bool onPointerDown(const Pointer& pointer) override;
+    void onPointerUp(const Pointer& pointer) override;
+    void draw(gfx::SpriteBatch& batch) const override;
+
+private:
+    gfx::Font* font_ = nullptr;
+    std::string text_;
+    std::function<void()> on_click_;
+    glm::vec4 normal_color_{0.2f, 0.22f, 0.27f, 1.0f};
+    glm::vec4 hover_color_{0.26f, 0.29f, 0.36f, 1.0f};
+    glm::vec4 pressed_color_{0.16f, 0.18f, 0.22f, 1.0f};
+    glm::vec4 text_color_{0.95f, 0.96f, 0.98f, 1.0f};
+};
+
+// 滑杆：水平拖动，值域 [min, max]
+class Slider final : public Element {
+public:
+    Slider(float minimum, float maximum, float value = 0.0f);
+
+    [[nodiscard]] float value() const noexcept { return value_; }
+    Slider& setValue(float value) noexcept;
+    Slider& setOnChange(std::function<void(float)> callback) {
+        on_change_ = std::move(callback);
+        return *this;
+    }
+    [[nodiscard]] bool dragging() const noexcept { return dragging_; }
+
+    bool onPointerDown(const Pointer& pointer) override;
+    void onPointerMove(const Pointer& pointer) override;
+    void onPointerUp(const Pointer& pointer) override;
+    void draw(gfx::SpriteBatch& batch) const override;
+
+private:
+    void updateFromPointer(const Pointer& pointer);
+
+    float minimum_ = 0.0f;
+    float maximum_ = 1.0f;
+    float value_ = 0.0f;
+    bool dragging_ = false;
+    std::function<void(float)> on_change_;
+    glm::vec4 track_color_{0.16f, 0.17f, 0.21f, 1.0f};
+    glm::vec4 fill_color_{0.35f, 0.52f, 0.85f, 1.0f};
+};
+
+// UI 根节点：分发指针事件、管理捕获与悬停状态
+class UiRoot final : public Element {
+public:
+    // 每帧调用一次（绘制前）；返回 true 表示指针被 UI 消费，应用应屏蔽游戏输入
+    bool update(const Pointer& pointer);
+
+    // 指针捕获元素（按住期间）
+    [[nodiscard]] Element* captured() const noexcept { return captured_; }
+
+    void draw(gfx::SpriteBatch& batch) const override { Element::draw(batch); }
+
+private:
+    Element* hovered_ = nullptr;
+    Element* captured_ = nullptr;
+};
+
+} // namespace ow::ui

@@ -146,6 +146,8 @@ add_library(ow_engine
     src/gfx/platform.cpp
     src/gfx/window.cpp
     src/gfx/sprite_batch.cpp
+    src/gfx/font.cpp
+    src/ui/ui.cpp
     src/gfx/sprite_animation.cpp
     src/gfx/morph_animation.cpp
     src/gfx/data_uri.cpp
@@ -1104,6 +1106,11 @@ if(BUILD_TESTING)
         OW_SHADER_DIR="${OW_SHADER_DIR}"
     )
     ow_test(test_sprite_batch test_sprite_batch)
+
+    add_executable(test_ui tests/test_ui.cpp)
+    target_link_libraries(test_ui PRIVATE ow_engine)
+    target_compile_options(test_ui PRIVATE ${OW_WARNINGS})
+    ow_test(test_ui test_ui)
 
     add_executable(test_sprite_animation tests/test_sprite_animation.cpp)
     target_link_libraries(test_sprite_animation PRIVATE ow_engine)

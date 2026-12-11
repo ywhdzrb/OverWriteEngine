@@ -16,6 +16,8 @@
   热重载、分块流送；glTF 支持内嵌 data URI 的 buffer 与贴图；KTX2 未压缩 2D 保留
   文件 mip 链；KTX2 BC7 2D 数组支持多 mip 与 sampler2DArray 采样；匿名网格/材质、子网格、LOD 链与 create/createSolid/load 纹理（含 KTX2/BC7 原始层级）可内嵌场景 JSON 并在加载后重建；网络快照支持 MTU 分片与乱序重组。
 - 模型：glTF 静态/蒙皮网格导入 morph targets，`Mesh`/`SkinnedMesh::setMorphWeights` 手动驱动（CPU 重算 + GPU 更新）；glTF weights 动画可解析为 `MorphClip` 采样；FBX blend shapes（Blender shape key）导入为形态键；骨骼弹簧求解器（`anim::BoneSpring`）用于头发/裙摆/尾巴次级动画。
+- 2D UI：`gfx::Font`（stb_truetype 烘焙图集）、`gfx::drawText`、`ui::Element` 控件树
+  （Panel/Image/Label/Button/Slider）、指针捕获与命中路由。
 - 透明排序：`Renderer::setTransparentSorter` 可替换单元排序，gpu_sort 插件的
   `GpuTransparentSorter` 接入；RHI 新增 `Device::submitCompute`（帧外独立提交，
   不呈现）。
@@ -30,4 +32,4 @@
 - SDK 共享库安装与 `find_package`。
 - `blank`、`first_person`、`2d` 三个模板，支持源码树外构建。
 - 插件 SDK 独立打包。
-- 144 项自动化测试。
+- 145 项自动化测试。

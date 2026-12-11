@@ -7,6 +7,7 @@
 #include "ow/gfx/camera.hpp"
 #include "ow/gfx/clusterized_mesh.hpp"
 #include "ow/gfx/environment.hpp"
+#include "ow/gfx/font.hpp"
 #include "ow/gfx/frustum.hpp"
 #include "ow/gfx/fullscreen_pass.hpp"
 #include "ow/gfx/gi_pass.hpp"
