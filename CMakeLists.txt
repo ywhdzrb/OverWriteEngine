@@ -167,6 +167,7 @@ add_library(ow_engine
     src/gfx/skinned_model.cpp
     src/gfx/fbx_skeletal_model.cpp
     src/gfx/fbx_morph.cpp
+    src/gfx/morph_weights.cpp
     src/gfx/mesh_component.cpp
     src/gfx/texture.cpp
     src/gfx/image_decode.cpp

@@ -18,6 +18,8 @@
 #include <vector>
 
 #include "ow/gfx/mesh_loader.hpp"
+
+#include "morph_weights.hpp"
 #include "ow/log.hpp"
 
 namespace ow::gfx {
@@ -63,6 +65,7 @@ Mesh::Mesh(rhi::Device& device, std::span<const Vertex> vertices,
         base_vertices_ = cpu_vertices_;
         morph_targets_.assign(morph_targets.begin(), morph_targets.end());
         morph_weights_.assign(morph_targets_.size(), 0.0f);
+        detail::buildMorphChannels(morph_targets_, morph_channels_);
     }
     ++revision_;
     recomputeBounds(vertices);
@@ -312,7 +315,27 @@ void Mesh::setMorphWeights(std::span<const float> weights) {
     }
     morph_weights_.assign(morph_targets_.size(), 0.0f);
     std::copy(weights.begin(), weights.end(), morph_weights_.begin());
+    applyMorphWeights();
+}
 
+void Mesh::setMorphChannelWeights(std::span<const float> weights) {
+    if (morph_targets_.empty()) {
+        throw std::runtime_error("网格没有形态键");
+    }
+    if (weights.size() > morph_channels_.size()) {
+        throw std::runtime_error("形态键通道权重数量超过通道数");
+    }
+    for (float weight : weights) {
+        if (!std::isfinite(weight)) {
+            throw std::runtime_error("形态键通道权重必须是有限值");
+        }
+    }
+    detail::computeMorphChannelWeights(morph_targets_, morph_channels_, weights,
+                                       morph_weights_);
+    applyMorphWeights();
+}
+
+void Mesh::applyMorphWeights() {
     std::vector<Vertex> deformed = base_vertices_;
     for (std::size_t target = 0; target < morph_targets_.size(); ++target) {
         const float weight = morph_weights_[target];

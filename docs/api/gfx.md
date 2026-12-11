@@ -156,6 +156,8 @@ mesh->setMorphWeights({0.5f, 1.0f});
 
 `setMorphWeights` 按 `base + Σ weight × delta` 在 CPU 重算位置/法线并上传 GPU；权重可为任意有限值，缺省目标按 0。静态 `Mesh` 与 `SkinnedMesh` 都支持（蒙皮网格保留每顶点关节/权重）。
 
+FBX morpher 的多 keyframe 通道用 `MorphTarget::channel_`（同值归组）与 `target_weight_`（权重轴位置）表达；`setMorphChannelWeights` 按通道权重在相邻形状之间线性插值，超出权重轴两端时夹到端点形状。`setMorphWeights` 仍是逐 target 直接叠加，两个接口不要混用同一组目标。
+
 glTF weights 动画用 `loadGltfMorphClips` 解析为 `MorphClipBinding`（节点名/索引、目标数、`anim::MorphClip`），每帧采样后传给 `setMorphWeights`。
 
 FBX 一个 blend channel 对应一个形状；多 keyframe 通道（通道内带多个目标形状）取目标权重最高的形状，通道内插值不在支持范围。

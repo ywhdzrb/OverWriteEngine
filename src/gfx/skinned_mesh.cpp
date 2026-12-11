@@ -9,6 +9,8 @@
 #include <stdexcept>
 #include <string>
 
+#include "morph_weights.hpp"
+
 #include "ow/log.hpp"
 
 namespace ow::gfx {
@@ -33,6 +35,7 @@ SkinnedMesh::SkinnedMesh(rhi::Device& device, std::span<const SkinnedVertex> ver
     base_vertices_.assign(vertices.begin(), vertices.end());
     morph_targets_.assign(morphs.begin(), morphs.end());
     morph_weights_.assign(morph_targets_.size(), 0.0f);
+    detail::buildMorphChannels(morph_targets_, morph_channels_);
     rhi::BufferDesc vertex_desc{};
     vertex_desc.usage_ = rhi::BufferUsage::Vertex;
     vertex_desc.data_ = std::as_bytes(vertices);
@@ -82,6 +85,27 @@ void SkinnedMesh::setMorphWeights(std::span<const float> weights) {
     }
     morph_weights_.assign(morph_targets_.size(), 0.0f);
     std::copy(weights.begin(), weights.end(), morph_weights_.begin());
+    applyMorphWeights();
+}
+
+void SkinnedMesh::setMorphChannelWeights(std::span<const float> weights) {
+    if (morph_targets_.empty()) {
+        throw std::runtime_error("蒙皮网格没有形态键");
+    }
+    if (weights.size() > morph_channels_.size()) {
+        throw std::runtime_error("形态键通道权重数量超过通道数");
+    }
+    for (float weight : weights) {
+        if (!std::isfinite(weight)) {
+            throw std::runtime_error("形态键通道权重必须是有限值");
+        }
+    }
+    detail::computeMorphChannelWeights(morph_targets_, morph_channels_, weights,
+                                       morph_weights_);
+    applyMorphWeights();
+}
+
+void SkinnedMesh::applyMorphWeights() {
     std::vector<SkinnedVertex> deformed = base_vertices_;
     for (std::size_t target = 0; target < morph_targets_.size(); ++target) {
         const float weight = morph_weights_[target];

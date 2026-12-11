@@ -719,43 +719,64 @@ MeshData loadFbxData(std::string_view path) {
         }
     }
 
-    // 合并各 node 的形态键：同名通道增量拼接到整体顶点区间，缺失部分补零
+    // 合并各 node 的形态键：按「通道名 + target_weight」归组，增量拼接到整体
+    // 顶点区间，缺失部分补零；多 node 的同名通道（身体/衣服等）共享一个权重
     if (!node_morphs.empty()) {
-        std::vector<std::string> target_names;
+        struct MergedKey {
+            std::string channel_name_;
+            float target_weight_ = 1.0f;
+        };
+        std::vector<MergedKey> merged_keys;
         for (const NodeMorphs& node_morph : node_morphs) {
             for (const MorphTarget& target : node_morph.targets_) {
-                if (std::find(target_names.begin(), target_names.end(), target.name_) ==
-                    target_names.end()) {
-                    target_names.push_back(target.name_);
+                const std::string& channel_name = target.channel_name_.empty()
+                                                      ? target.name_
+                                                      : target.channel_name_;
+                const auto existing = std::find_if(
+                    merged_keys.begin(), merged_keys.end(),
+                    [&](const MergedKey& key) {
+                        return key.channel_name_ == channel_name &&
+                               std::abs(key.target_weight_ - target.target_weight_) <
+                                   1e-6f;
+                    });
+                std::size_t target_index = 0;
+                if (existing == merged_keys.end()) {
+                    target_index = mesh.morphs_.size();
+                    MorphTarget merged;
+                    merged.name_ = target.name_;
+                    merged.channel_name_ = target.channel_name_;
+                    merged.target_weight_ = target.target_weight_;
+                    merged.position_deltas_.assign(mesh.vertices_.size(), glm::vec3(0.0f));
+                    merged.normal_deltas_.assign(mesh.vertices_.size(), glm::vec3(0.0f));
+                    mesh.morphs_.push_back(std::move(merged));
+                    merged_keys.push_back({channel_name, target.target_weight_});
+                } else {
+                    target_index = static_cast<std::size_t>(
+                        std::distance(merged_keys.begin(), existing));
+                }
+                MorphTarget& merged = mesh.morphs_[target_index];
+                std::copy(target.position_deltas_.begin(), target.position_deltas_.end(),
+                          merged.position_deltas_.begin() +
+                              static_cast<std::ptrdiff_t>(node_morph.vertex_offset_));
+                if (target.normal_deltas_.size() == target.position_deltas_.size()) {
+                    std::copy(target.normal_deltas_.begin(),
+                              target.normal_deltas_.end(),
+                              merged.normal_deltas_.begin() +
+                                  static_cast<std::ptrdiff_t>(
+                                      node_morph.vertex_offset_));
                 }
             }
         }
-        mesh.morphs_.resize(target_names.size());
-        for (std::size_t target_index = 0; target_index < target_names.size();
-             ++target_index) {
-            MorphTarget& merged = mesh.morphs_[target_index];
-            merged.name_ = target_names[target_index];
-            merged.position_deltas_.assign(mesh.vertices_.size(), glm::vec3(0.0f));
-            merged.normal_deltas_.assign(mesh.vertices_.size(), glm::vec3(0.0f));
-            for (const NodeMorphs& node_morph : node_morphs) {
-                for (const MorphTarget& target : node_morph.targets_) {
-                    if (target.name_ != merged.name_) {
-                        continue;
-                    }
-                    std::copy(target.position_deltas_.begin(),
-                              target.position_deltas_.end(),
-                              merged.position_deltas_.begin() +
-                                  static_cast<std::ptrdiff_t>(node_morph.vertex_offset_));
-                    if (target.normal_deltas_.size() == target.position_deltas_.size()) {
-                        std::copy(target.normal_deltas_.begin(),
-                                  target.normal_deltas_.end(),
-                                  merged.normal_deltas_.begin() +
-                                      static_cast<std::ptrdiff_t>(
-                                          node_morph.vertex_offset_));
-                    }
-                    break;
-                }
-            }
+        // 按通道名分配全局通道号（不同 node 的同名通道合并）
+        std::unordered_map<std::string, int> channel_ids;
+        for (MorphTarget& target : mesh.morphs_) {
+            const std::string& channel_name = target.channel_name_.empty()
+                                                  ? target.name_
+                                                  : target.channel_name_;
+            const auto [it, inserted] =
+                channel_ids.emplace(channel_name, static_cast<int>(channel_ids.size()));
+            (void)inserted;
+            target.channel_ = it->second;
         }
     }
 

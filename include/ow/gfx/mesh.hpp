@@ -30,10 +30,20 @@ struct Vertex {
 };
 
 // 形态键：逐顶点位置/法线增量（glTF morph target 语义，权重可叠加）。
+// FBX morpher 的多 keyframe 通道用 channel_ + target_weight_ 表达：同一通道
+// 的多个形状按通道权重在 target_weight_ 之间线性插值（setMorphChannelWeights）。
 struct MorphTarget {
     std::string name_;
     std::vector<glm::vec3> position_deltas_;
     std::vector<glm::vec3> normal_deltas_;
+    // 通道分组：-1 = 独立目标（每个 target 自成一通道）；>=0 表示同通道的
+    // 一个关键形状（同一 channel 值按 target_weight_ 插值）
+    int channel_ = -1;
+    // 通道名（FBX blend channel 原名；多 node 网格合并时按它归组）。
+    // 空 = 用 name_ 作为分组键
+    std::string channel_name_;
+    // 该形状在通道权重轴上的位置（FBX blend keyframe 的 target_weight）
+    float target_weight_ = 1.0f;
 };
 
 class Mesh {
@@ -86,8 +96,15 @@ public:
     // 形态键权重：size 不超过目标数，缺省视为 0；按 base + Σ w*delta 重算并上传。
     // 无形态键时抛异常。权重可为任意有限值（glTF 允许 >1）。
     void setMorphWeights(std::span<const float> weights);
+    // 通道权重：按通道内插值（FBX morpher 语义），size 不超过 morphChannelCount()。
+    // 单目标通道按 w / target_weight 应用；多目标通道在相邻 keyframe 之间线性
+    // 混合，超出权重轴两端时夹到端点形状（与 setMorphWeights 的直接叠加不同）。
+    void setMorphChannelWeights(std::span<const float> weights);
     [[nodiscard]] std::size_t morphTargetCount() const noexcept {
         return morph_targets_.size();
+    }
+    [[nodiscard]] std::size_t morphChannelCount() const noexcept {
+        return morph_channels_.size();
     }
     [[nodiscard]] std::span<const float> morphWeights() const noexcept {
         return morph_weights_;
@@ -156,10 +173,12 @@ private:
     std::vector<std::uint32_t> cpu_indices_;
     std::vector<Vertex> base_vertices_;       // 形态键基准
     std::vector<MorphTarget> morph_targets_;
+    std::vector<std::vector<std::uint32_t>> morph_channels_;
     std::vector<float> morph_weights_;
     std::uint64_t revision_ = 0;
 
     void recomputeBounds(std::span<const Vertex> vertices) noexcept;
+    void applyMorphWeights();
 };
 
 } // namespace ow::gfx

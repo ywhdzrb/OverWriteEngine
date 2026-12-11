@@ -49,8 +49,13 @@ public:
     [[nodiscard]] float boundsRadius() const noexcept;
     // 形态键：权重变化后 CPU 重算位置/法线并更新动态顶点缓冲
     void setMorphWeights(std::span<const float> weights);
+    // 通道权重：多 keyframe 通道按 target_weight 插值（见 Mesh::setMorphChannelWeights）
+    void setMorphChannelWeights(std::span<const float> weights);
     [[nodiscard]] std::size_t morphTargetCount() const noexcept {
         return morph_targets_.size();
+    }
+    [[nodiscard]] std::size_t morphChannelCount() const noexcept {
+        return morph_channels_.size();
     }
     [[nodiscard]] std::span<const float> morphWeights() const noexcept {
         return morph_weights_;
@@ -64,7 +69,10 @@ private:
     float bounds_radius_ = 0.0f;
     std::vector<SkinnedVertex> base_vertices_;
     std::vector<MorphTarget> morph_targets_;
+    std::vector<std::vector<std::uint32_t>> morph_channels_;
     std::vector<float> morph_weights_;
+
+    void applyMorphWeights();
 };
 
 // 场景组件：蒙皮实例。animator 为空时渲染骨骼 rest 姿态。

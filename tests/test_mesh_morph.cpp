@@ -13,10 +13,12 @@
 #include <glm/glm.hpp>
 
 #include <algorithm>
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <cstdlib>
 #include <cstdio>
+#include <limits>
 #include <memory>
 #include <string>
 #include <vector>
@@ -87,6 +89,11 @@ int main() {
         if (fbx.morphs_.size() == 2) {
             check(fbx.morphs_[0].name_ == "Raise", "FBX 形态键 0 名称");
             check(fbx.morphs_[1].name_ == "Pinch", "FBX 形态键 1 名称");
+            check(fbx.morphs_[0].channel_ >= 0 && fbx.morphs_[1].channel_ >= 0,
+                  "FBX 形态键带通道标记");
+            check(std::abs(fbx.morphs_[0].target_weight_ - 1.0f) < 1e-5f &&
+                      std::abs(fbx.morphs_[1].target_weight_ - 1.0f) < 1e-5f,
+                  "FBX 单 keyframe 通道目标权重为 1");
             check(fbx.morphs_[0].position_deltas_.size() == fbx.vertices_.size(),
                   "FBX 形态键顶点数一致");
             float raise_y = 0.0f;
@@ -205,6 +212,95 @@ int main() {
         check(std::abs(skinned_readback[0].position_.y - 0.5f) < 1e-5f,
               "蒙皮网格权重 0.5 后 GPU 顶点 Y +0.5");
 
+        // FBX morpher 多 keyframe 通道：按 target_weight 分段插值
+        {
+            gfx::MorphTarget half;
+            half.name_ = "half";
+            half.channel_ = 0;
+            half.target_weight_ = 0.5f;
+            half.position_deltas_ = {glm::vec3(0.0f, 1.0f, 0.0f), glm::vec3(0.0f),
+                                     glm::vec3(0.0f)};
+            gfx::MorphTarget full;
+            full.name_ = "full";
+            full.channel_ = 0;
+            full.target_weight_ = 1.0f;
+            full.position_deltas_ = {glm::vec3(0.0f, 2.0f, 0.0f), glm::vec3(0.0f),
+                                     glm::vec3(0.0f)};
+            const std::array<gfx::MorphTarget, 2> channel_targets = {half, full};
+            auto channel_mesh = std::make_shared<gfx::Mesh>(
+                *device, vertices, indices,
+                std::span<const gfx::MorphTarget>(channel_targets));
+            check(channel_mesh->morphTargetCount() == 2 &&
+                      channel_mesh->morphChannelCount() == 1,
+                  "通道归一化：两个 keyframe 合并为一个通道");
+            std::vector<gfx::Vertex> channel_readback(3);
+            const auto read_channel_y = [&] {
+                channel_mesh->vertexBuffer().readRange(
+                    std::as_writable_bytes(std::span(channel_readback)), 0);
+                return channel_readback[0].position_.y;
+            };
+            float channel_weight = 0.25f;
+            channel_mesh->setMorphChannelWeights(
+                std::span<const float>(&channel_weight, 1));
+            check(std::abs(read_channel_y() - 0.5f) < 1e-5f,
+                  "通道权重 0.25：首个形状按 0.5 淡入");
+            channel_weight = 0.75f;
+            channel_mesh->setMorphChannelWeights(
+                std::span<const float>(&channel_weight, 1));
+            check(std::abs(read_channel_y() - 1.5f) < 1e-5f,
+                  "通道权重 0.75：两个形状各半");
+            channel_weight = 1.0f;
+            channel_mesh->setMorphChannelWeights(
+                std::span<const float>(&channel_weight, 1));
+            check(std::abs(read_channel_y() - 2.0f) < 1e-5f,
+                  "通道权重 1.0：末端形状");
+            channel_weight = 1.5f;
+            channel_mesh->setMorphChannelWeights(
+                std::span<const float>(&channel_weight, 1));
+            check(std::abs(read_channel_y() - 2.0f) < 1e-5f,
+                  "通道权重超出轴：夹到末端形状");
+
+            // 独立目标与多 keyframe 通道混合
+            gfx::MorphTarget independent;
+            independent.name_ = "independent";
+            independent.channel_ = -1;
+            independent.position_deltas_ = {glm::vec3(0.0f, 1.0f, 0.0f), glm::vec3(0.0f),
+                                           glm::vec3(0.0f)};
+            const std::array<gfx::MorphTarget, 3> mixed_targets = {independent, half,
+                                                                   full};
+            auto mixed_mesh = std::make_shared<gfx::Mesh>(
+                *device, vertices, indices,
+                std::span<const gfx::MorphTarget>(mixed_targets));
+            check(mixed_mesh->morphChannelCount() == 2,
+                  "独立目标与通道各占一个通道");
+            const float mixed_weights[2] = {0.5f, 0.75f};
+            mixed_mesh->setMorphChannelWeights(
+                std::span<const float>(mixed_weights, 2));
+            std::vector<gfx::Vertex> mixed_readback(3);
+            mixed_mesh->vertexBuffer().readRange(
+                std::as_writable_bytes(std::span(mixed_readback)), 0);
+            check(std::abs(mixed_readback[0].position_.y - 2.0f) < 1e-5f,
+                  "独立权重 0.5 + 通道 0.75 混合");
+
+            // 非法输入
+            try {
+                const float too_many[3] = {0.0f, 0.0f, 0.0f};
+                mixed_mesh->setMorphChannelWeights(
+                    std::span<const float>(too_many, 3));
+                check(false, "通道权重数量超限应抛异常");
+            } catch (const std::runtime_error&) {
+                check(true, "通道权重数量超限应抛异常");
+            }
+            try {
+                const float nan_weight = std::numeric_limits<float>::quiet_NaN();
+                mixed_mesh->setMorphChannelWeights(
+                    std::span<const float>(&nan_weight, 1));
+                check(false, "非有限通道权重应抛异常");
+            } catch (const std::runtime_error&) {
+                check(true, "非有限通道权重应抛异常");
+            }
+        }
+
         // 骨骼 FBX 的形态键走 SkinnedPart → SkinnedMesh 全链路
         if (!skinned_fbx.parts_.empty() &&
             skinned_fbx.parts_.front().morphs_.size() == 2) {
@@ -224,6 +320,20 @@ int main() {
                     std::abs(fbx_readback[i].position_.z - base_vertices[i].position_.z));
             }
             check(std::abs(fbx_raise_z - 1.0f) < 1e-4f, "骨骼 FBX 形态键 GPU 顶点 Z +1");
+
+            // 单 keyframe 通道：通道权重 0.5 等价目标权重 0.5
+            const float fbx_channel[2] = {0.5f, 0.0f};
+            fbx_mesh->setMorphChannelWeights(std::span<const float>(fbx_channel, 2));
+            fbx_mesh->vertexBuffer().readRange(
+                std::as_writable_bytes(std::span(fbx_readback)), 0);
+            float channel_raise_z = 0.0f;
+            for (std::size_t i = 0; i < fbx_readback.size(); ++i) {
+                channel_raise_z = std::max(
+                    channel_raise_z,
+                    std::abs(fbx_readback[i].position_.z - base_vertices[i].position_.z));
+            }
+            check(std::abs(channel_raise_z - 0.5f) < 1e-4f,
+                  "骨骼 FBX 通道权重 0.5 顶点 Z +0.5");
         }
         check(device->validationErrorCount() == 0, "无 Vulkan 验证错误");
     } catch (const std::exception& error) {
