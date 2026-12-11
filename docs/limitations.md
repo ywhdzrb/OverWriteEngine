@@ -82,7 +82,7 @@
   但 impostor 贴图需要外部工具生成，billboard 不投影、不参与 SDF；QEM 对非均匀密度
   网格的比例控制是近似的
 - 场景序列化保存组件数据；匿名基础网格/材质（无资产名）内嵌几何与常用材质参数，
-  加载后由带 Device 的 resolveSceneAssets 重建；纹理、子网格与 LOD 链仍需资产名
+  加载后由带 Device 的 resolveSceneAssets 重建；纹理仍需资产名，子网格与 LOD 链可内嵌
 - 脚本只绑定最小设施（场景/输入/日志/资产挂接），支持文件 mtime 热重载（重载会先移除该
   脚本旧回调，失败不回滚全局状态）；沙箱禁用
   io/os/debug/package/coroutine/dofile/loadfile/require/load/print/warn/

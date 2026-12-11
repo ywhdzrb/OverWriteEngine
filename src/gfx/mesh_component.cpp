@@ -2,6 +2,7 @@
 
 #include "ow/gfx/mesh_component.hpp"
 
+#include <algorithm>
 #include <stdexcept>
 #include <span>
 #include <string>
@@ -91,23 +92,42 @@ scene::Json meshToJson(std::span<const Vertex> vertices,
     return json;
 }
 
+MeshComponent::EmbeddedSurface surfaceFromJson(const scene::Json& mesh_json) {
+    if (!mesh_json.contains("vertices") || !mesh_json.contains("indices")) {
+        throw std::runtime_error("内嵌网格缺少 vertices/indices");
+    }
+    MeshComponent::EmbeddedSurface surface;
+    for (const scene::Json& item : mesh_json.at("vertices")) {
+        if (!item.is_array() || item.size() < 11) {
+            throw std::runtime_error("内嵌网格顶点格式非法（需要 11 个浮点）");
+        }
+        Vertex vertex;
+        vertex.position_ = {item[0].get<float>(), item[1].get<float>(),
+                            item[2].get<float>()};
+        vertex.normal_ = {item[3].get<float>(), item[4].get<float>(),
+                          item[5].get<float>()};
+        vertex.uv_ = {item[6].get<float>(), item[7].get<float>()};
+        vertex.color_ = {item[8].get<float>(), item[9].get<float>(),
+                         item[10].get<float>()};
+        surface.vertices_.push_back(vertex);
+    }
+    surface.indices_ = mesh_json.at("indices").get<std::vector<std::uint32_t>>();
+    return surface;
+}
+
 } // namespace
 
 void toJson(const MeshComponent& component, scene::Json& json) {
     if (!component.asset_name_.empty()) {
         json["asset"] = component.asset_name_;
-    } else if (component.mesh_ != nullptr || component.embedded_.has_value()) {
-        if (!component.submeshes_.empty() || !component.lod_meshes_.empty()) {
-            throw std::runtime_error(
-                "匿名网格不支持子网格/LOD 序列化（需要资产名）");
-        }
-        if (component.mesh_ != nullptr) {
-            json["inline_mesh"] = meshToJson(component.mesh_->cpuVertices(),
-                                             component.mesh_->cpuIndices());
-        } else {
-            const auto& embedded = *component.embedded_;
-            json["inline_mesh"] = meshToJson(embedded.vertices_, embedded.indices_);
-        }
+    } else if (component.mesh_ != nullptr) {
+        json["inline_mesh"] = meshToJson(component.mesh_->cpuVertices(),
+                                         component.mesh_->cpuIndices());
+    } else if (component.embedded_.has_value() &&
+               !component.embedded_->base_.vertices_.empty()) {
+        const auto& embedded = *component.embedded_;
+        json["inline_mesh"] = meshToJson(embedded.base_.vertices_,
+                                         embedded.base_.indices_);
     }
     if (!component.material_name_.empty()) {
         json["material"] = component.material_name_;
@@ -121,28 +141,101 @@ void toJson(const MeshComponent& component, scene::Json& json) {
     }
     if (!component.submeshes_.empty()) {
         scene::Json array = scene::Json::array();
-        for (const MeshComponent::SubMesh& submesh : component.submeshes_) {
+        for (std::size_t index = 0; index < component.submeshes_.size(); ++index) {
+            const MeshComponent::SubMesh& submesh = component.submeshes_[index];
+            const MeshComponent::EmbeddedSubmesh* embedded_sub =
+                component.embedded_.has_value() &&
+                        index < component.embedded_->submeshes_.size()
+                    ? &component.embedded_->submeshes_[index]
+                    : nullptr;
             scene::Json item;
             if (!submesh.asset_name_.empty()) {
                 item["asset"] = submesh.asset_name_;
+            } else if (submesh.mesh_ != nullptr) {
+                item["inline_mesh"] = meshToJson(submesh.mesh_->cpuVertices(),
+                                                 submesh.mesh_->cpuIndices());
+            } else if (embedded_sub != nullptr &&
+                       !embedded_sub->base_.vertices_.empty()) {
+                item["inline_mesh"] = meshToJson(embedded_sub->base_.vertices_,
+                                                 embedded_sub->base_.indices_);
             }
             if (!submesh.material_name_.empty()) {
                 item["material"] = submesh.material_name_;
+            } else if (submesh.material_ != nullptr) {
+                item["inline_material"] = materialToJson(*submesh.material_);
+            } else if (embedded_sub != nullptr && embedded_sub->has_material_) {
+                item["inline_material"] = materialToJson(embedded_sub->material_);
             }
-            if (!submesh.lod_asset_names_.empty()) {
+            const bool has_named_lods =
+                std::any_of(submesh.lod_asset_names_.begin(),
+                            submesh.lod_asset_names_.end(),
+                            [](const std::string& name) { return !name.empty(); });
+            if (has_named_lods) {
+                if (!submesh.lod_meshes_.empty() &&
+                    submesh.lod_asset_names_.size() != submesh.lod_meshes_.size()) {
+                    throw std::runtime_error("LOD 资产名与已挂网格数量不一致");
+                }
+                if (!submesh.lod_max_distances_.empty() &&
+                    submesh.lod_asset_names_.size() !=
+                        submesh.lod_max_distances_.size()) {
+                    throw std::runtime_error("LOD 资产名与距离数量不一致");
+                }
                 item["lod_assets"] = submesh.lod_asset_names_;
+                item["lod_max_distances"] = submesh.lod_max_distances_;
+            } else if (!submesh.lod_meshes_.empty()) {
+                scene::Json lods = scene::Json::array();
+                for (const std::shared_ptr<Mesh>& lod : submesh.lod_meshes_) {
+                    if (lod == nullptr) {
+                        throw std::runtime_error("匿名 LOD 链含空网格");
+                    }
+                    lods.push_back(
+                        meshToJson(lod->cpuVertices(), lod->cpuIndices()));
+                }
+                item["inline_lods"] = std::move(lods);
+                item["lod_max_distances"] = submesh.lod_max_distances_;
+            } else if (embedded_sub != nullptr && !embedded_sub->lods_.empty()) {
+                scene::Json lods = scene::Json::array();
+                for (const auto& lod : embedded_sub->lods_) {
+                    lods.push_back(meshToJson(lod.vertices_, lod.indices_));
+                }
+                item["inline_lods"] = std::move(lods);
                 item["lod_max_distances"] = submesh.lod_max_distances_;
             }
             array.push_back(std::move(item));
         }
         json["submeshes"] = std::move(array);
     }
-    if (!component.lod_asset_names_.empty()) {
+    const bool has_named_lods =
+        std::any_of(component.lod_asset_names_.begin(),
+                    component.lod_asset_names_.end(),
+                    [](const std::string& name) { return !name.empty(); });
+    if (has_named_lods) {
         if (!component.lod_meshes_.empty() &&
             component.lod_asset_names_.size() != component.lod_meshes_.size()) {
-            throw std::runtime_error("LOD 链缺少资产名，无法序列化（lod_asset_names_ 必须等长）");
+            throw std::runtime_error("LOD 资产名与已挂网格数量不一致");
+        }
+        if (!component.lod_max_distances_.empty() &&
+            component.lod_asset_names_.size() != component.lod_max_distances_.size()) {
+            throw std::runtime_error("LOD 资产名与距离数量不一致");
         }
         json["lod_assets"] = component.lod_asset_names_;
+        json["lod_max_distances"] = component.lod_max_distances_;
+    } else if (!component.lod_meshes_.empty()) {
+        scene::Json lods = scene::Json::array();
+        for (const std::shared_ptr<Mesh>& lod : component.lod_meshes_) {
+            if (lod == nullptr) {
+                throw std::runtime_error("匿名 LOD 链含空网格");
+            }
+            lods.push_back(meshToJson(lod->cpuVertices(), lod->cpuIndices()));
+        }
+        json["inline_lods"] = std::move(lods);
+        json["lod_max_distances"] = component.lod_max_distances_;
+    } else if (component.embedded_.has_value() && !component.embedded_->lods_.empty()) {
+        scene::Json lods = scene::Json::array();
+        for (const auto& lod : component.embedded_->lods_) {
+            lods.push_back(meshToJson(lod.vertices_, lod.indices_));
+        }
+        json["inline_lods"] = std::move(lods);
         json["lod_max_distances"] = component.lod_max_distances_;
     }
     if (!component.impostor_asset_name_.empty()) {
@@ -164,6 +257,8 @@ void fromJson(MeshComponent& component, const scene::Json& json) {
                                     json.at("impostor_size")[1].get<float>()};
     }
     component.submeshes_.clear();
+    std::vector<MeshComponent::EmbeddedSubmesh> embedded_submeshes;
+    bool has_embedded_submeshes = false;
     if (json.contains("submeshes")) {
         for (const scene::Json& item : json.at("submeshes")) {
             MeshComponent::SubMesh submesh;
@@ -172,42 +267,65 @@ void fromJson(MeshComponent& component, const scene::Json& json) {
             if (item.contains("lod_assets")) {
                 submesh.lod_asset_names_ =
                     item.at("lod_assets").get<std::vector<std::string>>();
+            }
+            if (item.contains("lod_max_distances")) {
                 submesh.lod_max_distances_ =
                     item.at("lod_max_distances").get<std::vector<float>>();
             }
+            MeshComponent::EmbeddedSubmesh embedded_sub;
+            bool item_has_inline = false;
+            if (item.contains("inline_mesh")) {
+                embedded_sub.base_ = surfaceFromJson(item.at("inline_mesh"));
+                item_has_inline = true;
+            }
+            if (item.contains("inline_material")) {
+                embedded_sub.has_material_ = true;
+                materialFromJson(embedded_sub.material_, item.at("inline_material"));
+                item_has_inline = true;
+            }
+            if (item.contains("inline_lods")) {
+                for (const scene::Json& lod_json : item.at("inline_lods")) {
+                    embedded_sub.lods_.push_back(surfaceFromJson(lod_json));
+                }
+                item_has_inline = true;
+            }
+            embedded_submeshes.push_back(std::move(embedded_sub));
+            has_embedded_submeshes = has_embedded_submeshes || item_has_inline;
             component.submeshes_.push_back(std::move(submesh));
         }
     }
     if (json.contains("lod_assets")) {
         component.lod_asset_names_ = json.at("lod_assets").get<std::vector<std::string>>();
+    }
+    if (json.contains("lod_max_distances")) {
         component.lod_max_distances_ =
             json.at("lod_max_distances").get<std::vector<float>>();
-        if (component.lod_max_distances_.size() != component.lod_asset_names_.size()) {
-            throw std::runtime_error("LOD 资产名与距离数量不一致");
+    }
+    std::vector<MeshComponent::EmbeddedSurface> embedded_lods;
+    bool has_embedded_lods = false;
+    if (json.contains("inline_lods")) {
+        for (const scene::Json& lod_json : json.at("inline_lods")) {
+            embedded_lods.push_back(surfaceFromJson(lod_json));
+        }
+        has_embedded_lods = true;
+    }
+    if (has_embedded_submeshes || has_embedded_lods ||
+        json.contains("inline_mesh") || json.contains("inline_material")) {
+        if (!component.embedded_.has_value()) {
+            component.embedded_.emplace();
+        }
+        if (has_embedded_submeshes) {
+            component.embedded_->submeshes_ = std::move(embedded_submeshes);
+        }
+        if (has_embedded_lods) {
+            component.embedded_->lods_ = std::move(embedded_lods);
         }
     }
     if (json.contains("inline_mesh")) {
-        const scene::Json& mesh_json = json.at("inline_mesh");
-        if (!mesh_json.contains("vertices") || !mesh_json.contains("indices")) {
-            throw std::runtime_error("内嵌网格缺少 vertices/indices");
+        if (!component.embedded_.has_value()) {
+            component.embedded_.emplace();
         }
-        MeshComponent::EmbeddedMesh embedded;
-        for (const scene::Json& item : mesh_json.at("vertices")) {
-            if (!item.is_array() || item.size() < 11) {
-                throw std::runtime_error("内嵌网格顶点格式非法（需要 11 个浮点）");
-            }
-            Vertex vertex;
-            vertex.position_ = {item[0].get<float>(), item[1].get<float>(),
-                                item[2].get<float>()};
-            vertex.normal_ = {item[3].get<float>(), item[4].get<float>(),
-                              item[5].get<float>()};
-            vertex.uv_ = {item[6].get<float>(), item[7].get<float>()};
-            vertex.color_ = {item[8].get<float>(), item[9].get<float>(),
-                             item[10].get<float>()};
-            embedded.vertices_.push_back(vertex);
-        }
-        embedded.indices_ = mesh_json.at("indices").get<std::vector<std::uint32_t>>();
-        component.embedded_ = std::move(embedded);
+        component.embedded_->base_ = surfaceFromJson(json.at("inline_mesh"));
     }
     if (json.contains("inline_material")) {
         if (!component.embedded_.has_value()) {
@@ -295,12 +413,47 @@ void resolveEntityAssets(scene::Entity& entity, const asset::AssetManager& asset
         return;
     }
     const MeshComponent::EmbeddedMesh& embedded = *component->embedded_;
-    if (component->mesh_ == nullptr && !embedded.vertices_.empty()) {
+    if (component->mesh_ == nullptr && !embedded.base_.vertices_.empty()) {
         component->mesh_ =
-            std::make_shared<Mesh>(device, embedded.vertices_, embedded.indices_);
+            std::make_shared<Mesh>(device, embedded.base_.vertices_,
+                                   embedded.base_.indices_);
     }
     if (component->material_ == nullptr && embedded.has_material_) {
         component->material_ = std::make_shared<Material>(embedded.material_);
+    }
+    for (std::size_t index = 0; index < component->submeshes_.size(); ++index) {
+        if (index >= embedded.submeshes_.size()) {
+            break;
+        }
+        MeshComponent::SubMesh& submesh = component->submeshes_[index];
+        const MeshComponent::EmbeddedSubmesh& embedded_sub =
+            embedded.submeshes_[index];
+        if (submesh.mesh_ == nullptr && !embedded_sub.base_.vertices_.empty()) {
+            submesh.mesh_ = std::make_shared<Mesh>(
+                device, embedded_sub.base_.vertices_, embedded_sub.base_.indices_);
+        }
+        if (submesh.material_ == nullptr && embedded_sub.has_material_) {
+            submesh.material_ = std::make_shared<Material>(embedded_sub.material_);
+        }
+        if (submesh.lod_meshes_.empty() && !embedded_sub.lods_.empty()) {
+            submesh.lod_meshes_.reserve(embedded_sub.lods_.size());
+            for (const auto& lod : embedded_sub.lods_) {
+                submesh.lod_meshes_.push_back(std::make_shared<Mesh>(
+                    device, lod.vertices_, lod.indices_));
+            }
+        }
+    }
+    if (component->mesh_ == nullptr && !component->submeshes_.empty() &&
+        component->submeshes_.front().mesh_ != nullptr) {
+        component->mesh_ = component->submeshes_.front().mesh_;
+        component->material_ = component->submeshes_.front().material_;
+    }
+    if (component->lod_meshes_.empty() && !embedded.lods_.empty()) {
+        component->lod_meshes_.reserve(embedded.lods_.size());
+        for (const auto& lod : embedded.lods_) {
+            component->lod_meshes_.push_back(
+                std::make_shared<Mesh>(device, lod.vertices_, lod.indices_));
+        }
     }
 }
 

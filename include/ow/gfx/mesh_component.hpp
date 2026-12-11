@@ -2,7 +2,7 @@
 // 所有权：共享指针——网格/材质生命周期独立于实体，同一资源可被任意多个实体复用。
 // 序列化：优先保存资产名（asset_name_/material_name_）；没有资产名的匿名网格/材质
 //         内嵌几何与常用材质参数，加载后由带 Device 的 resolveSceneAssets 重建。
-//         纹理、子网格与 LOD 链仍需资产名。
+//         纹理仍需资产名；基础网格、材质、子网格与 LOD 链可内嵌几何/常用材质参数。
 
 #pragma once
 
@@ -66,11 +66,22 @@ struct MeshComponent final : scene::Component {
     std::string material_name_;           // 材质资产名（序列化用）
     // 匿名网格/材质的内嵌数据：加载后由带 Device 的 resolveSceneAssets 重建。
     // 保留数据便于再次保存；纹理不内嵌。
-    struct EmbeddedMesh {
+    struct EmbeddedSurface {
         std::vector<Vertex> vertices_;
         std::vector<std::uint32_t> indices_;
+    };
+    struct EmbeddedSubmesh {
+        EmbeddedSurface base_;
         bool has_material_ = false;
         Material material_;
+        std::vector<EmbeddedSurface> lods_;
+    };
+    struct EmbeddedMesh {
+        EmbeddedSurface base_;
+        bool has_material_ = false;
+        Material material_;
+        std::vector<EmbeddedSubmesh> submeshes_;
+        std::vector<EmbeddedSurface> lods_;
     };
     std::optional<EmbeddedMesh> embedded_;
     // 稳定 SDF 实例 ID：流送分块卸载/重载后保持同一 SDF/GI 身份。

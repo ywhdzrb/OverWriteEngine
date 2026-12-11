@@ -83,8 +83,8 @@ int main() {
             const auto* component = node.get<gfx::MeshComponent>();
             if (component != nullptr && component->embedded_.has_value()) {
                 embedded_found = component->mesh_ == nullptr &&
-                                 component->embedded_->vertices_.size() == 3 &&
-                                 component->embedded_->indices_.size() == 3 &&
+                                 component->embedded_->base_.vertices_.size() == 3 &&
+                                 component->embedded_->base_.indices_.size() == 3 &&
                                  component->embedded_->has_material_;
             }
         });
@@ -114,6 +114,67 @@ int main() {
         const std::string json2 = scene::saveScene(loaded);
         check(json2.find("inline_mesh") != std::string::npos,
               "重建后再次保存仍内嵌");
+
+        // 匿名子网格 + 顶层/子网格 LOD 链
+        std::vector<gfx::Vertex> quad(4);
+        quad[0].position_ = {-1.0f, 0.0f, -1.0f};
+        quad[1].position_ = {1.0f, 0.0f, -1.0f};
+        quad[2].position_ = {1.0f, 0.0f, 1.0f};
+        quad[3].position_ = {-1.0f, 0.0f, 1.0f};
+        const std::vector<std::uint32_t> quad_indices = {0, 1, 2, 0, 2, 3};
+        auto sub_mesh = std::make_shared<gfx::Mesh>(*device, quad, quad_indices);
+        auto lod_mesh0 = std::make_shared<gfx::Mesh>(*device, quad, quad_indices);
+        auto lod_mesh1 = std::make_shared<gfx::Mesh>(*device, quad, quad_indices);
+        auto sub_material = std::make_shared<gfx::Material>();
+        sub_material->base_color_ = {0.9f, 0.1f, 0.1f};
+        sub_material->roughness_ = 0.5f;
+
+        scene::Scene sub_scene;
+        const auto sub_entity = sub_scene.createEntity();
+        gfx::MeshComponent& sub_component =
+            sub_scene.getEntity(sub_entity)->add<gfx::MeshComponent>();
+        sub_component.mesh_ = sub_mesh;
+        sub_component.material_ = sub_material;
+        gfx::MeshComponent::SubMesh submesh;
+        submesh.mesh_ = sub_mesh;
+        submesh.material_ = sub_material;
+        submesh.lod_meshes_ = {lod_mesh0, lod_mesh1};
+        submesh.lod_max_distances_ = {10.0f, 20.0f};
+        sub_component.submeshes_.push_back(submesh);
+        sub_component.lod_meshes_ = {lod_mesh0, lod_mesh1};
+        sub_component.lod_max_distances_ = {15.0f, 30.0f};
+
+        const std::string sub_json = scene::saveScene(sub_scene);
+        check(sub_json.find("inline_submeshes") != std::string::npos ||
+                  sub_json.find("\"submeshes\"") != std::string::npos,
+              "匿名子网格写入子网格列表");
+        check(sub_json.find("inline_lods") != std::string::npos,
+              "匿名 LOD 链写入 inline_lods");
+
+        scene::Scene sub_loaded;
+        scene::loadScene(sub_loaded, sub_json);
+        asset::AssetManager sub_assets;
+        gfx::resolveSceneAssets(sub_loaded, sub_assets, *device);
+        bool sub_rebuilt = false;
+        sub_loaded.forEachEntity([&](life::Handle<scene::Entity>, scene::Entity& node) {
+            const auto* component = node.get<gfx::MeshComponent>();
+            if (component == nullptr) {
+                return;
+            }
+            if (component->submeshes_.size() != 1 || component->lod_meshes_.size() != 2 ||
+                component->submeshes_.front().mesh_ == nullptr ||
+                component->submeshes_.front().material_ == nullptr ||
+                component->submeshes_.front().lod_meshes_.size() != 2) {
+                return;
+            }
+            sub_rebuilt =
+                component->submeshes_.front().mesh_->cpuVertices().size() == 4 &&
+                component->submeshes_.front().lod_meshes_[0] != nullptr &&
+                component->submeshes_.front().lod_max_distances_.size() == 2 &&
+                component->lod_meshes_[1] != nullptr &&
+                component->lod_max_distances_.size() == 2;
+        });
+        check(sub_rebuilt, "匿名子网格与 LOD 链重建");
         check(device->validationErrorCount() == 0, "无 Vulkan 验证错误");
 
         if (g_failures == 0) {
