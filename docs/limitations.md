@@ -138,8 +138,9 @@
   （`WheelEvent` + `window.scrollBy`）、鼠标拖拽序列（合成的 pointer/mouse 事件，
   不触发原生 HTML5 拖放）与合成 IME 预编辑事件（`compositionstart/update/end`）；
   系统输入法事件经 `Window::setTextInputEnabled` + `Input::textEditing/textInput`
-  接收，应用可转发给 `imeCompose`，但候选窗口由系统管理、无法跟随页面内控件，
-  光标定位仍需应用自行处理；每个视图独立 WebKitWebContext 以便销毁时清理
+  接收，应用可转发给 `imeCompose`；候选窗位置用 `Window::setTextInputArea`
+  指定（应用把页面内光标位置映射成窗口矩形），WebView 本身不计算页面光标坐标；
+  每个视图独立 WebKitWebContext 以便销毁时清理
 - GPU 测试不能并发跑（同一块卡）；大规模实体测试默认 6 万-100 万级，耗时几十秒到几分钟
 - 2D：SpriteBatch 多纹理按层排序后相邻同纹理合批，纹理切换拆成多次实例化绘制；
   裁剪为每批一个世界坐标矩形，

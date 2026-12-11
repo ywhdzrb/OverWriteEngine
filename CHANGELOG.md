@@ -43,6 +43,8 @@
   `anim::MorphPlayer` 提供权重剪辑的播放/循环/采样。
 - 渲染：SDF 镜面反射命中点用梯度法线做定向光照（原来固定太阳系数），
   反射表面有几何明暗变化。
+- 输入：`Window::setTextInputArea` 设置系统输入法候选窗区域（页面内光标映射后
+  候选窗可跟随 WebView 输入控件）。
 - 输入：`Window::setTextInputEnabled` 接收系统输入法事件（`TextInput`/`TextEditing`），
   `Input::textInput/textEditing/editingStart/editingLength` 暴露预编辑与提交状态。
 - 2D UI：`gfx::Font`（stb_truetype 烘焙图集）、`gfx::drawText`、`ui::Element` 控件树

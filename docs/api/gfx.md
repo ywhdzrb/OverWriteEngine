@@ -31,6 +31,7 @@ camera.setTarget({0, 1, 0});
 | `setRelativeMouseMode(bool)` | 隐藏光标，鼠标给相对位移；FPS 视角用 |
 | `nativeHandle()` | `SDL_Window*`，交给 RHI 建 surface |
 | `setEventSink(fn)` | 原始 SDL 事件回调，调试 UI 用；必须在窗口销毁前清除 |
+| `setTextInputArea(x,y,w,h,cursor)` | 系统输入法候选窗定位区域（窗口坐标）；宽高 <= 0 清除 |
 
 `WindowEvent::Type`：`QuitRequested / Resized / KeyDown / KeyUp / MouseMoved / MouseButtonDown / MouseButtonUp / MouseWheel / TextInput / TextEditing`。键盘事件用 SDL scancode，鼠标键 1=左 2=中 3=右。
 

@@ -114,6 +114,10 @@ int main() {
         // 文本输入开关：开启后系统输入法事件才会进入 WindowEvent 流
         window.setTextInputEnabled(true);
         check(window.textInputEnabled(), "窗口文本输入开启");
+        // 输入区域：系统输入法候选窗定位；负数/零尺寸清除
+        window.setTextInputArea(16, 32, 200, 24, 4);
+        window.setTextInputArea(0, 0, 0, 0);
+        check(true, "文本输入区域设置不崩溃");
         window.setTextInputEnabled(false);
         check(!window.textInputEnabled(), "窗口文本输入关闭");
 

@@ -174,6 +174,15 @@ void Window::setTextInputEnabled(bool enabled) noexcept {
     }
 }
 
+void Window::setTextInputArea(int x, int y, int width, int height, int cursor) noexcept {
+    if (width <= 0 || height <= 0) {
+        SDL_SetTextInputArea(handle_, nullptr, 0);
+        return;
+    }
+    const SDL_Rect rect{x, y, width, height};
+    SDL_SetTextInputArea(handle_, &rect, cursor);
+}
+
 bool Window::relativeMouseMode() const noexcept {
     return SDL_GetWindowRelativeMouseMode(handle_);
 }

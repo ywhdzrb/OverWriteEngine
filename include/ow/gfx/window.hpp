@@ -76,6 +76,11 @@ public:
     void setTextInputEnabled(bool enabled) noexcept;
     [[nodiscard]] bool textInputEnabled() const noexcept { return text_input_enabled_; }
 
+    // 文本输入区域（窗口逻辑坐标，原点左上）：系统输入法候选窗会靠近该区域，
+    // 不遮挡正在输入的文本；宽或高 <= 0 清除。应用把输入控件/WebView 光标
+    // 位置映射成窗口矩形后调用，候选窗即可跟随页面内控件。
+    void setTextInputArea(int x, int y, int width, int height, int cursor = 0) noexcept;
+
     // 原生窗口句柄（当前为 SDL_Window*；供渲染后端创建表面与交换链）。
     // 窗口必须晚于渲染后端创建、早于其销毁。
     [[nodiscard]] void* nativeHandle() const noexcept;
