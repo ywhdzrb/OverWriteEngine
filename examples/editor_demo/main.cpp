@@ -40,6 +40,7 @@
 #include <cstdlib>
 #include <exception>
 #include <filesystem>
+#include <functional>
 #include <format>
 #include <map>
 #include <limits>
@@ -48,6 +49,8 @@
 #include <string>
 #include <string_view>
 #include <thread>
+#include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 #ifndef OW_SHADER_DIR
@@ -62,6 +65,7 @@ struct Options {
     bool self_test = false;
     bool self_test_import = false;
     bool self_test_hierarchy = false;
+    bool self_test_tree = false;
 };
 
 Options parseOptions(int argc, char** argv) {
@@ -78,13 +82,59 @@ Options parseOptions(int argc, char** argv) {
             options.self_test_import = true;
         } else if (arg == "--self-test-hierarchy") {
             options.self_test_hierarchy = true;
+        } else if (arg == "--self-test-tree") {
+            options.self_test_tree = true;
         } else if (arg == "--help") {
             std::printf(
-                "用法：ow_editor_demo [--self-test] [--self-test-import] [--self-test-hierarchy] [--frames N] [--no-validation]\n");
+                "用法：ow_editor_demo [--self-test] [--self-test-import] [--self-test-hierarchy] [--self-test-tree] [--frames N] [--no-validation]\n");
             std::exit(0);
         }
     }
     return options;
+}
+
+struct EntityRow {
+    ow::life::Handle<ow::scene::Entity> handle_;
+    int depth_ = 0;
+    bool has_children_ = false;
+    bool collapsed_ = false;
+};
+
+// 按父子关系把实体展平成绘制行（深度优先，保持创建顺序）；
+// collapsed 存放折叠节点的实体索引，只影响可见行并保持父节点本身可见。
+std::vector<EntityRow> flattenHierarchy(
+    const ow::scene::Scene& scene,
+    const std::unordered_set<std::uint32_t>& collapsed) {
+    std::unordered_map<std::uint32_t, std::vector<ow::life::Handle<ow::scene::Entity>>>
+        children;
+    std::vector<ow::life::Handle<ow::scene::Entity>> roots;
+    scene.forEachEntity([&](ow::life::Handle<ow::scene::Entity> handle,
+                            const ow::scene::Entity&) {
+        const auto parent = scene.parentOf(handle);
+        if (parent.has_value()) {
+            children[parent->index].push_back(handle);
+        } else {
+            roots.push_back(handle);
+        }
+    });
+    std::vector<EntityRow> rows;
+    rows.reserve(scene.entityCount());
+    std::function<void(ow::life::Handle<ow::scene::Entity>, int)> visit =
+        [&](ow::life::Handle<ow::scene::Entity> handle, int depth) {
+            const auto it = children.find(handle.index);
+            const bool has_children = it != children.end() && !it->second.empty();
+            const bool is_collapsed = has_children && collapsed.contains(handle.index);
+            rows.push_back(EntityRow{handle, depth, has_children, is_collapsed});
+            if (has_children && !is_collapsed) {
+                for (const auto child : it->second) {
+                    visit(child, depth + 1);
+                }
+            }
+        };
+    for (const auto root : roots) {
+        visit(root, 0);
+    }
+    return rows;
 }
 
 constexpr const char* kScenePath = "editor_scene.json";
@@ -93,6 +143,38 @@ constexpr const char* kScenePath = "editor_scene.json";
 
 int main(int argc, char** argv) {
     const Options options = parseOptions(argc, argv);
+
+    if (options.self_test_tree) {
+        ow::scene::Scene tree;
+        const auto root = tree.createEntity();
+        const auto child = tree.createEntity();
+        const auto grandchild = tree.createEntity();
+        const auto other = tree.createEntity();
+        tree.setParent(child, root);
+        tree.setParent(grandchild, child);
+
+        std::unordered_set<std::uint32_t> collapsed;
+        std::vector<EntityRow> rows = flattenHierarchy(tree, collapsed);
+        bool ok = rows.size() == 4 && rows[0].handle_ == root && rows[0].depth_ == 0 &&
+                  rows[0].has_children_ && rows[1].handle_ == child && rows[1].depth_ == 1 &&
+                  rows[2].handle_ == grandchild && rows[2].depth_ == 2 &&
+                  rows[3].handle_ == other && rows[3].depth_ == 0;
+        collapsed.insert(root.index);
+        rows = flattenHierarchy(tree, collapsed);
+        ok = ok && rows.size() == 2 && rows[0].handle_ == root && rows[0].collapsed_ &&
+             rows[1].handle_ == other;
+        collapsed.clear();
+        collapsed.insert(child.index);
+        rows = flattenHierarchy(tree, collapsed);
+        ok = ok && rows.size() == 3 && rows[0].handle_ == root && rows[1].handle_ == child &&
+             rows[1].collapsed_ && rows[2].handle_ == other;
+        if (ok) {
+            std::printf("[OK] 层级树自检：深度、折叠与可见行\n");
+            return 0;
+        }
+        std::printf("[FAIL] 层级树自检失败\n");
+        return 1;
+    }
 
     ow::gfx::Platform platform;
     ow::gfx::Window window("OverWriteEngine 场景编辑器", 1280, 720);
@@ -390,6 +472,7 @@ int main(int argc, char** argv) {
     ow::input::Input input;
 
     ow::editor::Selection selection;  // 多选集合（主选中 = 属性面板/gizmo 对象）
+    std::unordered_set<std::uint32_t> collapsed_entities;  // 层级树折叠节点
     std::string status = "就绪";
     const auto is_selected = [&](ow::life::Handle<ow::scene::Entity> handle) {
         return selection.contains(handle);
@@ -692,14 +775,36 @@ int main(int argc, char** argv) {
                         scene.entityCount());
             ImGui::Separator();
             ImGui::BeginChild("实体列表", ImVec2(240.0f, 300.0f), true);
-            scene.forEachEntity([&](ow::life::Handle<ow::scene::Entity> handle,
-                                    ow::scene::Entity& entity) {
-                const auto* mesh = entity.get<ow::gfx::MeshComponent>();
+            const std::vector<EntityRow> rows =
+                flattenHierarchy(scene, collapsed_entities);
+            for (const EntityRow& row : rows) {
+                const auto handle = row.handle_;
+                ow::scene::Entity* row_entity = scene.getEntity(handle);
+                if (row_entity == nullptr) {
+                    continue;
+                }
+                const auto* mesh = row_entity->get<ow::gfx::MeshComponent>();
                 const char* asset =
                     mesh != nullptr && !mesh->asset_name_.empty() ? mesh->asset_name_.c_str()
                                                                   : "entity";
                 char label[96];
                 std::snprintf(label, sizeof(label), "#%u  %s", handle.index, asset);
+                ImGui::PushID(static_cast<int>(handle.index));
+                if (row.depth_ > 0) {
+                    ImGui::Indent(14.0f * static_cast<float>(row.depth_));
+                }
+                if (row.has_children_) {
+                    if (ImGui::SmallButton(row.collapsed_ ? ">" : "v")) {
+                        if (row.collapsed_) {
+                            collapsed_entities.erase(handle.index);
+                        } else {
+                            collapsed_entities.insert(handle.index);
+                        }
+                    }
+                } else {
+                    ImGui::Dummy(ImVec2(ImGui::GetFrameHeight(), 0.0f));
+                }
+                ImGui::SameLine();
                 if (ImGui::Selectable(label, is_selected(handle))) {
                     if (ImGui::GetIO().KeyCtrl) {
                         toggle_selection(handle);  // Ctrl+点击：加入/移出多选
@@ -728,7 +833,11 @@ int main(int argc, char** argv) {
                     }
                     ImGui::EndDragDropTarget();
                 }
-            });
+                if (row.depth_ > 0) {
+                    ImGui::Unindent(14.0f * static_cast<float>(row.depth_));
+                }
+                ImGui::PopID();
+            }
             ImGui::EndChild();
             ImGui::BeginGroup();
             ImGui::Text("已选中 %zu 个实体（Ctrl+点击多选）", selection.size());
