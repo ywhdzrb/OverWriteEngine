@@ -138,5 +138,5 @@
   字体用 stb_truetype 烘焙 ASCII 与构造时指定的额外字符，文本绘制复用 SpriteBatch；
   UI 提供 Panel/Image/Label/Button/Slider/TextField 保留模式控件树、绝对定位、
   指针路由与键盘焦点（Tab 循环/Enter 激活/方向键调滑杆/文本输入）、ScrollView
-  滚轮容器与 ListView 虚拟化列表；没有多行编辑，嵌套 ScrollView 的内层裁剪覆盖
-  外层，Label 按字符换行
+  滚轮容器与 ListView 虚拟化列表、TextField 多行编辑；多行文本不自动滚动，
+  嵌套 ScrollView 的内层裁剪覆盖外层，Label 按字符换行

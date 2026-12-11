@@ -354,6 +354,40 @@ int main() {
             check(root.focused() == slider_ptr, "不可见按钮跳过焦点");
         }
 
+        // 多行文本：Enter 插入换行、上下键按行移动、主动提交
+        {
+            ui::UiRoot root;
+            auto field = std::make_unique<ui::TextField>();
+            std::string submitted;
+            field->setFont(&font)
+                .setMultiline(true)
+                .setOnSubmit([&submitted](const std::string& value) {
+                    submitted = value;
+                })
+                .setRect({12.0f, 12.0f}, {40.0f, 30.0f});
+            ui::TextField* field_ptr = field.get();
+            root.add(std::move(field));
+            root.setFocus(field_ptr);
+
+            root.inputText("ab");
+            root.handleKey(ui::KeyAction::Enter);
+            root.inputText("cd");
+            check(field_ptr->text() == "ab\ncd" && field_ptr->cursor() == 5,
+                  "多行 Enter 插入换行");
+            check(submitted.empty(), "多行 Enter 不提交");
+            root.handleKey(ui::KeyAction::Up);
+            check(field_ptr->cursor() == 2, "上键移到上一行行尾");
+            root.handleKey(ui::KeyAction::Down);
+            check(field_ptr->cursor() == 5, "下键回到下一行行尾");
+            root.handleKey(ui::KeyAction::Up);
+            root.handleKey(ui::KeyAction::Left);
+            check(field_ptr->cursor() == 1, "行内左移光标");
+            root.handleKey(ui::KeyAction::Down);
+            check(field_ptr->cursor() == 4, "按列下移到下一行");
+            field_ptr->submit();
+            check(submitted == "ab\ncd", "主动提交多行文本");
+        }
+
         // 虚拟化列表：可见范围、滚动与点击选择
         {
             ui::UiRoot root;

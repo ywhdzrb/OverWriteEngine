@@ -31,7 +31,7 @@ class Texture;
 namespace ow::ui {
 
 // 键盘动作：应用把 Input 的按键映射成这些语义动作后交给 UiRoot
-enum class KeyAction { Tab, Enter, Space, Left, Right, Backspace };
+enum class KeyAction { Tab, Enter, Space, Left, Right, Up, Down, Backspace };
 
 // 指针状态：pressed/released 表示本帧的边沿，down 表示当前按住
 struct Pointer {
@@ -343,6 +343,14 @@ public:
         return *this;
     }
     TextField& setText(std::string text);
+    // 多行：Enter 插入换行而不是提交；上下键按行移动光标
+    TextField& setMultiline(bool multiline) noexcept {
+        multiline_ = multiline;
+        return *this;
+    }
+    [[nodiscard]] bool multiline() const noexcept { return multiline_; }
+    // 多行模式下由应用主动提交（Enter 不触发 onSubmit）
+    void submit() const;
     TextField& setPlaceholder(std::string text) {
         placeholder_ = std::move(text);
         return *this;
@@ -367,6 +375,7 @@ private:
     std::string placeholder_;
     std::string editing_;  // 当前输入法预编辑串（不进入 text_）
     std::size_t cursor_ = 0;
+    bool multiline_ = false;
     std::function<void(const std::string&)> on_submit_;
 };
 

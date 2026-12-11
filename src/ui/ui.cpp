@@ -446,6 +446,28 @@ TextField& TextField::setText(std::string text) {
     return *this;
 }
 
+void TextField::submit() const {
+    if (on_submit_) {
+        on_submit_(text_);
+    }
+}
+
+namespace {
+
+// 光标所在行的行首字节偏移（最近一个 \n 之后）
+std::size_t lineStart(const std::string& text, std::size_t cursor) {
+    const std::size_t newline = text.rfind('\n', cursor == 0 ? 0 : cursor - 1);
+    return newline == std::string::npos ? 0 : newline + 1;
+}
+
+// 光标所在行的行尾字节偏移（下一个 \n 之前）
+std::size_t lineEnd(const std::string& text, std::size_t cursor) {
+    const std::size_t newline = text.find('\n', cursor);
+    return newline == std::string::npos ? text.size() : newline;
+}
+
+} // namespace
+
 bool TextField::handleKey(KeyAction action) {
     if (!enabled_) {
         return false;
@@ -473,10 +495,43 @@ bool TextField::handleKey(KeyAction action) {
             editing_.clear();
             return true;
         case KeyAction::Enter:
-            if (on_submit_) {
-                on_submit_(text_);
+            if (multiline_) {
+                text_.insert(cursor_, "\n");
+                ++cursor_;
+                editing_.clear();
+            } else {
+                submit();
             }
             return true;
+        case KeyAction::Up: {
+            if (!multiline_) {
+                return false;
+            }
+            const std::size_t start = lineStart(text_, cursor_);
+            if (start == 0) {
+                return true;
+            }
+            const std::size_t column = cursor_ - start;
+            const std::size_t previous_end = start - 1;  // 上一行的 \n
+            const std::size_t previous_start = lineStart(text_, previous_end);
+            const std::size_t previous_length = previous_end - previous_start;
+            cursor_ = previous_start + std::min(column, previous_length);
+            return true;
+        }
+        case KeyAction::Down: {
+            if (!multiline_) {
+                return false;
+            }
+            const std::size_t end = lineEnd(text_, cursor_);
+            if (end >= text_.size()) {
+                return true;
+            }
+            const std::size_t column = cursor_ - lineStart(text_, cursor_);
+            const std::size_t next_start = end + 1;
+            const std::size_t next_end = lineEnd(text_, next_start);
+            cursor_ = next_start + std::min(column, next_end - next_start);
+            return true;
+        }
         default:
             return false;
     }
@@ -529,9 +584,18 @@ void TextField::draw(gfx::SpriteBatch& batch) const {
         }
     }
     if (focused_) {
-        const float cursor_x =
-            text_origin.x + font_->measure(text_.substr(0, cursor_)).x;
-        const float cursor_y = origin.y + size_.y * 0.5f;
+        const std::string_view before_cursor(text_.data(), cursor_);
+        const std::size_t line = static_cast<std::size_t>(
+            std::count(before_cursor.begin(), before_cursor.end(), '\n'));
+        const std::size_t last_newline = before_cursor.rfind('\n');
+        const std::string_view line_prefix =
+            last_newline == std::string_view::npos
+                ? before_cursor
+                : before_cursor.substr(last_newline + 1);
+        const float cursor_x = text_origin.x + font_->measure(line_prefix).x;
+        const float cursor_y = text_origin.y - font_->ascent() -
+                               static_cast<float>(line) * font_->lineHeight() +
+                               font_->lineHeight() * 0.5f;
         drawRect(batch, {cursor_x + 0.75f, cursor_y}, {1.5f, font_->lineHeight()},
                  glm::vec4(0.95f, 0.96f, 1.0f, 1.0f));
     }
