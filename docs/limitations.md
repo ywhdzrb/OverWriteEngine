@@ -61,8 +61,9 @@
   植被撒点是纯 CPU 抖动网格，支持高度/坡度密度曲线（ecotone）；`GpuGrass`
   单次实例化绘制交叉草叶（风摆/颜色渐变），顶点着色器支持视距与哈希密度剔除
   （`setCulling`）与单面低模 LOD（`setLeafLod`，远处去掉第二片 quad）；
-  支持草叶贴图 alpha cutout（`setTexture`，可作 impostor 纹理）；没有独立低模
-  网格与 GPU 生成
+  支持草叶贴图 alpha cutout（`setTexture`）与独立低模网格（`setLowMesh` +
+  `setLowDistance`，远处整体换成低模顶点/索引，顶点着色器按实例距离分流，
+  低模下不再叠加单面 LOD）；没有 GPU 生成/程序化草叶网格
 - 网络：快照/输入编解码、快照增量（字段掩码 + 删除列表，出生/销毁用差分隐式表达）、
   插值缓冲、基础客户端预测/回滚重放（pending 默认上限 256）、服务器端延迟补偿回溯
   （`LagCompensation`，按 RTT+插值延迟回溯并插值快照变换，只回溯变换，命中盒/命中判定

@@ -30,9 +30,12 @@ struct GrassPushConstants {
     glm::mat4 view_projection_{1.0f};
     glm::vec4 time_wind_{0.0f};    // x = 时间，y = 风强，z = 太阳亮度，w = 环境亮度
     glm::vec4 camera_cull_{0.0f};  // xyz = 相机位置，w = 最大绘制距离
-    glm::vec4 cull_misc_{0.0f};    // x = 淡出起点，y = 最小密度
+    // x = 单面 LOD 距离，y = 最小密度，z = 低模切换距离
+    glm::vec4 cull_misc_{0.0f};
+    // x = 低模阈值（0 = 无低模网格），y = 本 draw 的模式（0 主网格 / 1 低模）
+    glm::vec4 lod_split_{0.0f};
 };
-static_assert(sizeof(GrassPushConstants) == 112, "草推送常量布局");
+static_assert(sizeof(GrassPushConstants) == 128, "草推送常量布局");
 
 } // namespace
 
@@ -132,6 +135,33 @@ void GpuGrass::clear() {
     instances_dirty_ = true;
 }
 
+void GpuGrass::setLowMesh(std::span<const GrassVertex> vertices,
+                          std::span<const std::uint32_t> indices) {
+    if (vertices.empty() || indices.empty()) {
+        low_vertex_buffer_.reset();
+        low_index_buffer_.reset();
+        low_index_count_ = 0;
+        return;
+    }
+    if (indices.size() % 3 != 0) {
+        throw std::invalid_argument("低模网格索引数量必须是 3 的倍数");
+    }
+    for (const std::uint32_t index : indices) {
+        if (index >= vertices.size()) {
+            throw std::invalid_argument("低模网格索引越界：" + std::to_string(index));
+        }
+    }
+    rhi::BufferDesc vertex_desc{};
+    vertex_desc.usage_ = rhi::BufferUsage::Vertex;
+    vertex_desc.data_ = std::as_bytes(vertices);
+    low_vertex_buffer_ = device_.createBuffer(vertex_desc);
+    rhi::BufferDesc index_desc{};
+    index_desc.usage_ = rhi::BufferUsage::Index;
+    index_desc.data_ = std::as_bytes(indices);
+    low_index_buffer_ = device_.createBuffer(index_desc);
+    low_index_count_ = static_cast<std::uint32_t>(indices.size());
+}
+
 void GpuGrass::uploadInstances() {
     if (!instances_dirty_) {
         return;
@@ -182,14 +212,26 @@ void GpuGrass::draw(rhi::CommandList& commands, const Camera& camera,
     push.cull_misc_ =
         glm::vec4(cull_fade_start_, cull_min_density_, leaf_lod_distance_, 0.0f);
     commands.bindPipeline(*pipeline_);
-    commands.bindVertexBuffer(*vertex_buffer_);
     commands.bindInstanceBuffer(*instance_buffer_);
-    commands.bindIndexBuffer(*index_buffer_);
     Texture* texture = texture_ != nullptr ? texture_ : default_texture_.get();
     commands.bindTexture(texture->rhiTexture(), rhi::TextureSlot::Albedo);
+    const float low_distance = low_vertex_buffer_ != nullptr ? low_distance_ : 0.0f;
+    // 主网格：有低模时远处实例退化；低模：近处实例退化，两次 draw 共用实例缓冲
+    push.lod_split_ = glm::vec4(low_distance, 0.0f, 0.0f, 0.0f);
+    commands.bindVertexBuffer(*vertex_buffer_);
+    commands.bindIndexBuffer(*index_buffer_);
     commands.pushConstants(&push, static_cast<std::uint32_t>(sizeof(push)));
     commands.drawIndexedInstanced(12, static_cast<std::uint32_t>(instances_.size()));
     draw_calls_ = 1;
+    if (low_vertex_buffer_ != nullptr && low_index_buffer_ != nullptr) {
+        push.lod_split_ = glm::vec4(low_distance, 1.0f, 0.0f, 0.0f);
+        commands.bindVertexBuffer(*low_vertex_buffer_);
+        commands.bindIndexBuffer(*low_index_buffer_);
+        commands.pushConstants(&push, static_cast<std::uint32_t>(sizeof(push)));
+        commands.drawIndexedInstanced(low_index_count_,
+                                      static_cast<std::uint32_t>(instances_.size()));
+        draw_calls_ = 2;
+    }
 }
 
 } // namespace ow::gfx

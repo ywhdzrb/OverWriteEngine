@@ -32,7 +32,8 @@
 - 纹理：KTX2 Basis 超压缩（ETC1S/UASTC）经 vendored Basis Universal 转码为
   RGBA8（2D 单图，块对齐 padding 裁剪）。
 - 植被：`GpuGrass` 实例化草渲染（交叉草叶、顶点风摆、高度渐变、视距/哈希
-  密度剔除、单面低模 LOD、草叶贴图 alpha cutout，单 draw）。
+  密度剔除、单面低模 LOD、草叶贴图 alpha cutout、独立低模网格按距离切换，
+  主网格与低模两次 draw 共用实例缓冲）。
 - 渲染：虚拟几何簇级简化索引（`buildMeshClusters` 可选 `lod_indices`，
   meshoptimizer 逐簇生成；`Renderer::setClusterLodDistance` 在 CPU 逐簇与
   GPU compute 剔除路径都按相机距离切换，GPU 路径使用 mesh 索引 + LOD 索引

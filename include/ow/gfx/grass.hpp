@@ -28,6 +28,14 @@ namespace ow::gfx {
 
 class Camera;
 
+// 草叶顶点（位置/法线/UV，32 字节）。主网格与独立低模网格共用该布局。
+struct GrassVertex {
+    glm::vec3 position_{0.0f};
+    glm::vec3 normal_{0.0f, 0.0f, 1.0f};
+    glm::vec2 uv_{0.0f};
+};
+static_assert(sizeof(GrassVertex) == 32, "草叶顶点必须为 32 字节");
+
 class GpuGrass {
 public:
     // color_format 为空时跟随交换链；离屏测试必须与附件格式一致。
@@ -65,6 +73,19 @@ public:
     void setLeafLod(float distance) noexcept {
         leaf_lod_distance_ = std::max(distance, 0.0f);
     }
+    // 独立低模网格：距离超过低模阈值的草叶整体换成这套顶点/索引绘制
+    // （主网格在远处退化、低模在近处退化，顶点着色器按实例距离分流）。
+    // 顶点布局同 GrassVertex；空数据清除低模路径。索引越界或空网格抛
+    // std::invalid_argument。
+    void setLowMesh(std::span<const GrassVertex> vertices,
+                    std::span<const std::uint32_t> indices);
+    // 低模切换距离；0 或未设置低模网格时不生效
+    void setLowDistance(float distance) noexcept {
+        low_distance_ = std::max(distance, 0.0f);
+    }
+    [[nodiscard]] bool hasLowMesh() const noexcept {
+        return low_vertex_buffer_ != nullptr;
+    }
 
     // 在已开启的 pass 内绘制（一次实例化 draw）。
     void draw(rhi::CommandList& commands, const Camera& camera, float time_seconds,
@@ -89,6 +110,10 @@ private:
     std::unique_ptr<rhi::Pipeline> pipeline_;
     std::unique_ptr<rhi::Buffer> vertex_buffer_;
     std::unique_ptr<rhi::Buffer> index_buffer_;
+    // 独立低模网格（距离超过 low_distance_ 时绘制）
+    std::unique_ptr<rhi::Buffer> low_vertex_buffer_;
+    std::unique_ptr<rhi::Buffer> low_index_buffer_;
+    std::uint32_t low_index_count_ = 0;
     std::unique_ptr<rhi::Buffer> instance_buffer_;
     std::shared_ptr<Texture> default_texture_;
     Texture* texture_ = nullptr;
@@ -100,6 +125,7 @@ private:
     float cull_fade_start_ = 0.0f;
     float cull_min_density_ = 0.0f;
     float leaf_lod_distance_ = 0.0f;
+    float low_distance_ = 0.0f;
 };
 
 } // namespace ow::gfx

@@ -9,6 +9,7 @@
 #include <ow/rhi/rhi.hpp>
 #include <ow/rhi/vulkan.hpp>
 
+#include <array>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
@@ -202,6 +203,40 @@ int main() {
           "远处草叶 LOD 不增加覆盖");
     check(differingPixels(far_full, far_lod) > 0, "远处草叶 LOD 改变渲染");
     grass.setLeafLod(0.0f);
+
+    // 独立低模网格：远处草整体换成单三角卡片，近处仍是主网格
+    const std::array<gfx::GrassVertex, 3> low_vertices{{
+        {{-0.5f, 0.0f, 0.0f}, {0.0f, 0.0f, 1.0f}, {0.0f, 1.0f}},
+        {{0.5f, 0.0f, 0.0f}, {0.0f, 0.0f, 1.0f}, {1.0f, 1.0f}},
+        {{0.0f, 1.0f, 0.0f}, {0.0f, 0.0f, 1.0f}, {0.5f, 0.0f}},
+    }};
+    const std::array<std::uint32_t, 3> low_indices{{0, 1, 2}};
+    grass.setPlacements(placements);
+    grass.setLowMesh(low_vertices, low_indices);
+    grass.setLowDistance(100.0f);  // 近处全部走主网格
+    const std::vector<std::byte> near_lowmesh = render_frame(0.0f);
+    check(differingPixels(near_full, near_lowmesh) == 0,
+          "低模阈值之外主网格渲染不变");
+    check(grass.lastDrawCalls() == 2, "低模网格增加一次 draw");
+
+    grass.setPlacements(distant);
+    grass.setLowDistance(5.0f);  // 距离约 14m > 5，远处全部切低模
+    const std::vector<std::byte> far_lowmesh = render_frame(0.0f);
+    std::printf("[INFO] 低模卡片：%zu -> %zu 绿色像素，差异 %zu\n",
+                greenPixels(far_full), greenPixels(far_lowmesh),
+                differingPixels(far_full, far_lowmesh));
+    check(differingPixels(far_full, far_lowmesh) > 0, "远处草换成低模网格");
+    check(greenPixels(far_lowmesh) < greenPixels(far_full), "低模卡片覆盖更少");
+    grass.setLeafLod(10.0f);
+    const std::vector<std::byte> far_lowmesh_lod = render_frame(0.0f);
+    check(differingPixels(far_lowmesh, far_lowmesh_lod) == 0,
+          "低模网格不应用单面 LOD");
+    grass.setLeafLod(0.0f);
+    grass.setLowDistance(0.0f);
+    grass.setLowMesh({}, {});
+    const std::vector<std::byte> far_no_low = render_frame(0.0f);
+    check(differingPixels(far_full, far_no_low) == 0, "清除低模网格恢复主网格");
+    check(grass.lastDrawCalls() == 1, "无低模网格时单次 draw");
 
     grass.clear();
     const std::vector<std::byte> empty = render_frame(0.0f);

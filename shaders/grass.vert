@@ -10,7 +10,9 @@ layout(push_constant) uniform Push {
     mat4 view_projection;
     vec4 time_wind;    // x = 时间，y = 风强，z = 太阳亮度，w = 环境亮度
     vec4 camera_cull;  // xyz = 相机位置，w = 最大绘制距离（<=0 关闭剔除）
-    vec4 cull_misc;    // x = 淡出起点，y = 最小密度
+    vec4 cull_misc;    // x = 淡出起点，y = 最小密度，z = 单面 LOD 距离
+    // x = 低模阈值（0 = 无低模网格），y = 本 draw 模式（0 主网格 / 1 低模）
+    vec4 lod_split;
 } pc;
 
 layout(location = 0) out vec3 out_color;
@@ -38,8 +40,18 @@ void main() {
             return;
         }
     }
-    // 草叶 LOD：远处只保留第一片 quad（单面低模）
-    if (pc.cull_misc.z > 0.0 && dist > pc.cull_misc.z && in_normal.x > 0.5) {
+    // 独立低模网格分流：主网格只画近处，低模只画远处
+    if (pc.lod_split.x > 0.0) {
+        const bool far = dist >= pc.lod_split.x;
+        if ((pc.lod_split.y < 0.5 && far) || (pc.lod_split.y > 0.5 && !far)) {
+            gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
+            out_color = vec3(0.0);
+            return;
+        }
+    }
+    // 草叶 LOD：远处只保留第一片 quad（单面低模）；低模网格不再应用
+    if (pc.cull_misc.z > 0.0 && dist > pc.cull_misc.z && in_normal.x > 0.5 &&
+        pc.lod_split.y < 0.5) {
         gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
         out_color = vec3(0.0);
         return;
