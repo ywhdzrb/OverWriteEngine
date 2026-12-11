@@ -72,6 +72,22 @@ batch.end();
 | `end()` | 排序、上传实例、提交一次绘制 |
 | `spriteCount()` / `capacity()` | 当前数量与容量 |
 
+### 2D 精灵动画
+
+头文件 `ow/gfx/sprite_animation.hpp`，纯 CPU 帧序列采样：
+
+```cpp
+ow::gfx::SpriteAnimation animation({
+    {.uv_ = {0.0f, 0.0f, 0.25f, 1.0f}, .duration_ = 0.1f},
+    {.uv_ = {0.25f, 0.0f, 0.5f, 1.0f}, .duration_ = 0.1f},
+}, true);  // true = 循环
+
+ow::gfx::Sprite sprite;
+sprite.uv_ = animation.uv(elapsed_seconds);
+```
+
+`frameIndex`/`frame`/`uv` 按时间采样：负时间按第一帧，循环取模，单次夹紧末帧。空帧序列或非正时长抛 `std::invalid_argument`。
+
 ## 纹理
 
 头文件：`ow/gfx/texture.hpp`

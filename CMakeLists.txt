@@ -144,6 +144,7 @@ add_library(ow_engine
     src/gfx/platform.cpp
     src/gfx/window.cpp
     src/gfx/sprite_batch.cpp
+    src/gfx/sprite_animation.cpp
     src/gfx/data_uri.cpp
     src/gfx/mesh.cpp
     src/gfx/clusterized_mesh.cpp
@@ -1083,6 +1084,11 @@ if(BUILD_TESTING)
         OW_SHADER_DIR="${OW_SHADER_DIR}"
     )
     ow_test(test_sprite_batch test_sprite_batch)
+
+    add_executable(test_sprite_animation tests/test_sprite_animation.cpp)
+    target_link_libraries(test_sprite_animation PRIVATE ow_engine)
+    target_compile_options(test_sprite_animation PRIVATE ${OW_WARNINGS})
+    ow_test(test_sprite_animation test_sprite_animation)
 
     add_executable(test_cluster_mesh tests/test_cluster_mesh.cpp)
     target_link_libraries(test_cluster_mesh PRIVATE ow_engine)
