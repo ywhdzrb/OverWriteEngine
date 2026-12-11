@@ -179,6 +179,7 @@ add_library(ow_engine
     src/gfx/ssr.cpp
     src/gfx/terrain.cpp
     src/net/cipher.cpp
+    src/net/schedule.cpp
     src/net/codec.cpp
     src/net/snapshot_buffer.cpp
     src/net/socket.cpp
@@ -823,6 +824,11 @@ if(BUILD_TESTING)
     target_link_libraries(test_ownership PRIVATE ow_engine)
     target_compile_options(test_ownership PRIVATE ${OW_WARNINGS})
     ow_test(test_ownership test_ownership)
+
+    add_executable(test_replication_schedule tests/test_replication_schedule.cpp)
+    target_link_libraries(test_replication_schedule PRIVATE ow_engine)
+    target_compile_options(test_replication_schedule PRIVATE ${OW_WARNINGS})
+    ow_test(test_replication_schedule test_replication_schedule)
 
     add_executable(test_net_cipher tests/test_net_cipher.cpp)
     target_link_libraries(test_net_cipher PRIVATE ow_engine)

@@ -11,6 +11,7 @@
 #include "ow/net/ownership.hpp"
 #include "ow/net/reliable.hpp"
 #include "ow/net/replication.hpp"
+#include "ow/net/schedule.hpp"
 #include "ow/net/snapshot_buffer.hpp"
 #include "ow/net/socket.hpp"
 #include "ow/net/types.hpp"

@@ -259,6 +259,26 @@ auto filtered = ow::net::filterSnapshotForPeer(snapshot, ownership, peer_positio
 ownership, rule)` 一次生成所有 peer 的裁剪后快照（按注册顺序）。路由只做快照生成，
 不跟踪 ack/基线、不做发送调度；每个 peer 的基线快照与发送节奏由应用维护。
 
+## 发送调度
+
+头文件：`ow/net/schedule.hpp`。`ReplicationScheduler` 用每 peer 令牌桶限制复制带宽：
+
+```cpp
+ow::net::ReplicationScheduler scheduler({
+    .bytes_per_second_ = 30000.0,
+    .burst_seconds_ = 0.1,        // 桶容量 = 预算 * burst
+    .min_interval_seconds_ = 0.05,
+});
+// 每 tick：按优先级依次尝试，高优先级先占用预算
+if (scheduler.trySend(peer_id, snapshot_bytes, now_seconds)) {
+    socket.sendTo(peer, encoded);
+}
+```
+
+`canSend`/`availableBytes` 只查询，`trySend` 扣减令牌并记录发送时间；`min_interval_seconds`
+限制同一 peer 的发送频率，`resetPeer`/`clear` 重置状态。调度器不做 ack 跟踪与基线
+管理，那些仍由应用或 `ReliableChannel` 负责。
+
 ## 数据报加密
 
 头文件：`ow/net/cipher.hpp`

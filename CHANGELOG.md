@@ -26,6 +26,8 @@
   嵌套滚动容器裁剪与父级求交。
 - 编辑器：框选（`editor::boxSelect` 世界原点投影 + 示例拖拽矩形），隐藏实体与
   相机后方实体不参与，Shift 追加选择。
+- 网络：`ReplicationScheduler` 每 peer 令牌桶发送调度（字节预算、突发容量、
+  最小发送间隔），`canSend`/`trySend`/`resetPeer`。
 - 渲染：硬件光追太阳阴影 `RtShadowPass`（BLAS/TLAS + ray query，深度重建，
   屏幕空间遮罩）与 `Renderer::setShadowMaskTexture`（set20，与 CSM 相乘）。
 - 光追插件：`linear_output_` 输出 Rgba16Float 线性辐射度，可接
@@ -53,4 +55,4 @@
 - SDK 共享库安装与 `find_package`。
 - `blank`、`first_person`、`2d` 三个模板，支持源码树外构建。
 - 插件 SDK 独立打包。
-- 150 项自动化测试。
+- 151 项自动化测试。

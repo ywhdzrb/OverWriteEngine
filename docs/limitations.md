@@ -52,7 +52,8 @@
   实体所有权为服务器权威的纯数据表（`OwnershipTable`），复制相关性按距离 + 所有权过滤
   （`filterSnapshotForPeer`），带宽预算按优先级截断（`selectReplicationSnapshot`），
   `ReplicationRouter` 可为多客户端生成各自快照；出生/销毁事件由 `makeEntityEvents`
-  生成（单包上限 100 条）；没有发送调度/ack 跟踪/动态预算；
+  生成（单包上限 100 条）；发送调度用 `ReplicationScheduler` 令牌桶（每 peer 预算/
+  最小间隔），ack 跟踪与基线管理仍由应用/`ReliableChannel` 负责；
   可靠通道有 AIMD 拥塞控制（初始/最大窗口、超时减半）与 RTT 估计，payload ≤1024B；
   `DatagramCipher` + `EncryptedTransport` 提供加密接缝，引擎不内置密码学算法，
   密钥协商/重放防护由应用实现；缺口重试耗尽的失败语义需要重建通道/重新同步；
