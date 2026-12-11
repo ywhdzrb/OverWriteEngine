@@ -117,9 +117,10 @@ host.stop();
 - `ow_plugin_nav_grid`（`plugins/nav_grid`）：静态烘焙的格子 A*，向下射线取地面、
   双层球体净空、8 邻接禁切角、视线平滑；`setBlocked` 支持动态阻挡而不重烘焙。
   适合规则地形/原型。
-- `ow_plugin_nav_mesh`（`plugins/nav_mesh`）：三角形多边形 NavMesh。每个三角形是
-  凸多边形单元，共享边（坐标量化匹配）自动建立邻接；`addChunk`/`removeChunk`
-  支持分块流式，跨块共享边自动连接或断开。`findPath` 用三角形 A* + 漏斗平滑，
+- `ow_plugin_nav_mesh`（`plugins/nav_mesh`）：三角形输入的多边形 NavMesh。
+  构建时用 Hertel-Mehlhorn 贪心把相邻三角形合并成更大的凸多边形（共线顶点
+  过滤 + T-junction 顶点对齐），共享边（坐标量化匹配）自动建立邻接；
+  `addChunk`/`removeChunk` 支持分块流式，跨块共享边自动连接或断开。`findPath` 用三角形 A* + 漏斗平滑，
   再按视线采样拉直路径，返回含起终点的路径点；`contains`/`nearestTriangle`
   用于吸附。构建前需要调用方过滤坡度/高度与不可行走三角形。
 

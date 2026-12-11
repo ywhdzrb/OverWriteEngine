@@ -65,7 +65,10 @@ int main() {
         NavMesh mesh;
         const std::vector<Triangle> triangles = grid(3.0f, 3, 3);
         check(mesh.addChunk(1, triangles), "构建 3x3 网格");
-        check(mesh.triangleCount() == 18 && mesh.chunkCount() == 1, "三角形与分块计数");
+        check(mesh.polygonCount() < 18, "凸多边形合并减少单元数");
+        check(mesh.chunkCount() == 1, "分块计数");
+        std::printf("[INFO] 3x3 网格：18 三角形合并为 %zu 个凸多边形\n",
+                    mesh.polygonCount());
         check(mesh.contains({4.5f, 4.5f}), "网格内点");
         check(!mesh.contains({-1.0f, 4.5f}), "网格外点");
         const std::vector<glm::vec2> path = mesh.findPath({0.5f, 0.5f}, {8.5f, 8.5f});
@@ -131,7 +134,30 @@ int main() {
         check(mesh.findPath({1.0f, 1.0f}, {5.0f, 1.0f}).empty(), "卸载后跨块路径断开");
         check(mesh.chunkCount() == 1, "卸载后分块计数");
         mesh.clear();
-        check(mesh.triangleCount() == 0 && mesh.chunkCount() == 0, "clear 清空");
+        check(mesh.polygonCount() == 0 && mesh.chunkCount() == 0, "clear 清空");
+    }
+
+    // 凸多边形合并：单个方块（两个三角形）合并为一个四边形
+    {
+        NavMesh mesh;
+        check(mesh.addChunk(1, grid(3.0f, 1, 1)), "构建单个方块");
+        check(mesh.polygonCount() == 1, "两个三角形合并为一个凸多边形");
+        // L 形（三个方块）：凹角阻止合并成单一单元
+        std::vector<Triangle> l_shape;
+        const std::array<std::pair<float, float>, 3> cells = {
+            std::pair{0.0f, 0.0f}, std::pair{3.0f, 0.0f}, std::pair{0.0f, 3.0f}};
+        for (const auto& [x, y] : cells) {
+            const auto [first, second] = quad(x, y, 3.0f);
+            l_shape.push_back(first);
+            l_shape.push_back(second);
+        }
+        NavMesh l_mesh;
+        check(l_mesh.addChunk(1, l_shape), "构建 L 形网格");
+        std::printf("[INFO] L 形：6 三角形合并为 %zu 个凸多边形\n",
+                    l_mesh.polygonCount());
+        check(l_mesh.polygonCount() >= 2, "L 形凹角不合并为单一单元");
+        check(!l_mesh.findPath({1.0f, 1.0f}, {4.0f, 1.0f}).empty(),
+              "L 形内部寻路");
     }
 
     // 最近三角形与退化输入
@@ -145,7 +171,7 @@ int main() {
         NavMesh empty_mesh;
         check(!empty_mesh.addChunk(1, std::span<const Triangle>(&degenerate, 1)),
               "全退化三角形拒绝");
-        check(empty_mesh.triangleCount() == 0, "拒绝后没有三角形");
+        check(empty_mesh.polygonCount() == 0, "拒绝后没有单元");
     }
 
     if (g_failures == 0) {

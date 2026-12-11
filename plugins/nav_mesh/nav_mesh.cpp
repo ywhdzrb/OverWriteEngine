@@ -1,12 +1,14 @@
-// 多边形导航网格实现。
+// 多边形导航网格实现：三角形输入、凸多边形合并、A*、漏斗与视线拉直。
 
 #include "nav_mesh.hpp"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstdint>
 #include <functional>
 #include <limits>
+#include <numeric>
 #include <queue>
 #include <unordered_map>
 #include <utility>
@@ -21,16 +23,37 @@ float cross2(const glm::vec2& left, const glm::vec2& right) {
 }
 
 float triangleArea(const Triangle& triangle) {
-    return std::abs(cross2(triangle.b_ - triangle.a_, triangle.c_ - triangle.a_)) * 0.5f;
+    return cross2(triangle.b_ - triangle.a_, triangle.c_ - triangle.a_) * 0.5f;
 }
 
-bool pointInTriangle(const glm::vec2& point, const Triangle& triangle) {
-    const float d0 = cross2(triangle.b_ - triangle.a_, point - triangle.a_);
-    const float d1 = cross2(triangle.c_ - triangle.b_, point - triangle.b_);
-    const float d2 = cross2(triangle.a_ - triangle.c_, point - triangle.c_);
-    const bool has_negative = d0 < 0.0f || d1 < 0.0f || d2 < 0.0f;
-    const bool has_positive = d0 > 0.0f || d1 > 0.0f || d2 > 0.0f;
-    return !(has_negative && has_positive);
+bool pointInConvexPolygon(const glm::vec2& point,
+                          const std::vector<glm::vec2>& vertices) {
+    if (vertices.size() < 3) {
+        return false;
+    }
+    for (std::size_t i = 0; i < vertices.size(); ++i) {
+        const glm::vec2& from = vertices[i];
+        const glm::vec2& to = vertices[(i + 1) % vertices.size()];
+        if (cross2(to - from, point - from) < -1e-5f) {
+            return false;
+        }
+    }
+    return true;
+}
+
+bool isConvex(const std::vector<glm::vec2>& vertices) {
+    if (vertices.size() < 3) {
+        return false;
+    }
+    for (std::size_t i = 0; i < vertices.size(); ++i) {
+        const glm::vec2& a = vertices[i];
+        const glm::vec2& b = vertices[(i + 1) % vertices.size()];
+        const glm::vec2& c = vertices[(i + 2) % vertices.size()];
+        if (cross2(b - a, c - b) < -1e-5f) {
+            return false;
+        }
+    }
+    return true;
 }
 
 float distanceToSegment(const glm::vec2& point, const glm::vec2& from,
@@ -45,8 +68,12 @@ float distanceToSegment(const glm::vec2& point, const glm::vec2& from,
     return glm::length(point - (from + direction * t));
 }
 
-glm::vec2 centroid(const Triangle& triangle) {
-    return (triangle.a_ + triangle.b_ + triangle.c_) / 3.0f;
+glm::vec2 centroid(const std::vector<glm::vec2>& vertices) {
+    glm::vec2 sum(0.0f);
+    for (const glm::vec2& vertex : vertices) {
+        sum += vertex;
+    }
+    return sum / static_cast<float>(vertices.size());
 }
 
 // 顶点量化成单个 64 位 key（x 高 32 位、y 低 32 位）；共享边要求坐标一致
@@ -72,17 +99,6 @@ struct EdgeHash {
     }
 };
 
-std::array<glm::vec2, 2> edgeVertices(const Triangle& triangle, int edge) {
-    switch (edge) {
-        case 0:
-            return {triangle.a_, triangle.b_};
-        case 1:
-            return {triangle.b_, triangle.c_};
-        default:
-            return {triangle.c_, triangle.a_};
-    }
-}
-
 // 2D 叉积方向：a、b、c 的转向（>0 逆时针）
 float triarea2(const glm::vec2& a, const glm::vec2& b, const glm::vec2& c) {
     return cross2(b - a, c - a);
@@ -94,16 +110,31 @@ bool NavMesh::addChunk(std::uint32_t chunk_id, std::span<const Triangle> triangl
     removeChunk(chunk_id);
     std::size_t added = 0;
     for (const Triangle& triangle : triangles) {
-        if (triangleArea(triangle) <= kAreaEpsilon) {
+        const float area = triangleArea(triangle);
+        if (std::abs(area) <= kAreaEpsilon) {
             continue;  // 退化三角形无法提供导航
         }
-        cells_.push_back(Cell{.triangle_ = triangle, .chunk_ = chunk_id});
+        Cell cell;
+        cell.chunk_ = chunk_id;
+        // 统一为 CCW 顶点环
+        cell.vertices_ = {triangle.a_, triangle.b_, triangle.c_};
+        if (area < 0.0f) {
+            std::swap(cell.vertices_[1], cell.vertices_[2]);
+        }
+        cells_.push_back(std::move(cell));
         ++added;
     }
     if (added == 0) {
         return false;
     }
     chunks_.push_back(chunk_id);
+    // 清理旧分块的 T-junction 共线点，再合并所有单元
+    stripCollinear();
+    int guard = 0;
+    while (mergePass() && guard++ < 64) {
+    }
+    // 合并后对齐 T-junction 顶点，邻接才能完整匹配
+    alignTJunctions();
     rebuildAdjacency();
     return true;
 }
@@ -112,8 +143,9 @@ void NavMesh::removeChunk(std::uint32_t chunk_id) {
     if (std::find(chunks_.begin(), chunks_.end(), chunk_id) == chunks_.end()) {
         return;
     }
-    std::erase_if(cells_,
-                  [chunk_id](const Cell& cell) { return cell.chunk_ == chunk_id; });
+    std::erase_if(cells_, [chunk_id](const Cell& cell) {
+        return cell.chunk_ == chunk_id;
+    });
     chunks_.erase(std::remove(chunks_.begin(), chunks_.end(), chunk_id), chunks_.end());
     rebuildAdjacency();
 }
@@ -123,42 +155,226 @@ void NavMesh::clear() {
     chunks_.clear();
 }
 
-void NavMesh::rebuildAdjacency() {
+void NavMesh::stripCollinear() {
     for (Cell& cell : cells_) {
-        cell.neighbors_ = {-1, -1, -1};
+        if (cell.vertices_.size() <= 3) {
+            continue;
+        }
+        std::vector<glm::vec2> cleaned;
+        const std::size_t count = cell.vertices_.size();
+        for (std::size_t i = 0; i < count; ++i) {
+            const glm::vec2& previous = cell.vertices_[(i + count - 1) % count];
+            const glm::vec2& current = cell.vertices_[i];
+            const glm::vec2& next = cell.vertices_[(i + 1) % count];
+            if (std::abs(cross2(current - previous, next - current)) > 1e-6f) {
+                cleaned.push_back(current);
+            }
+        }
+        if (cleaned.size() >= 3) {
+            cell.vertices_ = std::move(cleaned);
+        }
     }
-    // 边 key -> (cell, edge)；第二次出现时双向连接
+}
+
+void NavMesh::alignTJunctions() {
+    // 全局顶点（按 1e-4 量化去重）
+    std::unordered_map<VertexKey, glm::vec2> unique;
+    for (const Cell& cell : cells_) {
+        for (const glm::vec2& vertex : cell.vertices_) {
+            unique[vertexKey(vertex)] = vertex;
+        }
+    }
+    std::vector<glm::vec2> points;
+    points.reserve(unique.size());
+    for (const auto& [key, vertex] : unique) {
+        points.push_back(vertex);
+    }
+    for (Cell& cell : cells_) {
+        const std::size_t count = cell.vertices_.size();
+        if (count < 3) {
+            continue;
+        }
+        std::vector<glm::vec2> result;
+        result.reserve(count + 4);
+        for (std::size_t i = 0; i < count; ++i) {
+            const glm::vec2& from = cell.vertices_[i];
+            const glm::vec2& to = cell.vertices_[(i + 1) % count];
+            result.push_back(from);
+            const glm::vec2 edge = to - from;
+            const float length_squared = glm::dot(edge, edge);
+            if (length_squared <= 1e-8f) {
+                continue;
+            }
+            const float length = std::sqrt(length_squared);
+            std::vector<std::pair<float, glm::vec2>> inserts;
+            const float min_x = std::min(from.x, to.x) - 1e-4f;
+            const float max_x = std::max(from.x, to.x) + 1e-4f;
+            const float min_y = std::min(from.y, to.y) - 1e-4f;
+            const float max_y = std::max(from.y, to.y) + 1e-4f;
+            for (const glm::vec2& point : points) {
+                if (point.x < min_x || point.x > max_x || point.y < min_y ||
+                    point.y > max_y) {
+                    continue;
+                }
+                const float t = glm::dot(point - from, edge) / length_squared;
+                if (t <= 1e-5f || t >= 1.0f - 1e-5f) {
+                    continue;
+                }
+                if (std::abs(cross2(edge, point - from)) / length > 1e-4f) {
+                    continue;
+                }
+                inserts.emplace_back(t, point);
+            }
+            std::sort(inserts.begin(), inserts.end(),
+                      [](const auto& left, const auto& right) {
+                          return left.first < right.first;
+                      });
+            for (const auto& [t, point] : inserts) {
+                result.push_back(point);
+            }
+        }
+        cell.vertices_ = std::move(result);
+    }
+}
+
+bool NavMesh::mergePass() {
+    if (cells_.size() < 2) {
+        return false;
+    }
+    // 边 key -> (cell, edge)；同一 key 第二次出现即共享边
     std::unordered_map<EdgeKey, std::pair<std::int32_t, std::int32_t>, EdgeHash> edges;
-    edges.reserve(cells_.size() * 3);
+    edges.reserve(cells_.size() * 4);
+    struct Candidate {
+        std::int32_t first_cell_;
+        std::int32_t first_edge_;
+        std::int32_t second_cell_;
+        std::int32_t second_edge_;
+    };
+    std::vector<Candidate> candidates;
     for (std::size_t cell_index = 0; cell_index < cells_.size(); ++cell_index) {
-        Cell& cell = cells_[cell_index];
-        for (int edge = 0; edge < 3; ++edge) {
-            const std::array<glm::vec2, 2> vertices = edgeVertices(cell.triangle_, edge);
-            const EdgeKey key = edgeKey(vertexKey(vertices[0]), vertexKey(vertices[1]));
+        const Cell& cell = cells_[cell_index];
+        for (std::size_t edge = 0; edge < cell.vertices_.size(); ++edge) {
+            const glm::vec2& from = cell.vertices_[edge];
+            const glm::vec2& to = cell.vertices_[(edge + 1) % cell.vertices_.size()];
+            const EdgeKey key = edgeKey(vertexKey(from), vertexKey(to));
             const auto found = edges.find(key);
             if (found == edges.end()) {
-                edges.emplace(
-                    key, std::pair<std::int32_t, std::int32_t>{
-                             static_cast<std::int32_t>(cell_index),
-                             static_cast<std::int32_t>(edge)});
+                edges.emplace(key, std::pair{static_cast<std::int32_t>(cell_index),
+                                             static_cast<std::int32_t>(edge)});
+                continue;
+            }
+            if (found->second.first < 0) {
+                continue;
+            }
+            candidates.push_back(Candidate{
+                found->second.first, found->second.second,
+                static_cast<std::int32_t>(cell_index), static_cast<std::int32_t>(edge)});
+            found->second = {-1, -1};
+        }
+    }
+    if (candidates.empty()) {
+        return false;
+    }
+    std::vector<bool> merged(cells_.size(), false);
+    std::vector<Cell> result;
+    result.reserve(cells_.size());
+    bool changed = false;
+    for (const Candidate& candidate : candidates) {
+        const auto first_index = static_cast<std::size_t>(candidate.first_cell_);
+        const auto second_index = static_cast<std::size_t>(candidate.second_cell_);
+        if (merged[first_index] || merged[second_index]) {
+            continue;
+        }
+        const Cell& first = cells_[first_index];
+        const Cell& second = cells_[second_index];
+        const std::size_t first_size = first.vertices_.size();
+        const std::size_t second_size = second.vertices_.size();
+        const auto first_edge = static_cast<std::size_t>(candidate.first_edge_);
+        const auto second_edge = static_cast<std::size_t>(candidate.second_edge_);
+        // 共享边方向相反：first[first_edge+1] == second[second_edge]，
+        // first[first_edge] == second[second_edge+1]
+        std::vector<glm::vec2> ring;
+        ring.reserve(first_size + second_size - 2);
+        // first 从 first_edge+1 绕一圈
+        for (std::size_t i = 0; i < first_size; ++i) {
+            ring.push_back(first.vertices_[(first_edge + 1 + i) % first_size]);
+        }
+        // second 从 second_edge+2 开始，跳过两个共享端点
+        for (std::size_t i = 0; i + 2 < second_size; ++i) {
+            ring.push_back(second.vertices_[(second_edge + 2 + i) % second_size]);
+        }
+        // 移除共线顶点（合并后内部边的残留）：否则相邻多边形的共享边会被
+        // 共线点拆成多段，后续合并会产生重复顶点
+        std::vector<glm::vec2> cleaned;
+        const std::size_t ring_size = ring.size();
+        cleaned.reserve(ring_size);
+        for (std::size_t i = 0; i < ring_size; ++i) {
+            const glm::vec2& previous = ring[(i + ring_size - 1) % ring_size];
+            const glm::vec2& current = ring[i];
+            const glm::vec2& next = ring[(i + 1) % ring_size];
+            if (std::abs(cross2(current - previous, next - current)) > 1e-6f) {
+                cleaned.push_back(current);
+            }
+        }
+        if (cleaned.size() < 3 || !isConvex(cleaned)) {
+            continue;
+        }
+        ring = std::move(cleaned);
+        Cell merged_cell;
+        merged_cell.chunk_ = first.chunk_;
+        merged_cell.vertices_ = std::move(ring);
+        result.push_back(std::move(merged_cell));
+        merged[first_index] = true;
+        merged[second_index] = true;
+        changed = true;
+    }
+    if (!changed) {
+        return false;
+    }
+    // 保留未合并的单元
+    for (std::size_t index = 0; index < cells_.size(); ++index) {
+        if (!merged[index]) {
+            result.push_back(std::move(cells_[index]));
+        }
+    }
+    cells_ = std::move(result);
+    return true;
+}
+
+void NavMesh::rebuildAdjacency() {
+    for (Cell& cell : cells_) {
+        cell.neighbors_.assign(cell.vertices_.size(), -1);
+    }
+    std::unordered_map<EdgeKey, std::pair<std::int32_t, std::int32_t>, EdgeHash> edges;
+    edges.reserve(cells_.size() * 4);
+    for (std::size_t cell_index = 0; cell_index < cells_.size(); ++cell_index) {
+        Cell& cell = cells_[cell_index];
+        for (std::size_t edge = 0; edge < cell.vertices_.size(); ++edge) {
+            const glm::vec2& from = cell.vertices_[edge];
+            const glm::vec2& to = cell.vertices_[(edge + 1) % cell.vertices_.size()];
+            const EdgeKey key = edgeKey(vertexKey(from), vertexKey(to));
+            const auto found = edges.find(key);
+            if (found == edges.end()) {
+                edges.emplace(key, std::pair{static_cast<std::int32_t>(cell_index),
+                                             static_cast<std::int32_t>(edge)});
                 continue;
             }
             const auto [other_cell, other_edge] = found->second;
             if (other_cell < 0) {
                 continue;
             }
-            cell.neighbors_[static_cast<std::size_t>(edge)] = other_cell;
+            cell.neighbors_[edge] = other_cell;
             cells_[static_cast<std::size_t>(other_cell)]
                 .neighbors_[static_cast<std::size_t>(other_edge)] =
                 static_cast<std::int32_t>(cell_index);
-            found->second = {-1, -1};  // 一条边最多两个三角形
+            found->second = {-1, -1};  // 一条边最多两个单元
         }
     }
 }
 
 std::optional<std::uint32_t> NavMesh::findTriangle(const glm::vec2& point) const {
     for (std::size_t index = 0; index < cells_.size(); ++index) {
-        if (pointInTriangle(point, cells_[index].triangle_)) {
+        if (pointInConvexPolygon(point, cells_[index].vertices_)) {
             return static_cast<std::uint32_t>(index);
         }
     }
@@ -173,14 +389,15 @@ std::optional<std::uint32_t> NavMesh::nearestTriangle(const glm::vec2& point) co
     float best_distance = std::numeric_limits<float>::max();
     std::optional<std::uint32_t> best;
     for (std::size_t index = 0; index < cells_.size(); ++index) {
-        const Triangle& triangle = cells_[index].triangle_;
-        const float distance =
-            std::min({distanceToSegment(point, triangle.a_, triangle.b_),
-                      distanceToSegment(point, triangle.b_, triangle.c_),
-                      distanceToSegment(point, triangle.c_, triangle.a_)});
-        if (distance < best_distance) {
-            best_distance = distance;
-            best = static_cast<std::uint32_t>(index);
+        const Cell& cell = cells_[index];
+        for (std::size_t edge = 0; edge < cell.vertices_.size(); ++edge) {
+            const float distance =
+                distanceToSegment(point, cell.vertices_[edge],
+                                  cell.vertices_[(edge + 1) % cell.vertices_.size()]);
+            if (distance < best_distance) {
+                best_distance = distance;
+                best = static_cast<std::uint32_t>(index);
+            }
         }
     }
     return best;
@@ -201,9 +418,9 @@ std::vector<std::uint32_t> NavMesh::findTrianglePath(std::uint32_t start,
     using QueueItem = std::pair<float, std::uint32_t>;
     std::priority_queue<QueueItem, std::vector<QueueItem>, std::greater<>> open;
 
-    const glm::vec2 goal_centroid = centroid(cells_[goal].triangle_);
+    const glm::vec2 goal_centroid = centroid(cells_[goal].vertices_);
     const auto heuristic = [&](std::uint32_t cell) {
-        return glm::length(centroid(cells_[cell].triangle_) - goal_centroid);
+        return glm::length(centroid(cells_[cell].vertices_) - goal_centroid);
     };
     cost[start] = 0.0f;
     open.emplace(heuristic(start), start);
@@ -226,8 +443,8 @@ std::vector<std::uint32_t> NavMesh::findTrianglePath(std::uint32_t start,
             if (closed[next]) {
                 continue;
             }
-            const float step =
-                glm::length(centroid(cells_[next].triangle_) - centroid(cell.triangle_));
+            const float step = glm::length(centroid(cells_[next].vertices_) -
+                                           centroid(cell.vertices_));
             const float next_cost = cost[current] + step;
             if (next_cost >= cost[next]) {
                 continue;
@@ -262,38 +479,38 @@ std::vector<glm::vec2> NavMesh::findPath(const glm::vec2& start,
     if (*start_cell == *end_cell) {
         return {start, end};
     }
-    const std::vector<std::uint32_t> triangles = findTrianglePath(*start_cell, *end_cell);
-    if (triangles.empty()) {
+    const std::vector<std::uint32_t> cells = findTrianglePath(*start_cell, *end_cell);
+    if (cells.empty()) {
         return {};
     }
 
-    // 门户 = 相邻三角形的共享边；统一为行进方向（left/right）
+    // 门户 = 相邻单元的共享边；统一为行进方向（left/right）
     struct Portal {
         glm::vec2 left_;
         glm::vec2 right_;
     };
     std::vector<Portal> portals;
-    portals.reserve(triangles.size() - 1);
-    for (std::size_t i = 0; i + 1 < triangles.size(); ++i) {
-        const Cell& current = cells_[triangles[i]];
-        const Cell& next = cells_[triangles[i + 1]];
+    portals.reserve(cells.size() - 1);
+    for (std::size_t i = 0; i + 1 < cells.size(); ++i) {
+        const Cell& current = cells_[cells[i]];
+        const Cell& next = cells_[cells[i + 1]];
         int shared_edge = -1;
-        for (int edge = 0; edge < 3; ++edge) {
-            if (current.neighbors_[static_cast<std::size_t>(edge)] ==
-                static_cast<std::int32_t>(triangles[i + 1])) {
-                shared_edge = edge;
+        for (std::size_t edge = 0; edge < current.neighbors_.size(); ++edge) {
+            if (current.neighbors_[edge] == static_cast<std::int32_t>(cells[i + 1])) {
+                shared_edge = static_cast<int>(edge);
                 break;
             }
         }
         if (shared_edge < 0) {
             return {start, end};  // 邻接异常：退化为直线
         }
-        const std::array<glm::vec2, 2> vertices =
-            edgeVertices(current.triangle_, shared_edge);
-        const glm::vec2 direction =
-            centroid(next.triangle_) - centroid(current.triangle_);
-        glm::vec2 left = vertices[0];
-        glm::vec2 right = vertices[1];
+        const auto edge_index = static_cast<std::size_t>(shared_edge);
+        const glm::vec2& from = current.vertices_[edge_index];
+        const glm::vec2& to =
+            current.vertices_[(edge_index + 1) % current.vertices_.size()];
+        const glm::vec2 direction = centroid(next.vertices_) - centroid(current.vertices_);
+        glm::vec2 left = from;
+        glm::vec2 right = to;
         if (cross2(right - left, direction) < 0.0f) {
             std::swap(left, right);
         }
@@ -318,7 +535,6 @@ std::vector<glm::vec2> NavMesh::findPath(const glm::vec2& start,
                 right = portal_right;
                 right_index = i;
             } else {
-                // 右侧越过左侧：左侧拐点确认
                 path.push_back(left);
                 apex = left;
                 apex_index = left_index;
@@ -359,8 +575,7 @@ std::vector<glm::vec2> NavMesh::findPath(const glm::vec2& start,
         }
     }
 
-    // 视线拉直：A* 的三角形序列可能呈阶梯状，漏斗结果受序列约束；
-    // 对线段采样检查是否始终在网格内，跨越尽量远的点缩短路径
+    // 视线拉直：A* 的单元序列可能呈阶梯状；对线段采样检查是否始终在网格内
     const auto segmentInside = [this](const glm::vec2& from, const glm::vec2& to) {
         const float length = glm::length(to - from);
         const int steps = std::max(8, static_cast<int>(std::ceil(length / 0.25f)));
@@ -377,7 +592,8 @@ std::vector<glm::vec2> NavMesh::findPath(const glm::vec2& start,
     std::size_t current = 0;
     while (current + 1 < cleaned.size()) {
         std::size_t farthest = cleaned.size() - 1;
-        while (farthest > current + 1 && !segmentInside(cleaned[current], cleaned[farthest])) {
+        while (farthest > current + 1 &&
+               !segmentInside(cleaned[current], cleaned[farthest])) {
             --farthest;
         }
         simplified.push_back(cleaned[farthest]);
