@@ -31,6 +31,8 @@
   0.5m 线性淡出，set21），消除粒子与不透明几何交界硬边。
 - 纹理：KTX2 Basis 超压缩（ETC1S/UASTC）经 vendored Basis Universal 转码为
   RGBA8（2D 单图，块对齐 padding 裁剪）。
+- 渲染：`GiPass::setWorldGiBounds` 可配置世界 GI 缓存包围盒与分辨率（16..128），
+  重建 3D 纹理并按新范围驱动体素写入。
 - 地形：`TerrainEditLayer` 叠加编辑层（逐采样增量高度、笔刷叠加、
   apply/revert/commit、快照恢复）。
 - 导航：多边形 NavMesh 插件（`nav_mesh`，Hertel-Mehlhorn 凸多边形合并 +

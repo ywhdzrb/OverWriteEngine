@@ -119,6 +119,10 @@ void GiPass::createTargets() {
     has_previous_ = false;
     frame_index_ = 0;
 
+    createWorldGiTargets();
+}
+
+void GiPass::createWorldGiTargets() {
     // 世界 GI 缓存：每帧槽一张 3D storage 纹理 + 屏幕体素索引缓冲
     const std::uint32_t frame_slots = std::max(device_.frameSlotCount(), 1U);
     const std::uint32_t resolution = world_gi_resolution_;
@@ -147,6 +151,26 @@ void GiPass::createTargets() {
         buffer_desc.size_ = extent_.width_ * extent_.height_ * 4U;
         world_voxel_buffers_[slot] = device_.createBuffer(buffer_desc);
     }
+}
+
+void GiPass::setWorldGiBounds(const glm::vec3& min, const glm::vec3& size,
+                              std::uint32_t resolution) {
+    if (!std::isfinite(min.x) || !std::isfinite(min.y) || !std::isfinite(min.z) ||
+        !std::isfinite(size.x) || !std::isfinite(size.y) || !std::isfinite(size.z) ||
+        size.x <= 0.0f || size.y <= 0.0f || size.z <= 0.0f) {
+        throw std::invalid_argument("世界 GI 包围盒必须是有限正尺寸");
+    }
+    if (resolution < 16U || resolution > 128U) {
+        throw std::invalid_argument("世界 GI 分辨率必须在 16..128");
+    }
+    if (min == world_gi_min_ && size == world_gi_size_ &&
+        resolution == world_gi_resolution_) {
+        return;
+    }
+    world_gi_min_ = min;
+    world_gi_size_ = size;
+    world_gi_resolution_ = resolution;
+    createWorldGiTargets();
 }
 
 void GiPass::createPipelines(std::string_view shader_dir) {

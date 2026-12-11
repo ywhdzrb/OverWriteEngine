@@ -934,6 +934,24 @@ int main() {
 
             gfx::GiPass cache_gi(*device, OW_SHADER_DIR, {kSize, kSize});
             cache_gi.setBounceCount(1);
+            // 自定义世界 GI 范围/分辨率：重建 3D 纹理，bounds 供 Renderer 采样
+            cache_gi.setWorldGiBounds({-12.0f, -3.0f, -12.0f}, {24.0f, 10.0f, 24.0f},
+                                      32);
+            check(cache_gi.worldGiBoundsMin() == glm::vec3(-12.0f, -3.0f, -12.0f),
+                  "世界 GI 自定义包围盒最小");
+            check(cache_gi.worldGiBoundsSize() == glm::vec3(24.0f, 10.0f, 24.0f),
+                  "世界 GI 自定义包围盒尺寸");
+            check(cache_gi.worldGiResolution() == 32, "世界 GI 自定义分辨率");
+            check(cache_gi.worldGiTexture() != nullptr &&
+                      cache_gi.worldGiTexture()->size().width_ == 32,
+                  "世界 GI 纹理按分辨率重建");
+            bool gi_invalid = false;
+            try {
+                cache_gi.setWorldGiBounds({0.0f, 0.0f, 0.0f}, {1.0f, 1.0f, 1.0f}, 8);
+            } catch (const std::invalid_argument&) {
+                gi_invalid = true;
+            }
+            check(gi_invalid, "世界 GI 非法分辨率拒绝");
             const auto render_cache_frames = [&](int count) {
                 for (int i = 0; i < count; ++i) {
                     device->beginFrame();

@@ -70,6 +70,13 @@ public:
     [[nodiscard]] const glm::vec3& worldGiBoundsSize() const noexcept {
         return world_gi_size_;
     }
+    [[nodiscard]] std::uint32_t worldGiResolution() const noexcept {
+        return world_gi_resolution_;
+    }
+    // 世界 GI 缓存范围与每轴体素数（16..128）：重建每帧槽的 3D 纹理（内容清零）。
+    // 必须在帧外调用（旧纹理销毁时 GPU 可能仍在使用）；非法参数抛 invalid_argument。
+    void setWorldGiBounds(const glm::vec3& min, const glm::vec3& size,
+                          std::uint32_t resolution);
 
     // 渲染当前帧 GI 并累积；view_projection 为当前相机矩阵，
     // sdf_bounds_size 为世界包围盒尺寸（非 max）。
@@ -100,6 +107,7 @@ private:
     };
 
     void createTargets();
+    void createWorldGiTargets();
     void createPipelines(std::string_view shader_dir);
     void renderWorldGi(rhi::CommandList& commands, rhi::Texture& depth,
                        const glm::mat4& view_projection);
