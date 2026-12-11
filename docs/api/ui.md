@@ -88,5 +88,21 @@ batch.end();
 命中测试反向遍历。按下命中元素后由 `UiRoot` 捕获指针，直到抬起（拖出按钮不会误触）。
 `update` 返回 `true` 表示指针在 UI 上或正在拖拽，应用应据此阻止相机/角色输入。
 
+键盘焦点：按钮与滑杆默认可聚焦，容器不可聚焦。应用把按键映射成语义动作后交给根节点：
+
+```cpp
+if (input.keyPressed(ow::input::Key::Tab)) {
+    root.handleKey(ow::ui::KeyAction::Tab, input.keyDown(ow::input::Key::LeftShift));
+}
+if (input.keyPressed(ow::input::Key::Enter)) {
+    root.handleKey(ow::ui::KeyAction::Enter);
+}
+if (input.keyPressed(ow::input::Key::Right)) {
+    root.handleKey(ow::ui::KeyAction::Right);
+}
+```
+
+`Tab` 在可见且启用的可聚焦元素间深度优先循环（Shift 反向）；焦点按钮上 `Enter/Space` 触发点击，焦点滑杆上左右键按范围 2% 调整。点击可聚焦控件会自动接管焦点；`setFocus(nullptr)` 清除。
+
 限制：没有键盘焦点与 Tab 导航、滚动容器、文本输入框与列表虚拟化；`Label` 换行按
 字符而不是单词；控件样式是内置配色，没有主题系统。

@@ -29,6 +29,9 @@ class Texture;
 
 namespace ow::ui {
 
+// 键盘动作：应用把 Input 的按键映射成这些语义动作后交给 UiRoot
+enum class KeyAction { Tab, Enter, Space, Left, Right };
+
 // 指针状态：pressed/released 表示本帧的边沿，down 表示当前按住
 struct Pointer {
     glm::vec2 position_{0.0f};
@@ -64,6 +67,14 @@ public:
     }
     [[nodiscard]] bool enabled() const noexcept { return enabled_; }
     [[nodiscard]] bool hovered() const noexcept { return hovered_; }
+    [[nodiscard]] bool focused() const noexcept { return focused_; }
+
+    // 可聚焦控件参与 Tab 焦点链（按钮/滑杆默认开启，容器默认关闭）
+    Element& setFocusable(bool focusable) noexcept {
+        focusable_ = focusable;
+        return *this;
+    }
+    [[nodiscard]] bool focusable() const noexcept { return focusable_; }
 
     // 添加子元素（拥有所有权）；返回引用便于链式设置
     Element& add(std::unique_ptr<Element> child);
@@ -76,6 +87,8 @@ public:
     virtual bool onPointerDown(const Pointer& /*pointer*/) { return false; }
     virtual void onPointerMove(const Pointer& /*pointer*/) {}
     virtual void onPointerUp(const Pointer& /*pointer*/) {}
+    // 焦点控件接收语义按键；返回 true 表示消费
+    virtual bool handleKey(KeyAction /*action*/) { return false; }
 
     // 绘制自身与子元素；调用方需已 SpriteBatch::begin（默认纹理建议 1x1 白色）
     virtual void draw(gfx::SpriteBatch& batch) const;
@@ -95,6 +108,8 @@ protected:
     std::vector<std::unique_ptr<Element>> children_;
     bool hovered_ = false;
     bool pressed_ = false;
+    bool focused_ = false;
+    bool focusable_ = false;
 };
 
 // 纯色面板：作为容器与背景
@@ -170,6 +185,8 @@ private:
 // 按钮：悬停/按压变色，抬起时指针仍在按钮内触发回调
 class Button final : public Element {
 public:
+    Button() { setFocusable(true); }
+
     Button& setFont(gfx::Font* font) noexcept {
         font_ = font;
         return *this;
@@ -186,6 +203,7 @@ public:
 
     bool onPointerDown(const Pointer& pointer) override;
     void onPointerUp(const Pointer& pointer) override;
+    bool handleKey(KeyAction action) override;
     void draw(gfx::SpriteBatch& batch) const override;
 
 private:
@@ -214,6 +232,7 @@ public:
     bool onPointerDown(const Pointer& pointer) override;
     void onPointerMove(const Pointer& pointer) override;
     void onPointerUp(const Pointer& pointer) override;
+    bool handleKey(KeyAction action) override;
     void draw(gfx::SpriteBatch& batch) const override;
 
 private:
@@ -228,11 +247,21 @@ private:
     glm::vec4 fill_color_{0.35f, 0.52f, 0.85f, 1.0f};
 };
 
-// UI 根节点：分发指针事件、管理捕获与悬停状态
+// UI 根节点：分发指针事件、管理捕获/悬停/焦点与 Tab 导航
 class UiRoot final : public Element {
 public:
     // 每帧调用一次（绘制前）；返回 true 表示指针被 UI 消费，应用应屏蔽游戏输入
     bool update(const Pointer& pointer);
+
+    // 焦点控件接收语义按键（Enter/Space 激活按钮，左右键调滑杆）。
+    // Tab 由根节点处理：shift=true 反向循环。返回 true 表示按键被消费。
+    bool handleKey(KeyAction action, bool shift = false);
+
+    // 直接设置焦点（nullptr 清除）；元素必须已在树中
+    void setFocus(Element* element);
+    [[nodiscard]] Element* focused() const noexcept { return focused_; }
+    // Tab 顺序的下一个/上一个可聚焦元素（深度优先，可见且启用）
+    void focusNext(bool reverse = false);
 
     // 指针捕获元素（按住期间）
     [[nodiscard]] Element* captured() const noexcept { return captured_; }
@@ -242,6 +271,9 @@ public:
 private:
     Element* hovered_ = nullptr;
     Element* captured_ = nullptr;
+    Element* focused_ = nullptr;
+    std::vector<Element*> focus_chain_;  // 复用缓冲
+    void collectFocusable(Element& element, std::vector<Element*>& out);
 };
 
 } // namespace ow::ui

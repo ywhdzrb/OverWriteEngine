@@ -277,6 +277,83 @@ int main() {
             check(!slider_ptr->dragging(), "抬起结束拖动");
         }
 
+        // 键盘焦点与 Tab 导航
+        {
+            ui::UiRoot root;
+            root.setRect({-32.0f, -32.0f}, {64.0f, 64.0f});
+            auto panel = std::make_unique<ui::Panel>();
+            panel->setRect({12.0f, 12.0f}, {40.0f, 40.0f});
+            int key_clicks = 0;
+            auto first = std::make_unique<ui::Button>();
+            first->setFont(&font)
+                .setText("A")
+                .setOnClick([&key_clicks] { ++key_clicks; })
+                .setRect({2.0f, 26.0f}, {16.0f, 10.0f});
+            auto second = std::make_unique<ui::Button>();
+            second->setFont(&font).setText("B").setRect({2.0f, 14.0f}, {16.0f, 10.0f});
+            auto slider = std::make_unique<ui::Slider>(0.0f, 10.0f, 5.0f);
+            slider->setRect({2.0f, 4.0f}, {16.0f, 4.0f});
+            ui::Button* first_ptr = first.get();
+            ui::Button* second_ptr = second.get();
+            ui::Slider* slider_ptr = slider.get();
+            panel->add(std::move(first));
+            panel->add(std::move(second));
+            panel->add(std::move(slider));
+            root.add(std::move(panel));
+
+            check(root.focused() == nullptr, "初始无焦点");
+            check(root.handleKey(ui::KeyAction::Tab), "Tab 被消费");
+            check(root.focused() == first_ptr, "Tab 聚焦第一个按钮");
+            root.handleKey(ui::KeyAction::Tab);
+            check(root.focused() == second_ptr, "Tab 聚焦第二个按钮");
+            root.handleKey(ui::KeyAction::Tab);
+            check(root.focused() == slider_ptr, "Tab 聚焦滑杆");
+            root.handleKey(ui::KeyAction::Tab);
+            check(root.focused() == first_ptr, "Tab 循环回到第一个");
+            root.handleKey(ui::KeyAction::Tab, /*shift=*/true);
+            check(root.focused() == slider_ptr, "Shift+Tab 反向循环");
+
+            // Enter 激活焦点按钮
+            root.setFocus(first_ptr);
+            check(first_ptr->focused(), "setFocus 设置焦点标记");
+            key_clicks = 0;
+            check(root.handleKey(ui::KeyAction::Enter) && key_clicks == 1,
+                  "Enter 激活按钮");
+
+            // 方向键调整滑杆
+            root.setFocus(slider_ptr);
+            const float before = slider_ptr->value();
+            check(root.handleKey(ui::KeyAction::Right), "方向键被滑杆消费");
+            check(slider_ptr->value() > before, "右方向键增大滑杆值");
+            check(root.handleKey(ui::KeyAction::Enter) == false, "滑杆不处理 Enter");
+
+            // 点击可聚焦控件接管焦点
+            root.setFocus(nullptr);
+            check(root.focused() == nullptr, "清除焦点");
+            ui::Pointer focus_pointer;
+            // first 世界坐标：root(-32,-32) + panel(12,12) + 按钮(2,26)，
+            // 尺寸 16x10，中心 (-10, 11)
+            focus_pointer.position_ = {-10.0f, 11.0f};
+            focus_pointer.pressed_ = true;
+            focus_pointer.down_ = true;
+            root.update(focus_pointer);
+            check(root.focused() == first_ptr, "点击按钮接管焦点");
+            focus_pointer.pressed_ = false;
+            focus_pointer.down_ = false;
+            focus_pointer.released_ = true;
+            root.update(focus_pointer);
+
+            // 禁用/不可见控件不进入焦点链
+            first_ptr->setEnabled(false);
+            root.setFocus(nullptr);
+            root.handleKey(ui::KeyAction::Tab);
+            check(root.focused() == second_ptr, "禁用按钮跳过焦点");
+            second_ptr->setVisible(false);
+            root.setFocus(nullptr);
+            root.handleKey(ui::KeyAction::Tab);
+            check(root.focused() == slider_ptr, "不可见按钮跳过焦点");
+        }
+
         // UI 绘制：面板背景 + 标签文字
         {
             ui::UiRoot root;

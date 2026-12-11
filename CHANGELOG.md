@@ -18,6 +18,8 @@
 - 模型：glTF 静态/蒙皮网格导入 morph targets，`Mesh`/`SkinnedMesh::setMorphWeights` 手动驱动（CPU 重算 + GPU 更新）；glTF weights 动画可解析为 `MorphClip` 采样；FBX blend shapes（Blender shape key）导入为形态键；骨骼弹簧求解器（`anim::BoneSpring`）用于头发/裙摆/尾巴次级动画。
 - 网络：`DatagramCipher` 可插拔数据报加密接缝与 `EncryptedTransport`（容量检查、
   坏包拒绝计数）；引擎不内置密码学算法。
+- UI：键盘焦点与 Tab 导航，Enter/Space 激活按钮，左右键调整焦点滑杆，
+  点击可聚焦控件自动接管焦点。
 - 模型：FBX morpher 多 keyframe 通道按 `target_weight` 分段插值
   （`MorphTarget::channel_`、`Mesh/SkinnedMesh::setMorphChannelWeights`）；
   `anim::MorphPlayer` 提供权重剪辑的播放/循环/采样。

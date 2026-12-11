@@ -109,6 +109,16 @@ void Label::draw(gfx::SpriteBatch& batch) const {
     drawChildren(batch);
 }
 
+bool Button::handleKey(KeyAction action) {
+    if (!enabled_ || (action != KeyAction::Enter && action != KeyAction::Space)) {
+        return false;
+    }
+    if (on_click_) {
+        on_click_();
+    }
+    return true;
+}
+
 bool Button::onPointerDown(const Pointer& pointer) {
     if (!enabled_ || !contains(pointer.position_)) {
         return false;
@@ -136,7 +146,7 @@ void Button::draw(gfx::SpriteBatch& batch) const {
         color = pressed_color_;
     } else if (pressed_) {
         color = pressed_color_;
-    } else if (hovered_) {
+    } else if (hovered_ || focused_) {
         color = hover_color_;
     }
     drawRect(batch, worldCenter(), size_, color);
@@ -152,6 +162,7 @@ void Button::draw(gfx::SpriteBatch& batch) const {
 Slider::Slider(float minimum, float maximum, float value) {
     minimum_ = minimum;
     maximum_ = maximum;
+    setFocusable(true);
     setValue(value);
 }
 
@@ -192,6 +203,24 @@ void Slider::onPointerUp(const Pointer& /*pointer*/) {
     dragging_ = false;
 }
 
+bool Slider::handleKey(KeyAction action) {
+    if (!enabled_ || (action != KeyAction::Left && action != KeyAction::Right)) {
+        return false;
+    }
+    // 每次方向键调整范围的 2%，最少 0.01，避免零范围死循环
+    const float range = maximum_ - minimum_;
+    const float step = std::max(range * 0.02f, 0.01f);
+    const float next = action == KeyAction::Right ? value_ + step : value_ - step;
+    const float clamped = std::clamp(next, minimum_, maximum_);
+    if (clamped != value_) {
+        value_ = clamped;
+        if (on_change_) {
+            on_change_(value_);
+        }
+    }
+    return true;
+}
+
 void Slider::draw(gfx::SpriteBatch& batch) const {
     if (!visible_) {
         return;
@@ -209,9 +238,12 @@ void Slider::draw(gfx::SpriteBatch& batch) const {
                  {fill_width, track_height}, fill_color_);
     }
     const float knob = 12.0f;
+    const glm::vec4 knob_color =
+        !enabled_ ? glm::vec4(0.5f, 0.5f, 0.55f, 1.0f)
+                  : (focused_ ? glm::vec4(1.0f, 1.0f, 1.0f, 1.0f)
+                              : glm::vec4(0.92f, 0.94f, 0.98f, 1.0f));
     drawRect(batch, {origin.x + size_.x * t, origin.y + size_.y * 0.5f},
-             {knob, knob}, enabled_ ? glm::vec4(0.92f, 0.94f, 0.98f, 1.0f)
-                                    : glm::vec4(0.5f, 0.5f, 0.55f, 1.0f));
+             {knob, knob}, knob_color);
     drawChildren(batch);
 }
 
@@ -228,6 +260,10 @@ bool UiRoot::update(const Pointer& pointer) {
 
     bool consumed = target != nullptr;
     if (pointer.pressed_ && captured_ == nullptr && target != nullptr) {
+        // 点击可聚焦控件时接管键盘焦点
+        if (target->focusable_ && target->enabled_) {
+            setFocus(target);
+        }
         if (target->onPointerDown(pointer)) {
             captured_ = target;
         }
@@ -243,6 +279,69 @@ bool UiRoot::update(const Pointer& pointer) {
         consumed = true;
     }
     return consumed;
+}
+
+void UiRoot::setFocus(Element* element) {
+    if (element != nullptr && (!element->focusable_ || !element->enabled_)) {
+        return;
+    }
+    if (focused_ == element) {
+        return;
+    }
+    if (focused_ != nullptr) {
+        focused_->focused_ = false;
+    }
+    focused_ = element;
+    if (focused_ != nullptr) {
+        focused_->focused_ = true;
+    }
+}
+
+void UiRoot::collectFocusable(Element& element, std::vector<Element*>& out) {
+    if (!element.visible_) {
+        return;
+    }
+    if (element.focusable_ && element.enabled_) {
+        out.push_back(&element);
+    }
+    for (const std::unique_ptr<Element>& child : element.children_) {
+        collectFocusable(*child, out);
+    }
+}
+
+void UiRoot::focusNext(bool reverse) {
+    focus_chain_.clear();
+    collectFocusable(*this, focus_chain_);
+    if (focus_chain_.empty()) {
+        setFocus(nullptr);
+        return;
+    }
+    if (focused_ == nullptr) {
+        setFocus(reverse ? focus_chain_.back() : focus_chain_.front());
+        return;
+    }
+    const auto it = std::find(focus_chain_.begin(), focus_chain_.end(), focused_);
+    if (it == focus_chain_.end()) {
+        // 焦点元素已不在树/不可用：从头开始
+        setFocus(reverse ? focus_chain_.back() : focus_chain_.front());
+        return;
+    }
+    const std::ptrdiff_t index =
+        static_cast<std::ptrdiff_t>(std::distance(focus_chain_.begin(), it));
+    const std::ptrdiff_t count = static_cast<std::ptrdiff_t>(focus_chain_.size());
+    const std::ptrdiff_t next = reverse ? (index - 1 + count) % count : (index + 1) % count;
+    setFocus(focus_chain_[static_cast<std::size_t>(next)]);
+}
+
+bool UiRoot::handleKey(KeyAction action, bool shift) {
+    if (action == KeyAction::Tab) {
+        focusNext(shift);
+        return true;
+    }
+    if (focused_ == nullptr || !focused_->visible_ || !focused_->enabled_) {
+        return false;
+    }
+    return focused_->handleKey(action);
 }
 
 } // namespace ow::ui

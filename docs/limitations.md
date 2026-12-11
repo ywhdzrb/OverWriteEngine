@@ -135,5 +135,6 @@
   嵌套裁剪用多次 `begin`/`end`；`SpriteAnimation` 提供帧序列采样（循环/单次）；
   图集打包见 `tools/sprite_atlas.py`（Pillow，输出 PNG + JSON）；
   字体用 stb_truetype 烘焙 ASCII 与构造时指定的额外字符，文本绘制复用 SpriteBatch；
-  UI 提供 Panel/Image/Label/Button/Slider 保留模式控件树、绝对定位与指针路由；
-  没有键盘焦点/Tab 导航、滚动容器、文本输入与列表虚拟化，Label 按字符换行
+  UI 提供 Panel/Image/Label/Button/Slider 保留模式控件树、绝对定位、指针路由与
+  键盘焦点（Tab 循环/Enter 激活/方向键调滑杆）；没有滚动容器、文本输入与
+  列表虚拟化，Label 按字符换行
