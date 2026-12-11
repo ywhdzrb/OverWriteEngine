@@ -132,6 +132,7 @@ add_library(ow_engine
     src/anim/state_machine.cpp
     src/anim/root_motion.cpp
     src/anim/bone_spring.cpp
+    src/anim/morph_clip.cpp
     src/plugin/registry.cpp
     src/scene/scene.cpp
     src/scene/serialize.cpp
@@ -146,6 +147,7 @@ add_library(ow_engine
     src/gfx/window.cpp
     src/gfx/sprite_batch.cpp
     src/gfx/sprite_animation.cpp
+    src/gfx/morph_animation.cpp
     src/gfx/data_uri.cpp
     src/gfx/mesh.cpp
     src/gfx/clusterized_mesh.cpp

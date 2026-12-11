@@ -60,6 +60,10 @@ entity->transform().position_ += delta.translation_;
 
 循环剪辑跨回绕时增量按首尾分段计算，保证位移连续。采样后要记得把姿态里的根骨骼平移归零，否则骨骼和实体会双倍移动。
 
+## 形态键权重剪辑
+
+头文件：`ow/anim/morph_clip.hpp`。`MorphClip` 保存关键帧时间与每个 target 的权重，`sample(time, out)` 支持线性/阶跃、循环取模或非循环夹紧。glTF 的 weights 动画由 `gfx::loadGltfMorphClips` 解析为带节点信息的绑定。
+
 ## 骨骼弹簧
 
 头文件：`ow/anim/bone_spring.hpp`。在 Animator 写入 Pose 后、`computeSkinningMatrices` 前调用：

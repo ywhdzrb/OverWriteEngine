@@ -13,6 +13,7 @@
   ],
   "nodes": [
     {
+      "name": "Plane",
       "mesh": 0
     }
   ],
@@ -36,10 +37,31 @@
       ]
     }
   ],
+  "animations": [
+    {
+      "name": "Grow",
+      "channels": [
+        {
+          "sampler": 0,
+          "target": {
+            "node": 0,
+            "path": "weights"
+          }
+        }
+      ],
+      "samplers": [
+        {
+          "input": 3,
+          "output": 4,
+          "interpolation": "LINEAR"
+        }
+      ]
+    }
+  ],
   "buffers": [
     {
-      "uri": "data:application/octet-stream;base64,AACAvwAAAAAAAAAAAACAPwAAAAAAAAAAAAAAAAAAgD8AAAAAAAABAAIAAAAAAAAAgD8AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
-      "byteLength": 78
+      "uri": "data:application/octet-stream;base64,AACAvwAAAAAAAAAAAACAPwAAAAAAAAAAAAAAAAAAgD8AAAAAAAABAAIAAAAAAAAAgD8AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAgD8AAAAAAACAPw==",
+      "byteLength": 94
     }
   ],
   "bufferViews": [
@@ -57,6 +79,16 @@
       "buffer": 0,
       "byteOffset": 42,
       "byteLength": 36
+    },
+    {
+      "buffer": 0,
+      "byteOffset": 78,
+      "byteLength": 8
+    },
+    {
+      "buffer": 0,
+      "byteOffset": 86,
+      "byteLength": 8
     }
   ],
   "accessors": [
@@ -87,6 +119,24 @@
       "componentType": 5126,
       "count": 3,
       "type": "VEC3"
+    },
+    {
+      "bufferView": 3,
+      "componentType": 5126,
+      "count": 2,
+      "type": "SCALAR",
+      "min": [
+        0
+      ],
+      "max": [
+        1
+      ]
+    },
+    {
+      "bufferView": 4,
+      "componentType": 5126,
+      "count": 2,
+      "type": "SCALAR"
     }
   ]
 }

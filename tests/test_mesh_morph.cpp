@@ -2,6 +2,7 @@
 
 #include <ow/gfx/mesh.hpp>
 #include <ow/gfx/mesh_loader.hpp>
+#include <ow/gfx/morph_animation.hpp>
 #include <ow/gfx/platform.hpp>
 #include <ow/gfx/skinned_mesh.hpp>
 #include <ow/gfx/window.hpp>
@@ -56,6 +57,21 @@ int main() {
                       "形态键顶点 1 无增量");
             }
         }
+        const auto morph_clips =
+            gfx::loadGltfMorphClips(std::string(OW_ASSET_DIR) + "/morph_plane.gltf");
+        check(morph_clips.size() == 1, "解析 1 条 weights 动画");
+        if (!morph_clips.empty()) {
+            check(morph_clips[0].name_ == "Grow", "动画名称");
+            check(morph_clips[0].node_name_ == "Plane", "动画目标节点");
+            check(morph_clips[0].target_count_ == 1, "动画目标数量");
+            float weight = -1.0f;
+            morph_clips[0].clip_.sample(0.0f, std::span<float>(&weight, 1));
+            check(std::abs(weight - 0.0f) < 1e-5f, "weights 动画 t=0");
+            morph_clips[0].clip_.sample(0.5f, std::span<float>(&weight, 1));
+            check(std::abs(weight - 0.5f) < 1e-5f, "weights 动画 t=0.5 线性插值");
+            morph_clips[0].clip_.sample(1.5f, std::span<float>(&weight, 1));
+            check(std::abs(weight - 0.5f) < 1e-5f, "weights 动画循环回绕");
+        }
     } catch (const std::exception& error) {
         std::printf("[FAIL] glTF 形态键解析异常：%s\n", error.what());
         ++g_failures;
@@ -104,6 +120,15 @@ int main() {
               "权重 1 后 GPU 顶点 Y +1");
         check(std::abs(readback[1].position_.y) < 1e-5f, "未受影响的顶点保持");
         check(std::abs(mesh->boundsCenter().y - 0.5f) < 1e-5f, "包围盒随形态键更新");
+
+        // 用 glTF 动画采样值驱动权重
+        float sampled = 0.0f;
+        gfx::loadGltfMorphClips(std::string(OW_ASSET_DIR) + "/morph_plane.gltf")[0]
+            .clip_.sample(0.5f, std::span<float>(&sampled, 1));
+        mesh->setMorphWeights(std::span<const float>(&sampled, 1));
+        mesh->vertexBuffer().readRange(std::as_writable_bytes(std::span(readback)), 0);
+        check(std::abs(readback[0].position_.y - 0.5f) < 1e-5f,
+              "weights 动画采样驱动 GPU 顶点");
 
         // 蒙皮网格形态键：顶点布局不同，但同样 CPU 重算 + GPU 更新
         std::vector<gfx::SkinnedVertex> skinned(3);
