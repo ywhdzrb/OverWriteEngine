@@ -195,6 +195,33 @@ int main() {
                                          ->pixels_[0]) == 26;
         });
         check(sub_rebuilt, "匿名子网格与 LOD 链重建");
+
+        // 文件加载的 PNG 纹理（Texture::load -> create）也保留 CPU 像素
+        auto loaded_material = std::make_shared<gfx::Material>();
+        loaded_material->albedo_ =
+            gfx::Texture::load(*device, std::string(OW_ASSET_DIR) + "/brick.png");
+        scene::Scene texture_scene;
+        const auto texture_entity = texture_scene.createEntity();
+        texture_scene.getEntity(texture_entity)
+            ->add<gfx::MeshComponent>(sub_mesh, loaded_material);
+        const std::string texture_json = scene::saveScene(texture_scene);
+        check(texture_json.find("pixels") != std::string::npos,
+              "加载纹理写入内嵌像素");
+        scene::Scene texture_loaded;
+        scene::loadScene(texture_loaded, texture_json);
+        asset::AssetManager texture_assets;
+        gfx::resolveSceneAssets(texture_loaded, texture_assets, *device);
+        bool texture_rebuilt = false;
+        texture_loaded.forEachEntity([&](life::Handle<scene::Entity>, scene::Entity& node) {
+            const auto* component = node.get<gfx::MeshComponent>();
+            if (component != nullptr && component->material_ != nullptr &&
+                component->material_->albedo_ != nullptr &&
+                component->material_->albedo_->cpuImage() != nullptr &&
+                component->material_->albedo_->cpuImage()->width_ > 0) {
+                texture_rebuilt = true;
+            }
+        });
+        check(texture_rebuilt, "加载纹理重建并保留 CPU 像素");
         check(device->validationErrorCount() == 0, "无 Vulkan 验证错误");
 
         if (g_failures == 0) {

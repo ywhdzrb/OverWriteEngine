@@ -1356,6 +1356,9 @@ if(BUILD_TESTING)
     add_executable(test_scene_inline_assets tests/test_scene_inline_assets.cpp)
     target_link_libraries(test_scene_inline_assets PRIVATE ow_engine)
     target_compile_options(test_scene_inline_assets PRIVATE ${OW_WARNINGS})
+    target_compile_definitions(test_scene_inline_assets PRIVATE
+        OW_ASSET_DIR="${CMAKE_CURRENT_SOURCE_DIR}/examples/assets"
+    )
     ow_test(test_scene_inline_assets test_scene_inline_assets)
 
     add_executable(test_script tests/test_script.cpp)

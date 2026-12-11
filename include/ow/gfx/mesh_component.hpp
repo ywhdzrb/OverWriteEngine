@@ -3,7 +3,7 @@
 // 序列化：优先保存资产名（asset_name_/material_name_）；没有资产名的匿名网格/材质
 //         内嵌几何与常用材质参数，加载后由带 Device 的 resolveSceneAssets 重建。
 //         基础网格、材质、子网格、LOD 链与 create/createSolid 纹理可内嵌；
-//         load/KTX2/BC7 纹理没有 CPU 像素，仍需资产名。
+//         KTX2/BC7 纹理没有 CPU 像素、仍需资产名；load 的 PNG/JPG/EXR 可内嵌。
 
 #pragma once
 
