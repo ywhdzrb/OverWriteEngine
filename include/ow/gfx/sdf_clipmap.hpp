@@ -22,6 +22,7 @@
 #include <glm/glm.hpp>
 
 #include "ow/gfx/sdf.hpp"
+#include "ow/gfx/texture.hpp"
 #include "ow/task.hpp"
 
 namespace ow::scene {
@@ -85,6 +86,16 @@ public:
     [[nodiscard]] const SdfVolume& volume() const noexcept { return *volume_; }
     // 最近一次完成重建的体素复用统计
     [[nodiscard]] const RebuildStats& lastRebuildStats() const noexcept { return stats_; }
+    // 可选：绑定 Device 后，applyCompleted 在主线程自动上传体积纹理与
+    // 材质层索引纹理（供 Renderer::setSceneSdf / setSdfReflectionTextures）。
+    // 必须在主线程调用；换 Device 会先释放旧纹理。
+    void setDevice(rhi::Device* device);
+    [[nodiscard]] std::shared_ptr<Texture> volumeTexture() const noexcept {
+        return volume_texture_;
+    }
+    [[nodiscard]] std::shared_ptr<Texture> layerTexture() const noexcept {
+        return layer_texture_;
+    }
     [[nodiscard]] bool hasVolume() const noexcept { return volume_ != nullptr; }
     [[nodiscard]] bool rebuilding() const noexcept { return building_.load(); }
     // 当前体积中心（无体积时返回原点）
@@ -130,6 +141,10 @@ private:
     // 跨重建复用实例预处理几何；只在后台构建任务内使用
     std::shared_ptr<SdfInstanceCache> instance_cache_ =
         std::make_shared<SdfInstanceCache>();
+    rhi::Device* device_ = nullptr;
+    std::shared_ptr<Texture> volume_texture_;
+    std::shared_ptr<Texture> layer_texture_;
+    void uploadVolumeTextures();
 };
 
 } // namespace ow::gfx

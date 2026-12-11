@@ -662,25 +662,15 @@ ow::gfx::SceneSdfClipmap::Config config;
 config.resolution_ = 64;
 config.extent_ = 32.0f;
 ow::gfx::SceneSdfClipmap clipmap(tasks, config);
+clipmap.setDevice(&device);                   // 主线程：apply 时自动上传纹理
 clipmap.update(camera.position(), scene);     // 每帧，主线程
 if (!clipmap.hasVolume()) {
     return;                                   // 首个体积还在后台构建
 }
-
-// 首次有体积时上传为 3D 纹理
-ow::rhi::TextureDesc desc{};
-desc.size_ = {config.resolution_, config.resolution_};
-desc.depth_ = config.resolution_;
-desc.volume_ = true;
-desc.format_ = ow::rhi::TextureFormat::Rgba32Float;
-desc.pixels_ = std::as_bytes(std::span(clipmap.volume().pixels_));
-auto sdf = std::make_shared<ow::gfx::Texture>(device.createTexture(desc));
-renderer.setSceneSdf(sdf, clipmap.volume().bounds_min_, clipmap.volume().bounds_max_);
-
-// 之后每次重建：updateTexture 上传新体积，再重新 setSceneSdf 更新包围盒
-device.updateTexture(sdf->rhiTexture(),
-                     std::as_bytes(std::span(clipmap.volume().pixels_)));
-renderer.setSceneSdf(sdf, clipmap.volume().bounds_min_, clipmap.volume().bounds_max_);
+// 体积纹理与材质层索引纹理随每次重建自动创建/更新
+renderer.setSceneSdf(clipmap.volumeTexture(), clipmap.volume().bounds_min_,
+                     clipmap.volume().bounds_max_);
+renderer.setSdfReflectionTextures(clipmap.layerTexture(), albedo_array);
 ```
 
 `update` 只在主线程调用，后台构建完成前旧体积继续服务。`wait()` 用于测试和退出。`lastRebuildStats()` 给出复用/重算体素数。

@@ -1479,6 +1479,11 @@ if(BUILD_TESTING)
     target_compile_options(test_physics_multi_world PRIVATE ${OW_WARNINGS})
     ow_test(test_physics_multi_world test_physics_multi_world)
 
+    add_executable(test_sdf_clipmap_textures tests/test_sdf_clipmap_textures.cpp)
+    target_link_libraries(test_sdf_clipmap_textures PRIVATE ow_engine)
+    target_compile_options(test_sdf_clipmap_textures PRIVATE ${OW_WARNINGS})
+    ow_test(test_sdf_clipmap_textures test_sdf_clipmap_textures)
+
     add_executable(test_gi_world_fill tests/test_gi_world_fill.cpp)
     target_link_libraries(test_gi_world_fill PRIVATE ow_engine)
     target_compile_options(test_gi_world_fill PRIVATE ${OW_WARNINGS})

@@ -31,6 +31,9 @@
   0.5m 线性淡出，set21），消除粒子与不透明几何交界硬边。
 - 纹理：KTX2 Basis 超压缩（ETC1S/UASTC）经 vendored Basis Universal 转码为
   RGBA8（2D 单图，块对齐 padding 裁剪）。
+- 渲染：`SceneSdfClipmap::setDevice` 后自动上传体积纹理与 SDF 层索引纹理
+  （`volumeTexture()`/`layerTexture()`），可直接接 `setSceneSdf`/
+  `setSdfReflectionTextures`。
 - 渲染：世界 GI 未初始化体素补光（`gi_world_fill`，SDF 反照率 × 环境色），
   屏外物体返回相机后不再全黑。
 - 渲染：纹理化 SDF 反射：`SdfMeshInstance::albedo_layer_` + 体素层索引纹理
@@ -80,4 +83,4 @@
 - SDK 共享库安装与 `find_package`。
 - `blank`、`first_person`、`2d` 三个模板，支持源码树外构建。
 - 插件 SDK 独立打包。
-- 158 项自动化测试。
+- 159 项自动化测试。

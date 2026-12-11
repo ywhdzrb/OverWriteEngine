@@ -226,7 +226,38 @@ bool SceneSdfClipmap::applyCompleted() {
     }
     completed_.reset();
     ready_ = false;
+    uploadVolumeTextures();
     return true;
+}
+
+void SceneSdfClipmap::setDevice(rhi::Device* device) {
+    if (device_ == device) {
+        return;
+    }
+    volume_texture_.reset();
+    layer_texture_.reset();
+    device_ = device;
+}
+
+void SceneSdfClipmap::uploadVolumeTextures() {
+    if (device_ == nullptr || volume_ == nullptr) {
+        return;
+    }
+    const std::uint32_t resolution = volume_->resolution_;
+    // 体积纹理：Rgba32Float 3D（距离 + 单色 albedo）
+    rhi::TextureDesc desc{};
+    desc.size_ = {resolution, resolution};
+    desc.format_ = rhi::TextureFormat::Rgba32Float;
+    desc.pixels_ = std::as_bytes(std::span(volume_->pixels_));
+    desc.volume_ = true;
+    desc.depth_ = resolution;
+    desc.generateMipmaps_ = false;
+    desc.address_u_ = rhi::SamplerAddressMode::ClampToEdge;
+    desc.address_v_ = rhi::SamplerAddressMode::ClampToEdge;
+    desc.address_w_ = rhi::SamplerAddressMode::ClampToEdge;
+    volume_texture_ = std::make_shared<Texture>(device_->createTexture(desc));
+    // 材质层索引：Rgba8 3D（R = 层索引），用于纹理化 SDF 反射
+    layer_texture_ = createSdfLayerTexture(*device_, *volume_);
 }
 
 } // namespace ow::gfx
