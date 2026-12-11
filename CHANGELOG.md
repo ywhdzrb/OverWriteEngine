@@ -31,6 +31,8 @@
   0.5m 线性淡出，set21），消除粒子与不透明几何交界硬边。
 - 纹理：KTX2 Basis 超压缩（ETC1S/UASTC）经 vendored Basis Universal 转码为
   RGBA8（2D 单图，块对齐 padding 裁剪）。
+- 渲染：蒙皮速度关节槽扩到 64..127，与场景/阴影 pass（0..63）完全隔离，
+  不再在场景蒙皮超过 32 个时互相覆盖。
 - 渲染：`GiPass::setWorldGiBounds` 可配置世界 GI 缓存包围盒与分辨率（16..128），
   重建 3D 纹理并按新范围驱动体素写入。
 - 植被：`VegetationScatterConfig::height_density_/slope_density_` 密度曲线

@@ -2324,10 +2324,10 @@ void Renderer::prepareSkinnedJoints() {
             item.ready_ = true;
             continue;
         }
-        if (slot >= kSkinnedSlots) {
+        if (slot >= kSceneSkinnedSlots) {
             static bool warned = false;
             if (!warned) {
-                OW_LOG_WARN("蒙皮实例超过 {} 个，超出部分本帧不绘制", kSkinnedSlots);
+                OW_LOG_WARN("蒙皮实例超过 {} 个，超出部分本帧不绘制", kSceneSkinnedSlots);
                 warned = true;
             }
             break;
@@ -3503,7 +3503,7 @@ void Renderer::renderShadow(rhi::CommandList& commands, const scene::Scene& scen
         if (skinned == nullptr || skinned->mesh_ == nullptr || skinned->model_ == nullptr) {
             return;
         }
-        if (skinned_slot >= kSkinnedSlots) {
+        if (skinned_slot >= kSceneSkinnedSlots) {
             return;
         }
         if (!entity.visible()) {

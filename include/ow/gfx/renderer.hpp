@@ -534,7 +534,9 @@ private:
     std::uint32_t shadow_atlas_size_ = kDefaultShadowCascadeResolution * 2;
     static constexpr std::uint32_t kMaxJoints = 256;
     static constexpr std::uint32_t kJointSlotBytes = kMaxJoints * 64;
-    static constexpr std::uint32_t kSkinnedSlots = 64;
+    // 关节槽：0..63 给场景/阴影 pass，64..127 给速度 pass（完全隔离）
+    static constexpr std::uint32_t kSkinnedSlots = 128;
+    static constexpr std::uint32_t kSceneSkinnedSlots = kSkinnedSlots / 2;
 
     rhi::Device& device_;
     std::string shader_dir_;
