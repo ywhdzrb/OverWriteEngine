@@ -1074,7 +1074,6 @@ RendererStats Renderer::render(rhi::CommandList& commands, rhi::Extent2D extent,
                 if (item.mesh_ == nullptr || item.impostor_texture_ != nullptr ||
                     item.lod_fade_ >= 0.0f || item.lod_second_ ||
                     item.mesh_->indexCount() < 6U ||
-                    item.mesh_->indexCount() > 65536U ||
                     item.mesh_->cpuIndices().size() != item.mesh_->indexCount() ||
                     item.mesh_->cpuVertices().size() < 3U) {
                     continue;
@@ -1155,13 +1154,12 @@ RendererStats Renderer::render(rhi::CommandList& commands, rhi::Extent2D extent,
                     transparent_bound = true;
                 }
                 DrawItem sorted_item = item;
-                // 逐三角形排序：只处理普通透明网格（有 CPU 索引、非 LOD 过渡/impostor），
-                // 三角形数上限控制每帧 CPU 排序成本
+                // 逐三角形排序：只处理普通透明网格（有 CPU 索引、非 LOD 过渡/impostor）。
+                // 成本随三角形数增长，超大网格建议在应用层拆分
                 const bool sortable =
                     item.mesh_ != nullptr && item.impostor_texture_ == nullptr &&
                     item.lod_fade_ < 0.0f && !item.lod_second_ &&
                     item.mesh_->indexCount() >= 6U &&
-                    item.mesh_->indexCount() <= 65536U &&
                     item.mesh_->cpuIndices().size() == item.mesh_->indexCount() &&
                     item.mesh_->cpuVertices().size() >= 3U;
                 if (sortable) {
@@ -1182,6 +1180,8 @@ RendererStats Renderer::render(rhi::CommandList& commands, rhi::Extent2D extent,
                         transparent_sort_triangles_.push_back(
                             {glm::length(center - eye), static_cast<std::uint32_t>(tri)});
                     }
+                    stats.transparent_sorted_triangles_ +=
+                        static_cast<std::uint32_t>(tri_count);
                     std::sort(transparent_sort_triangles_.begin(),
                               transparent_sort_triangles_.end(),
                               [](const auto& left, const auto& right) {

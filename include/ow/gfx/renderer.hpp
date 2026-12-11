@@ -53,6 +53,8 @@ struct RendererStats {
     // 虚拟几何（cluster 化网格）统计：本帧可见/总 cluster 数
     std::uint32_t cluster_visible_ = 0;
     std::uint32_t cluster_total_ = 0;
+    // 本帧参与逐三角形排序的透明三角形总数（大网格不再受固定索引上限截断）
+    std::uint32_t transparent_sorted_triangles_ = 0;
 };
 
 class Renderer {

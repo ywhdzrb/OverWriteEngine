@@ -843,6 +843,14 @@ if(BUILD_TESTING)
     )
     ow_test(test_ktx2_mip test_ktx2_mip)
 
+    add_executable(test_transparent_large_mesh tests/test_transparent_large_mesh.cpp)
+    target_link_libraries(test_transparent_large_mesh PRIVATE ow_engine)
+    target_compile_options(test_transparent_large_mesh PRIVATE ${OW_WARNINGS})
+    target_compile_definitions(test_transparent_large_mesh PRIVATE
+        OW_SHADER_DIR="${OW_SHADER_DIR}"
+    )
+    ow_test(test_transparent_large_mesh test_transparent_large_mesh)
+
     add_executable(test_terrain_collision tests/test_terrain_collision.cpp)
     target_link_libraries(test_terrain_collision PRIVATE ow_engine)
     target_compile_options(test_terrain_collision PRIVATE ${OW_WARNINGS})

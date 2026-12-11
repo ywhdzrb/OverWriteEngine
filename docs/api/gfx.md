@@ -518,7 +518,7 @@ cmd.endPass();
 | `reloadShaders(shader_dir)` | 重建全部管线，失败恢复旧管线并抛异常 |
 | `invalidateCollectCache()` | 静态标记或场景结构变化后强制重建收集缓存 |
 
-`Renderer::render` 的绘制顺序是不透明全部先于透明；透明按距离降序，普通单物体、透明实例化组与透明蒙皮统一排序后交错绘制（实例化组作为整体，组内近似降序；粒子固定在最后）。普通透明网格（≤65536 索引）额外按三角形中心逐三角排序，用每帧动态索引缓冲绘制；实例化组/蒙皮/超大网格不逐三角排序。蒙皮走独立管线和关节槽。开启 LOD 的实体在切换带内各画一份，用 Bayer dither 互补 discard。
+`Renderer::render` 的绘制顺序是不透明全部先于透明；透明按距离降序，普通单物体、透明实例化组与透明蒙皮统一排序后交错绘制（实例化组作为整体，组内近似降序；粒子固定在最后）。普通透明网格额外按三角形中心逐三角排序，用每帧动态索引缓冲绘制（无固定索引上限，成本随三角形数增长）；实例化组/蒙皮不逐三角排序。蒙皮走独立管线和关节槽。开启 LOD 的实体在切换带内各画一份，用 Bayer dither 互补 discard。
 
 `RendererStats`：`draw_calls_ / opaque_ / transparent_ / culled_ / cluster_visible_ / cluster_total_`。
 
