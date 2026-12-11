@@ -5,12 +5,14 @@
 #include <ow/gfx/morph_animation.hpp>
 #include <ow/gfx/platform.hpp>
 #include <ow/gfx/skinned_mesh.hpp>
+#include <ow/gfx/skinned_model.hpp>
 #include <ow/gfx/window.hpp>
 #include <ow/rhi/rhi.hpp>
 #include <ow/rhi/vulkan.hpp>
 
 #include <glm/glm.hpp>
 
+#include <algorithm>
 #include <cstddef>
 #include <cstdint>
 #include <cstdlib>
@@ -74,6 +76,57 @@ int main() {
         }
     } catch (const std::exception& error) {
         std::printf("[FAIL] glTF 形态键解析异常：%s\n", error.what());
+        ++g_failures;
+    }
+
+    // 纯 CPU：FBX blend shapes（Blender shape key 导出）
+    try {
+        const gfx::MeshData fbx = gfx::loadMeshData(std::string(OW_ASSET_DIR) +
+                                                    "/morph_shape_keys.fbx");
+        check(fbx.morphs_.size() == 2, "FBX 解析 2 个形态键");
+        if (fbx.morphs_.size() == 2) {
+            check(fbx.morphs_[0].name_ == "Raise", "FBX 形态键 0 名称");
+            check(fbx.morphs_[1].name_ == "Pinch", "FBX 形态键 1 名称");
+            check(fbx.morphs_[0].position_deltas_.size() == fbx.vertices_.size(),
+                  "FBX 形态键顶点数一致");
+            float raise_y = 0.0f;
+            for (const glm::vec3& delta : fbx.morphs_[0].position_deltas_) {
+                raise_y = std::max(raise_y, std::abs(delta.y));
+            }
+            check(std::abs(raise_y - 1.0f) < 1e-4f, "FBX Raise 顶点 Y 增量 1");
+            float pinch_x = 0.0f;
+            for (const glm::vec3& delta : fbx.morphs_[1].position_deltas_) {
+                pinch_x = std::max(pinch_x, std::abs(delta.x));
+            }
+            check(std::abs(pinch_x - 0.5f) < 1e-4f, "FBX Pinch 顶点 X 增量 0.5");
+        }
+    } catch (const std::exception& error) {
+        std::printf("[FAIL] FBX 形态键解析异常：%s\n", error.what());
+        ++g_failures;
+    }
+
+    // 纯 CPU：骨骼 FBX 的 blend shapes 进入 SkinnedPart
+    gfx::SkeletalModel skinned_fbx;
+    try {
+        skinned_fbx = gfx::loadFbxSkeletalModel(std::string(OW_ASSET_DIR) +
+                                                "/morph_skinned.fbx");
+        check(!skinned_fbx.parts_.empty(), "骨骼 FBX 加载网格");
+        if (!skinned_fbx.parts_.empty()) {
+            const gfx::SkinnedPart& part = skinned_fbx.parts_.front();
+            check(part.morphs_.size() == 2, "骨骼 FBX 解析 2 个形态键");
+            if (part.morphs_.size() == 2) {
+                check(part.morphs_[0].name_ == "Raise", "骨骼 FBX 形态键名称");
+                // 骨骼网格顶点是绑定空间（不乘节点世界矩阵），增量方向随几何
+                // 局部轴；这里平面法线是局部 Z，抬起 1 单位
+                float raise_z = 0.0f;
+                for (const glm::vec3& delta : part.morphs_[0].position_deltas_) {
+                    raise_z = std::max(raise_z, std::abs(delta.z));
+                }
+                check(std::abs(raise_z - 1.0f) < 1e-4f, "骨骼 FBX Raise Z 增量");
+            }
+        }
+    } catch (const std::exception& error) {
+        std::printf("[FAIL] 骨骼 FBX 形态键解析异常：%s\n", error.what());
         ++g_failures;
     }
 
@@ -151,6 +204,27 @@ int main() {
             std::as_writable_bytes(std::span(skinned_readback)), 0);
         check(std::abs(skinned_readback[0].position_.y - 0.5f) < 1e-5f,
               "蒙皮网格权重 0.5 后 GPU 顶点 Y +0.5");
+
+        // 骨骼 FBX 的形态键走 SkinnedPart → SkinnedMesh 全链路
+        if (!skinned_fbx.parts_.empty() &&
+            skinned_fbx.parts_.front().morphs_.size() == 2) {
+            auto fbx_mesh = gfx::SkinnedMesh::create(*device, skinned_fbx.parts_.front());
+            check(fbx_mesh->morphTargetCount() == 2, "骨骼 FBX SkinnedMesh 形态键数");
+            const float fbx_weights[2] = {1.0f, 0.0f};
+            fbx_mesh->setMorphWeights(std::span<const float>(fbx_weights, 2));
+            std::vector<gfx::SkinnedVertex> fbx_readback(
+                skinned_fbx.parts_.front().vertices_.size());
+            fbx_mesh->vertexBuffer().readRange(
+                std::as_writable_bytes(std::span(fbx_readback)), 0);
+            float fbx_raise_z = 0.0f;
+            const auto& base_vertices = skinned_fbx.parts_.front().vertices_;
+            for (std::size_t i = 0; i < fbx_readback.size(); ++i) {
+                fbx_raise_z = std::max(
+                    fbx_raise_z,
+                    std::abs(fbx_readback[i].position_.z - base_vertices[i].position_.z));
+            }
+            check(std::abs(fbx_raise_z - 1.0f) < 1e-4f, "骨骼 FBX 形态键 GPU 顶点 Z +1");
+        }
         check(device->validationErrorCount() == 0, "无 Vulkan 验证错误");
     } catch (const std::exception& error) {
         std::printf("[FAIL] 形态键 GPU 测试异常：%s\n", error.what());

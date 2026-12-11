@@ -144,7 +144,7 @@ auto model = ow::gfx::Mesh::load(device, "assets/model.fbx");
 
 ### 形态键
 
-glTF primitive 的 morph targets 导入为 `MorphTarget`（逐顶点位置/法线增量）。带形态键的 Mesh 构造时自动使用动态顶点缓冲：
+glTF primitive 的 morph targets 与 FBX blend shapes（Blender shape key 导出）导入为 `MorphTarget`（逐顶点位置/法线增量）。静态网格的 FBX 增量会乘节点世界矩阵；骨骼网格的增量保持绑定空间，由 GPU 蒙皮随关节变换。带形态键的 Mesh 构造时自动使用动态顶点缓冲：
 
 ```cpp
 std::vector<ow::gfx::MorphTarget> targets = /* 与顶点数等长 */;
@@ -154,7 +154,9 @@ mesh->setMorphWeights({0.5f, 1.0f});
 
 `setMorphWeights` 按 `base + Σ weight × delta` 在 CPU 重算位置/法线并上传 GPU；权重可为任意有限值，缺省目标按 0。静态 `Mesh` 与 `SkinnedMesh` 都支持（蒙皮网格保留每顶点关节/权重）。
 
-glTF weights 动画用 `loadGltfMorphClips` 解析为 `MorphClipBinding`（节点名/索引、目标数、`anim::MorphClip`），每帧采样后传给 `setMorphWeights`。FBX blend shapes 尚未接入。
+glTF weights 动画用 `loadGltfMorphClips` 解析为 `MorphClipBinding`（节点名/索引、目标数、`anim::MorphClip`），每帧采样后传给 `setMorphWeights`。
+
+FBX 一个 blend channel 对应一个形状；多 keyframe 通道（通道内带多个目标形状）取目标权重最高的形状，通道内插值不在支持范围。
 
 ## 材质
 

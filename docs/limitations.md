@@ -10,7 +10,7 @@
   按打包 ORM 处理。glTF 静态网格支持 morph targets（逐顶点位置/法线增量），
   `Mesh`/`SkinnedMesh::setMorphWeights` 手动驱动并在 CPU 重算；glTF weights 动画
   可用 `loadGltfMorphClips` + `anim::MorphClip` 采样，但需应用层绑定到网格；
-  FBX blend shapes 未接入
+  FBX blend shapes 支持单 keyframe 通道，多 keyframe 通道内插值未接入
 - 渲染：三种着色模型共用同一套光照与透明管线；天空按方向采样 equirect HDRI，IBL 反射
   全局环境和 cube 探针都用 6 级 GGX 预过滤；CSM 默认覆盖 80m，
   远处不投影，阴影 pass 有 alpha test 与 LOD；点光/聚光最多 16 盏，可选 SDF 软阴影

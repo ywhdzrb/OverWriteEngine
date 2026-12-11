@@ -31,6 +31,8 @@
 
 #include <ufbx.h>
 
+#include "fbx_morph.hpp"
+
 #include "ow/gfx/image_decode.hpp"
 #include "ow/log.hpp"
 
@@ -449,9 +451,12 @@ SkeletalModel loadFbxSkeletalModel(std::string_view path) {
         }
 
         part.vertices_.resize(mesh->num_indices);
+        // 输出顶点（combined index）→ 逻辑顶点，形态键偏移按逻辑顶点查
+        std::vector<std::uint32_t> logical_vertices(mesh->num_indices);
         for (std::size_t index = 0; index < mesh->num_indices; ++index) {
             SkinnedVertex& vertex = part.vertices_[index];
             const std::size_t vertex_index = mesh->vertex_indices.data[index];
+            logical_vertices[index] = static_cast<std::uint32_t>(vertex_index);
             vertex.position_ = toVec3(mesh->vertices.data[vertex_index]);
             vertex.normal_ = mesh->vertex_normal.exists
                                  ? toVec3(ufbx_get_vertex_vec3(&mesh->vertex_normal, index))
@@ -509,6 +514,9 @@ SkeletalModel loadFbxSkeletalModel(std::string_view path) {
                     static_cast<std::uint32_t>(face.index_begin + k + 1));
             }
         }
+        // 形态键增量是网格局部空间（与 vertices 一致），不做世界变换
+        part.morphs_ = detail::readFbxMorphTargets(mesh, logical_vertices,
+                                                   ufbx_identity_matrix);
         if (!part.vertices_.empty() && !part.indices_.empty()) {
             model.parts_.push_back(std::move(part));
         }

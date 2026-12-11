@@ -3,6 +3,8 @@
 
 #include "ow/gfx/mesh_loader.hpp"
 
+#include "fbx_morph.hpp"
+
 #include "data_uri.hpp"
 
 #include <algorithm>
@@ -634,6 +636,13 @@ MeshData loadFbxData(std::string_view path) {
 
     MeshData mesh;
     std::vector<std::uint32_t> triangle_indices;
+    // 每个 node 的形态键增量，最后按名字合并到整体网格
+    struct NodeMorphs {
+        std::size_t vertex_offset_ = 0;
+        std::size_t vertex_count_ = 0;
+        std::vector<MorphTarget> targets_;
+    };
+    std::vector<NodeMorphs> node_morphs;
     for (std::size_t node_index = 0; node_index < scene->nodes.count; ++node_index) {
         const ufbx_node* node = scene->nodes.data[node_index];
         const ufbx_mesh* fbx_mesh = node->mesh;
@@ -643,6 +652,8 @@ MeshData loadFbxData(std::string_view path) {
         const ufbx_matrix& world = node->geometry_to_world;
         // FBX 的 combined vertex index 在一份 mesh 内唯一，可去重
         std::unordered_map<std::uint32_t, std::uint32_t> unique_vertices;
+        // 输出顶点 → ufbx 逻辑顶点（形态键偏移按逻辑顶点索引）
+        std::vector<std::uint32_t> node_logical;
         for (std::size_t face_index = 0; face_index < fbx_mesh->faces.count; ++face_index) {
             const ufbx_face face = fbx_mesh->faces.data[face_index];
             if (face.num_indices < 3) {
@@ -691,8 +702,58 @@ MeshData loadFbxData(std::string_view path) {
 
                     const auto id = static_cast<std::uint32_t>(mesh.vertices_.size());
                     unique_vertices.emplace(source, id);
+                    node_logical.push_back(
+                        static_cast<std::uint32_t>(fbx_mesh->vertex_indices.data[source]));
                     mesh.vertices_.push_back(vertex);
                     mesh.indices_.push_back(id);
+                }
+            }
+        }
+        NodeMorphs node_morph;
+        node_morph.vertex_offset_ = mesh.vertices_.size() - node_logical.size();
+        node_morph.vertex_count_ = node_logical.size();
+        node_morph.targets_ =
+            detail::readFbxMorphTargets(fbx_mesh, node_logical, world);
+        if (!node_morph.targets_.empty()) {
+            node_morphs.push_back(std::move(node_morph));
+        }
+    }
+
+    // 合并各 node 的形态键：同名通道增量拼接到整体顶点区间，缺失部分补零
+    if (!node_morphs.empty()) {
+        std::vector<std::string> target_names;
+        for (const NodeMorphs& node_morph : node_morphs) {
+            for (const MorphTarget& target : node_morph.targets_) {
+                if (std::find(target_names.begin(), target_names.end(), target.name_) ==
+                    target_names.end()) {
+                    target_names.push_back(target.name_);
+                }
+            }
+        }
+        mesh.morphs_.resize(target_names.size());
+        for (std::size_t target_index = 0; target_index < target_names.size();
+             ++target_index) {
+            MorphTarget& merged = mesh.morphs_[target_index];
+            merged.name_ = target_names[target_index];
+            merged.position_deltas_.assign(mesh.vertices_.size(), glm::vec3(0.0f));
+            merged.normal_deltas_.assign(mesh.vertices_.size(), glm::vec3(0.0f));
+            for (const NodeMorphs& node_morph : node_morphs) {
+                for (const MorphTarget& target : node_morph.targets_) {
+                    if (target.name_ != merged.name_) {
+                        continue;
+                    }
+                    std::copy(target.position_deltas_.begin(),
+                              target.position_deltas_.end(),
+                              merged.position_deltas_.begin() +
+                                  static_cast<std::ptrdiff_t>(node_morph.vertex_offset_));
+                    if (target.normal_deltas_.size() == target.position_deltas_.size()) {
+                        std::copy(target.normal_deltas_.begin(),
+                                  target.normal_deltas_.end(),
+                                  merged.normal_deltas_.begin() +
+                                      static_cast<std::ptrdiff_t>(
+                                          node_morph.vertex_offset_));
+                    }
+                    break;
                 }
             }
         }
@@ -700,8 +761,9 @@ MeshData loadFbxData(std::string_view path) {
 
     generateMissingNormals(mesh);
     validate(mesh, path);
-    OW_LOG_INFO("FBX 已加载：{}（{} 顶点，{} 三角形，{} node）", path, mesh.vertices_.size(),
-                mesh.indices_.size() / 3, scene->nodes.count);
+    OW_LOG_INFO("FBX 已加载：{}（{} 顶点，{} 三角形，{} node{}）", path, mesh.vertices_.size(),
+                mesh.indices_.size() / 3, scene->nodes.count,
+                mesh.morphs_.empty() ? "" : std::format("，{} 个形态键", mesh.morphs_.size()));
     return mesh;
 }
 
