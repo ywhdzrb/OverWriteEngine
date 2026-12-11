@@ -106,6 +106,7 @@ enum class TextureSlot : std::uint32_t {
     SceneDepth = 20,  // set21：上一帧场景深度（软粒子淡出）
     SdfLayer = 21,        // set22：SDF 体素材质层索引（sampler3D，R 通道）
     SdfAlbedoArray = 22,  // set23：SDF 材质 albedo 纹理数组（sampler2DArray）
+    SdfNormalArray = 23,  // set24：SDF 材质法线纹理数组（sampler2DArray）
 };
 
 // 清屏色（线性空间；sRGB 交换链显示时由后端编码）

@@ -193,6 +193,20 @@ Renderer::Renderer(rhi::Device& device, std::string_view shader_dir,
         default_sdf_albedo_array_ =
             std::make_shared<Texture>(device_.createTexture(array_desc));
         sdf_albedo_array_ = default_sdf_albedo_array_;
+        // 默认法线数组：1x1 两层平坦法线（切线空间 (0,0,1)）
+        rhi::TextureDesc normal_desc{};
+        normal_desc.size_ = {1, 1};
+        normal_desc.format_ = rhi::TextureFormat::Rgba8Unorm;
+        const std::array<std::byte, 8> flat{std::byte{128}, std::byte{128},
+                                            std::byte{255}, std::byte{0xFF},
+                                            std::byte{128}, std::byte{128},
+                                            std::byte{255}, std::byte{0xFF}};
+        normal_desc.pixels_ = std::as_bytes(std::span(flat));
+        normal_desc.layers_ = 2;
+        normal_desc.generateMipmaps_ = false;
+        default_sdf_normal_array_ =
+            std::make_shared<Texture>(device_.createTexture(normal_desc));
+        sdf_normal_array_ = default_sdf_normal_array_;
     }
     default_material_.albedo_ = white_texture_;
     default_material_.normal_ = normal_texture_;
@@ -2270,6 +2284,8 @@ void Renderer::bindMaterialTextures(rhi::CommandList& commands, const Material& 
     commands.bindTexture(sdf_layer_texture_->rhiTexture(), rhi::TextureSlot::SdfLayer);
     commands.bindTexture(sdf_albedo_array_->rhiTexture(),
                          rhi::TextureSlot::SdfAlbedoArray);
+    commands.bindTexture(sdf_normal_array_->rhiTexture(),
+                         rhi::TextureSlot::SdfNormalArray);
     if (material.emissive_ != nullptr) {
         commands.bindTexture(material.emissive_->rhiTexture(), rhi::TextureSlot::Emissive);
     } else if (material.emission_ != glm::vec3(0.0f)) {

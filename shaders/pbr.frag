@@ -52,6 +52,7 @@ layout(set = 19, binding = 0) uniform sampler2D ssr_texture;
 // set22/23：纹理化 SDF 反射（体素层索引 + 材质 albedo 数组；0/黑 = 单色回退）
 layout(set = 22, binding = 0) uniform sampler3D sdf_layer_texture;
 layout(set = 23, binding = 0) uniform sampler2DArray sdf_albedo_array;
+layout(set = 24, binding = 0) uniform sampler2DArray sdf_normal_array;
 // set20：光追太阳阴影遮罩（R=可见度，默认白纹理 = 无阴影）
 layout(set = 20, binding = 0) uniform sampler2D shadow_mask_texture;
 // set8/9/10：地形 splat 三层（与 object.frag 的槽位一致；非地形材质绑白纹理）
@@ -188,7 +189,7 @@ bool sdfSpecularReflection(vec3 origin, vec3 direction, out vec3 color) {
         const vec4 sample_value = texture(sdf_texture, uv);
         if (sample_value.r < hit_threshold) {
             // SDF 只存单色 albedo；用命中点梯度法线接收阳光，几何起伏有明暗
-            const vec3 hit_normal = sdfHitNormal(sample_position, direction);
+            vec3 hit_normal = sdfHitNormal(sample_position, direction);
             // 纹理化反射：体素层索引指向 albedo 数组（0 = 无纹理）；三平面采样
             vec3 hit_albedo = sample_value.gba;
             const vec4 layer_sample = texture(sdf_layer_texture, uv);
@@ -208,6 +209,28 @@ bool sdfSpecularReflection(vec3 origin, vec3 direction, out vec3 color) {
                         weights.y +
                     texture(sdf_albedo_array, vec3(world_uv.xy, layer_coord)).rgb *
                         weights.z;
+                // 法线贴图（与 albedo 同层索引）：三平面切线空间斜率扰动命中法线
+                if (layer_index < textureSize(sdf_normal_array, 0).z) {
+                    const vec3 nx =
+                        texture(sdf_normal_array, vec3(world_uv.zy, layer_coord)).rgb *
+                            2.0 - 1.0;
+                    const vec3 ny =
+                        texture(sdf_normal_array, vec3(world_uv.xz, layer_coord)).rgb *
+                            2.0 - 1.0;
+                    const vec3 nz =
+                        texture(sdf_normal_array, vec3(world_uv.xy, layer_coord)).rgb *
+                            2.0 - 1.0;
+                    const vec2 slope =
+                        vec2(nx.x * weights.x + ny.x * weights.y + nz.x * weights.z,
+                             nx.y * weights.x + ny.y * weights.y + nz.y * weights.z);
+                    const vec3 tangent =
+                        normalize(abs(hit_normal.y) < 0.99
+                                      ? cross(hit_normal, vec3(0.0, 1.0, 0.0))
+                                      : cross(hit_normal, vec3(1.0, 0.0, 0.0)));
+                    const vec3 bitangent = cross(hit_normal, tangent);
+                    hit_normal = normalize(hit_normal + tangent * slope.x * 0.8 +
+                                           bitangent * slope.y * 0.8);
+                }
             }
             const float ndotl =
                 max(dot(hit_normal, normalize(frame.sun_direction.xyz)), 0.0);

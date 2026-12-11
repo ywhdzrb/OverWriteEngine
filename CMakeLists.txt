@@ -1495,6 +1495,11 @@ if(BUILD_TESTING)
     target_compile_options(test_gpu_grass PRIVATE ${OW_WARNINGS})
     ow_test(test_gpu_grass test_gpu_grass)
 
+    add_executable(test_sdf_normal_map tests/test_sdf_normal_map.cpp)
+    target_link_libraries(test_sdf_normal_map PRIVATE ow_engine)
+    target_compile_options(test_sdf_normal_map PRIVATE ${OW_WARNINGS})
+    ow_test(test_sdf_normal_map test_sdf_normal_map)
+
     add_executable(test_sdf_uv_scale tests/test_sdf_uv_scale.cpp)
     target_link_libraries(test_sdf_uv_scale PRIVATE ow_engine)
     target_compile_options(test_sdf_uv_scale PRIVATE ${OW_WARNINGS})

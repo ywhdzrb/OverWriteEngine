@@ -33,6 +33,8 @@
   RGBA8（2D 单图，块对齐 padding 裁剪）。
 - 植被：`GpuGrass` 实例化草渲染（交叉草叶、顶点风摆、高度渐变、视距/哈希
   密度剔除、单面低模 LOD，单 draw）。
+- 渲染：SDF 反射法线贴图数组（`setSdfReflectionTextures` 第三个参数，
+  三平面切线斜率扰动命中法线，set24）。
 - 渲染：SDF 反射每实例 UV 缩放（`SdfMeshInstance::uv_scale_`，编码进层纹理
   G 通道，默认 0.25 = 4m 平铺）。
 - 渲染：SDF 反射材质层上限从文档的 8 放宽到 uint8 实际范围（16 层数组测试）。
@@ -88,4 +90,4 @@
 - SDK 共享库安装与 `find_package`。
 - `blank`、`first_person`、`2d` 三个模板，支持源码树外构建。
 - 插件 SDK 独立打包。
-- 162 项自动化测试。
+- 163 项自动化测试。
