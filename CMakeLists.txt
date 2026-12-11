@@ -13,7 +13,7 @@ endif()
 
 project(OverWriteEngine
     VERSION ${OW_VERSION_STRING}
-    DESCRIPTION "自研游戏引擎"
+    DESCRIPTION "游戏引擎"
     LANGUAGES C CXX
 )
 
@@ -282,25 +282,7 @@ endif()
 #   ow_add_plugin(my_plugin SOURCES src/my_plugin.cpp INCLUDE_DIRS src)
 #   target_link_libraries(my_game PRIVATE ow_engine my_plugin)
 # 注意必须是 OBJECT 库：STATIC 归档可能丢弃未引用 TU 的注册宏。
-function(ow_add_plugin NAME)
-    cmake_parse_arguments(ARG "" "" "SOURCES;INCLUDE_DIRS;DEPENDS;COMPILE_OPTIONS" ${ARGN})
-    if(NOT ARG_SOURCES)
-        message(FATAL_ERROR "ow_add_plugin(${NAME}) 缺少 SOURCES")
-    endif()
-    add_library(${NAME} OBJECT ${ARG_SOURCES})
-    target_link_libraries(${NAME} PUBLIC ow_engine ${ARG_DEPENDS})
-    if(ARG_INCLUDE_DIRS)
-        target_include_directories(${NAME} PUBLIC ${ARG_INCLUDE_DIRS})
-    endif()
-    target_compile_features(${NAME} PUBLIC cxx_std_20)
-    # 外部项目调用时 OW_WARNINGS 不在父作用域，使用同一组默认值
-    if(DEFINED OW_WARNINGS)
-        set(_ow_plugin_warnings ${OW_WARNINGS})
-    else()
-        set(_ow_plugin_warnings -Wall -Wextra -Wpedantic)
-    endif()
-    target_compile_options(${NAME} PRIVATE ${_ow_plugin_warnings} ${ARG_COMPILE_OPTIONS})
-endfunction()
+include(${CMAKE_CURRENT_SOURCE_DIR}/cmake/OverWriteEnginePlugin.cmake)
 
 # 着色器：构建期编译 GLSL → SPIR-V，输出到 build/shaders（运行时按路径加载）
 find_program(GLSLC_EXECUTABLE glslc REQUIRED)
@@ -377,6 +359,7 @@ if(BUILD_SHARED_LIBS)
     install(FILES
         ${CMAKE_CURRENT_BINARY_DIR}/OverWriteEngineConfig.cmake
         ${CMAKE_CURRENT_BINARY_DIR}/OverWriteEngineConfigVersion.cmake
+        ${CMAKE_CURRENT_SOURCE_DIR}/cmake/OverWriteEnginePlugin.cmake
         DESTINATION lib/cmake/OverWriteEngine)
     install(DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}/include/ow
         DESTINATION include)

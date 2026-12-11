@@ -13,18 +13,18 @@ FRAMES="${OW_SDK_SMOKE_FRAMES:-60}"
 rm -rf "$BUILD" "$PREFIX" "$WORK"/tpl-*
 mkdir -p "$WORK"
 
-echo "[1/4] 配置共享库构建"
+echo "[1/5] 配置共享库构建"
 cmake -S "$ROOT" -B "$BUILD" -G Ninja \
     -DBUILD_SHARED_LIBS=ON \
     -DBUILD_TESTING=OFF \
     -DCMAKE_BUILD_TYPE=RelWithDebInfo \
     -DCMAKE_INSTALL_PREFIX="$PREFIX"
 
-echo "[2/4] 构建并安装 SDK"
+echo "[2/5] 构建并安装 SDK"
 cmake --build "$BUILD"
 cmake --install "$BUILD"
 
-echo "[3/4] 源码树外构建模板"
+echo "[3/5] 源码树外构建模板"
 for tpl in blank first_person 2d; do
     cmake -S "$ROOT/templates/$tpl" -B "$WORK/tpl-$tpl" -G Ninja \
         -DCMAKE_BUILD_TYPE=RelWithDebInfo \
@@ -32,14 +32,29 @@ for tpl in blank first_person 2d; do
     cmake --build "$WORK/tpl-$tpl"
 done
 
+echo "[4/5] 源码树外构建插件"
+mkdir -p "$WORK/plugin-demo"
+cp "$ROOT/examples/plugins/hello_plugin/hello_plugin.cpp" "$WORK/plugin-demo/"
+cat > "$WORK/plugin-demo/CMakeLists.txt" <<'EOF'
+cmake_minimum_required(VERSION 3.28)
+project(ow_plugin_demo LANGUAGES CXX)
+set(CMAKE_CXX_STANDARD 20)
+find_package(OverWriteEngine 0.1 CONFIG REQUIRED)
+ow_add_plugin(hello SOURCES hello_plugin.cpp)
+EOF
+cmake -S "$WORK/plugin-demo" -B "$WORK/plugin-demo/build" -G Ninja \
+    -DCMAKE_BUILD_TYPE=RelWithDebInfo \
+    -DCMAKE_PREFIX_PATH="$PREFIX"
+cmake --build "$WORK/plugin-demo/build"
+
 if [[ -n "${WAYLAND_DISPLAY:-}" || -n "${DISPLAY:-}" ]]; then
-    echo "[4/4] 运行模板 ${FRAMES} 帧"
+    echo "[5/5] 运行模板 ${FRAMES} 帧"
     for tpl in blank first_person 2d; do
         echo "--- $tpl ---"
         OW_HIDDEN=1 "$WORK/tpl-$tpl/$tpl" --frames "$FRAMES"
     done
 else
-    echo "[4/4] [SKIP] 无显示环境，模板仅构建不运行"
+    echo "[5/5] [SKIP] 无显示环境，模板仅构建不运行"
 fi
 
 echo "[OK] SDK 冒烟通过：$PREFIX"

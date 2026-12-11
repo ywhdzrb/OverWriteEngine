@@ -1,0 +1,27 @@
+# 插件构建函数：源码树内与安装 SDK 共用。
+# 通过 find_package(OverWriteEngine) 后自动 include，也可手动 include 本文件。
+function(ow_add_plugin NAME)
+    cmake_parse_arguments(ARG "" "" "SOURCES;INCLUDE_DIRS;DEPENDS;COMPILE_OPTIONS" ${ARGN})
+    if(NOT ARG_SOURCES)
+        message(FATAL_ERROR "ow_add_plugin(${NAME}) 缺少 SOURCES")
+    endif()
+    # 源码树内是 ow_engine 目标；安装包只暴露命名空间别名
+    if(TARGET OverWriteEngine::engine)
+        set(_ow_plugin_engine OverWriteEngine::engine)
+    else()
+        set(_ow_plugin_engine ow_engine)
+    endif()
+    add_library(${NAME} OBJECT ${ARG_SOURCES})
+    target_link_libraries(${NAME} PUBLIC ${_ow_plugin_engine} ${ARG_DEPENDS})
+    if(ARG_INCLUDE_DIRS)
+        target_include_directories(${NAME} PUBLIC ${ARG_INCLUDE_DIRS})
+    endif()
+    target_compile_features(${NAME} PUBLIC cxx_std_20)
+    # 外部项目调用时 OW_WARNINGS 不在父作用域，使用同一组默认值
+    if(DEFINED OW_WARNINGS)
+        set(_ow_plugin_warnings ${OW_WARNINGS})
+    else()
+        set(_ow_plugin_warnings -Wall -Wextra -Wpedantic)
+    endif()
+    target_compile_options(${NAME} PRIVATE ${_ow_plugin_warnings} ${ARG_COMPILE_OPTIONS})
+endfunction()

@@ -119,7 +119,15 @@ ow_add_plugin(ow_plugin_hello
 target_link_libraries(ow_first_person PRIVATE ow_plugin_hello)
 ```
 
-外部项目在 `add_subdirectory(OverWriteEngine ...)` 之后直接调用同一个函数。手工写法等价：
+外部项目在 `add_subdirectory(OverWriteEngine ...)` 之后直接调用同一个函数。安装 SDK 后，包配置会自动加载该函数，插件工程不需要引擎源码：
+
+```cmake
+find_package(OverWriteEngine 0.1 CONFIG REQUIRED)
+ow_add_plugin(my_plugin SOURCES src/plugin.cpp)
+target_link_libraries(my_game PRIVATE my_plugin OverWriteEngine::engine)
+```
+
+手工写法等价：
 
 ```cmake
 add_library(ow_plugin_hello OBJECT examples/plugins/hello_plugin/hello_plugin.cpp)

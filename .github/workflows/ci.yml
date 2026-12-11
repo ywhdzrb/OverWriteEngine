@@ -83,6 +83,21 @@ jobs:
               -DCMAKE_PREFIX_PATH=/tmp/ow-sdk
             cmake --build /tmp/tpl-$tpl --parallel
           done
+          # 插件 SDK：安装包的 ow_add_plugin 在源码树外编译插件
+          mkdir -p /tmp/plugin-demo
+          cp examples/plugins/hello_plugin/hello_plugin.cpp /tmp/plugin-demo/
+          cat > /tmp/plugin-demo/CMakeLists.txt <<'EOF'
+          cmake_minimum_required(VERSION 3.28)
+          project(ow_plugin_demo LANGUAGES CXX)
+          set(CMAKE_CXX_STANDARD 20)
+          find_package(OverWriteEngine 0.1 CONFIG REQUIRED)
+          ow_add_plugin(hello SOURCES hello_plugin.cpp)
+          EOF
+          cmake -S /tmp/plugin-demo -B /tmp/plugin-demo/build -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++ \
+            -DCMAKE_PREFIX_PATH=/tmp/ow-sdk
+          cmake --build /tmp/plugin-demo/build --parallel
 
       # CPU 测试不依赖 GPU 与显示服务，作为硬性门禁
       - name: 单元测试（CPU，硬性门禁）

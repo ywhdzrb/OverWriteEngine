@@ -10,4 +10,6 @@ set(OW_SHADER_DIR "${PACKAGE_PREFIX_DIR}/share/OverWriteEngine/shaders")
 set_property(TARGET OverWriteEngine::engine APPEND PROPERTY
     INTERFACE_COMPILE_DEFINITIONS "OW_SHADER_DIR=\"${OW_SHADER_DIR}\"")
 
+include("${CMAKE_CURRENT_LIST_DIR}/OverWriteEnginePlugin.cmake")
+
 check_required_components(OverWriteEngine)
