@@ -104,7 +104,56 @@ float triarea2(const glm::vec2& a, const glm::vec2& b, const glm::vec2& c) {
     return cross2(b - a, c - a);
 }
 
+bool isWalkable(const Triangle3D& triangle, const WalkableOptions& options) {
+    const glm::vec3 normal =
+        glm::cross(triangle.b_ - triangle.a_, triangle.c_ - triangle.a_);
+    const float length = glm::length(normal);
+    if (length <= kAreaEpsilon) {
+        return false;  // 退化三角形
+    }
+    const float slope_cosine = std::abs(normal.y) / length;
+    const float limit_cosine =
+        std::cos(glm::radians(std::clamp(options.max_slope_degrees_, 0.0f, 90.0f)));
+    if (slope_cosine < limit_cosine) {
+        return false;
+    }
+    const float min_y = std::min({triangle.a_.y, triangle.b_.y, triangle.c_.y});
+    const float max_y = std::max({triangle.a_.y, triangle.b_.y, triangle.c_.y});
+    return min_y >= options.min_height_ && max_y <= options.max_height_;
+}
+
 } // namespace
+
+std::vector<Triangle> walkableTriangles(std::span<const Triangle3D> triangles,
+                                        const WalkableOptions& options) {
+    std::vector<Triangle> result;
+    result.reserve(triangles.size());
+    for (const Triangle3D& triangle : triangles) {
+        if (!isWalkable(triangle, options)) {
+            continue;
+        }
+        result.push_back(Triangle{glm::vec2(triangle.a_.x, triangle.a_.z),
+                                  glm::vec2(triangle.b_.x, triangle.b_.z),
+                                  glm::vec2(triangle.c_.x, triangle.c_.z)});
+    }
+    return result;
+}
+
+std::vector<Triangle> walkableTrianglesFromMesh(std::span<const glm::vec3> vertices,
+                                                std::span<const std::uint32_t> indices,
+                                                const WalkableOptions& options) {
+    std::vector<Triangle3D> triangles;
+    triangles.reserve(indices.size() / 3U);
+    for (std::size_t i = 0; i + 2 < indices.size(); i += 3) {
+        if (indices[i] >= vertices.size() || indices[i + 1] >= vertices.size() ||
+            indices[i + 2] >= vertices.size()) {
+            continue;
+        }
+        triangles.push_back(Triangle3D{vertices[indices[i]], vertices[indices[i + 1]],
+                                       vertices[indices[i + 2]]});
+    }
+    return walkableTriangles(triangles, options);
+}
 
 bool NavMesh::addChunk(std::uint32_t chunk_id, std::span<const Triangle> triangles) {
     removeChunk(chunk_id);

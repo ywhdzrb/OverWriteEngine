@@ -27,6 +27,29 @@ struct Triangle {
     glm::vec2 c_{0.0f};
 };
 
+struct Triangle3D {
+    glm::vec3 a_{0.0f};
+    glm::vec3 b_{0.0f};
+    glm::vec3 c_{0.0f};
+};
+
+// 可走面过滤：坡度（法线与竖直方向夹角）+ 高度范围；高度取三角形三个顶点，
+// 任一顶点越界即剔除（保守，避免跨台阶段）
+struct WalkableOptions {
+    float max_slope_degrees_ = 45.0f;
+    float min_height_ = -1e30f;
+    float max_height_ = 1e30f;
+};
+
+// 把 3D 三角形投影到 XZ 并过滤坡度/高度；退化三角形跳过
+[[nodiscard]] std::vector<Triangle> walkableTriangles(
+    std::span<const Triangle3D> triangles, const WalkableOptions& options = {});
+
+// 从索引网格（每 3 个索引一个三角形）提取可走 2D 三角形
+[[nodiscard]] std::vector<Triangle> walkableTrianglesFromMesh(
+    std::span<const glm::vec3> vertices, std::span<const std::uint32_t> indices,
+    const WalkableOptions& options = {});
+
 class NavMesh {
 public:
     // 添加或替换一个分块的三角形；退化三角形被跳过，随后做凸多边形合并。

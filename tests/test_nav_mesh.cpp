@@ -160,6 +160,45 @@ int main() {
               "L 形内部寻路");
     }
 
+    // 坡度/高度过滤：水平/30° 可走，60°/高台/低洼剔除
+    {
+        std::vector<Triangle3D> triangles;
+        const auto slope = [](float degrees) {
+            const float rise = std::tan(glm::radians(degrees));
+            return Triangle3D{{0.0f, 0.0f, 0.0f}, {1.0f, 0.0f, 0.0f},
+                              {0.0f, rise, 1.0f}};
+        };
+        triangles.push_back({{0.0f, 0.0f, 0.0f}, {3.0f, 0.0f, 0.0f},
+                             {0.0f, 0.0f, 3.0f}});  // 水平
+        triangles.push_back(slope(30.0f));
+        triangles.push_back(slope(60.0f));
+        triangles.push_back({{0.0f, 10.0f, 0.0f}, {3.0f, 10.0f, 0.0f},
+                             {0.0f, 10.0f, 3.0f}});  // 高台
+        triangles.push_back({{0.0f, -5.0f, 0.0f}, {3.0f, -5.0f, 0.0f},
+                             {0.0f, -5.0f, 3.0f}});  // 低洼
+        WalkableOptions options;
+        options.max_slope_degrees_ = 45.0f;
+        options.min_height_ = -1.0f;
+        options.max_height_ = 5.0f;
+        const std::vector<Triangle> walkable = walkableTriangles(triangles, options);
+        check(walkable.size() == 2, "坡度/高度过滤保留水平与 30° 面");
+        if (!walkable.empty()) {
+            check(std::abs(walkable[0].a_.x) < 1e-5f &&
+                      std::abs(walkable[0].a_.y) < 1e-5f,
+                  "3D 投影到 XZ 平面");
+        }
+
+        const std::vector<glm::vec3> vertices = {
+            {0.0f, 0.0f, 0.0f}, {2.0f, 0.0f, 0.0f}, {0.0f, 0.0f, 2.0f}};
+        const std::vector<std::uint32_t> indices = {0, 1, 2};
+        const std::vector<Triangle> from_mesh =
+            walkableTrianglesFromMesh(vertices, indices, options);
+        check(from_mesh.size() == 1, "索引网格提取可走三角形");
+        const std::vector<std::uint32_t> bad_indices = {0, 1, 99};
+        check(walkableTrianglesFromMesh(vertices, bad_indices, options).empty(),
+              "越界索引跳过");
+    }
+
     // 最近三角形与退化输入
     {
         NavMesh mesh;

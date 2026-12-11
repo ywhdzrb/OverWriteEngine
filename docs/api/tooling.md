@@ -120,7 +120,9 @@ host.stop();
 - `ow_plugin_nav_mesh`（`plugins/nav_mesh`）：三角形输入的多边形 NavMesh。
   构建时用 Hertel-Mehlhorn 贪心把相邻三角形合并成更大的凸多边形（共线顶点
   过滤 + T-junction 顶点对齐），共享边（坐标量化匹配）自动建立邻接；
-  `addChunk`/`removeChunk` 支持分块流式，跨块共享边自动连接或断开。`findPath` 用三角形 A* + 漏斗平滑，
+  `addChunk`/`removeChunk` 支持分块流式，跨块共享边自动连接或断开。
+  `walkableTriangles`/`walkableTrianglesFromMesh` 把 3D 三角形按坡度（默认 45°）
+  与高度范围投影成可走 XZ 三角形。`findPath` 用三角形 A* + 漏斗平滑，
   再按视线采样拉直路径，返回含起终点的路径点；`contains`/`nearestTriangle`
   用于吸附。构建前需要调用方过滤坡度/高度与不可行走三角形。
 

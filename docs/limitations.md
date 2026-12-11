@@ -120,7 +120,7 @@
 - 多边形导航插件（`nav_mesh`）以三角形为单元，共享边自动邻接，支持分块
   `addChunk`/`removeChunk` 流式加载与跨块寻路；A* 后接漏斗与视线拉直。
   三角形按 Hertel-Mehlhorn 合并为凸多边形（合并后单元数少于三角形数）；
-  没有高度/坡度过滤和动态障碍（需重建分块或自行剔除三角形）
+  `walkableTriangles` 提供坡度/高度过滤；动态障碍需重建分块或自行剔除三角形
 - GPU 深度排序插件是单 workgroup bitonic sort（≤2048 元素，补零到 2 的幂；16KB shared memory 为 Vulkan 保底下限），
   `GpuTransparentSorter` 通过 `Renderer::setTransparentSorter` 接入透明单元排序；
   同步提交会等待 GPU，透明单元多于 2048 或非有限距离时回退 CPU；粒子排序不走该接口

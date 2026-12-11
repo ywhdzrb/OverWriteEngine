@@ -32,7 +32,8 @@
 - 纹理：KTX2 Basis 超压缩（ETC1S/UASTC）经 vendored Basis Universal 转码为
   RGBA8（2D 单图，块对齐 padding 裁剪）。
 - 导航：多边形 NavMesh 插件（`nav_mesh`，Hertel-Mehlhorn 凸多边形合并 +
-  T-junction 对齐 + 共享边邻接 + A*/漏斗/视线拉直 + 分块流式）。
+  T-junction 对齐 + 共享边邻接 + A*/漏斗/视线拉直 + 分块流式 +
+  `walkableTriangles` 坡度/高度过滤）。
 - 网络：`ReplicationScheduler` 每 peer 令牌桶发送调度（字节预算、突发容量、
   最小发送间隔），`canSend`/`trySend`/`resetPeer`。
 - 渲染：硬件光追太阳阴影 `RtShadowPass`（BLAS/TLAS + ray query，深度重建，
