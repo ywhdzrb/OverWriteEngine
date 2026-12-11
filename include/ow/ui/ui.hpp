@@ -13,6 +13,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <functional>
+#include <utility>
 #include <memory>
 #include <string>
 #include <string_view>
@@ -281,6 +282,55 @@ private:
     float content_height_ = 0.0f;
     float scroll_offset_ = 0.0f;
     float scroll_step_ = 24.0f;
+};
+
+// 列表：固定项高的虚拟化列表，只绘制/命中可见项
+class ListView final : public Element {
+public:
+    ListView() { setFocusable(true); }
+
+    ListView& setItemHeight(float height) noexcept;
+    ListView& setItemCount(std::size_t count) noexcept;
+    ListView& setScrollOffset(float offset) noexcept;
+    // 每项绘制回调：index、世界坐标左上角、项尺寸
+    ListView& setItemBuilder(
+        std::function<void(std::size_t index, const glm::vec2& origin,
+                           const glm::vec2& size, gfx::SpriteBatch& batch)> builder) {
+        item_builder_ = std::move(builder);
+        return *this;
+    }
+    ListView& setOnSelect(std::function<void(std::size_t)> callback) {
+        on_select_ = std::move(callback);
+        return *this;
+    }
+
+    [[nodiscard]] std::size_t itemCount() const noexcept { return item_count_; }
+    [[nodiscard]] float itemHeight() const noexcept { return item_height_; }
+    [[nodiscard]] float scrollOffset() const noexcept { return scroll_offset_; }
+    [[nodiscard]] float contentHeight() const noexcept {
+        return static_cast<float>(item_count_) * item_height_;
+    }
+    [[nodiscard]] float maxScroll() const noexcept;
+    // 可见项区间 [first, last)：虚拟化后绘制/命中的索引范围
+    [[nodiscard]] std::pair<std::size_t, std::size_t> visibleRange() const noexcept;
+    [[nodiscard]] std::size_t selected() const noexcept { return selected_; }
+
+    [[nodiscard]] glm::vec2 childScrollOffset() const noexcept override {
+        return glm::vec2(0.0f, -scroll_offset_);
+    }
+    bool onScroll(float delta) override;
+    bool onPointerDown(const Pointer& pointer) override;
+    void draw(gfx::SpriteBatch& batch) const override;
+
+private:
+    float item_height_ = 20.0f;
+    std::size_t item_count_ = 0;
+    float scroll_offset_ = 0.0f;
+    std::size_t selected_ = static_cast<std::size_t>(-1);
+    std::function<void(std::size_t, const glm::vec2&, const glm::vec2&,
+                       gfx::SpriteBatch&)>
+        item_builder_;
+    std::function<void(std::size_t)> on_select_;
 };
 
 // 单行文本输入框：焦点时接收系统输入法文本，支持退格与左右光标移动

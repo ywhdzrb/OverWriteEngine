@@ -332,6 +332,113 @@ void ScrollView::draw(gfx::SpriteBatch& batch) const {
     }
 }
 
+ListView& ListView::setItemHeight(float height) noexcept {
+    item_height_ = std::max(height, 1.0f);
+    scroll_offset_ = std::clamp(scroll_offset_, 0.0f, maxScroll());
+    return *this;
+}
+
+ListView& ListView::setItemCount(std::size_t count) noexcept {
+    item_count_ = count;
+    if (selected_ >= item_count_) {
+        selected_ = static_cast<std::size_t>(-1);
+    }
+    scroll_offset_ = std::clamp(scroll_offset_, 0.0f, maxScroll());
+    return *this;
+}
+
+ListView& ListView::setScrollOffset(float offset) noexcept {
+    scroll_offset_ = std::clamp(offset, 0.0f, maxScroll());
+    return *this;
+}
+
+float ListView::maxScroll() const noexcept {
+    return std::max(contentHeight() - size_.y, 0.0f);
+}
+
+std::pair<std::size_t, std::size_t> ListView::visibleRange() const noexcept {
+    if (item_count_ == 0 || item_height_ <= 0.0f) {
+        return {0, 0};
+    }
+    // 内容坐标以底部为 0：项 i 的顶部 = (count - i) * h，底部 = (count - i - 1) * h；
+    // 视口覆盖 [offset, offset + 自身高度)
+    const float top = scroll_offset_ + size_.y;
+    const std::size_t first = static_cast<std::size_t>(
+        std::max(0.0f, std::floor(item_count_ - top / item_height_)));
+    const std::size_t last = std::min(
+        item_count_, static_cast<std::size_t>(
+                         std::ceil(item_count_ - scroll_offset_ / item_height_)));
+    return {std::min(first, item_count_), std::max(first, last)};
+}
+
+bool ListView::onScroll(float delta) {
+    if (!enabled_ || delta == 0.0f || maxScroll() <= 0.0f) {
+        return false;
+    }
+    const float next = std::clamp(scroll_offset_ - delta * 24.0f, 0.0f, maxScroll());
+    if (next == scroll_offset_) {
+        return false;
+    }
+    scroll_offset_ = next;
+    return true;
+}
+
+bool ListView::onPointerDown(const Pointer& pointer) {
+    if (!enabled_ || !contains(pointer.position_)) {
+        return false;
+    }
+    // 内容坐标以底部为 0，项 index 的底部在 (count-1-index)*h
+    const std::size_t from_bottom = static_cast<std::size_t>(
+        (scroll_offset_ + pointer.position_.y - worldPosition().y) / item_height_);
+    if (from_bottom >= item_count_) {
+        return true;
+    }
+    const std::size_t index = item_count_ - 1 - from_bottom;
+    selected_ = index;
+    if (on_select_) {
+        on_select_(index);
+    }
+    return true;
+}
+
+void ListView::draw(gfx::SpriteBatch& batch) const {
+    if (!visible_) {
+        return;
+    }
+    drawRect(batch, worldCenter(), size_, glm::vec4(0.09f, 0.10f, 0.13f, 0.95f));
+    const glm::vec2 origin = worldPosition();
+    const glm::vec4 saved_clip = batch.clipRect();
+    batch.setClipRect({origin.x, origin.y, size_.x, size_.y});
+    const auto [first, last] = visibleRange();
+    for (std::size_t index = first; index < last; ++index) {
+        const float item_bottom =
+            origin.y + (static_cast<float>(item_count_ - index - 1) * item_height_) -
+            scroll_offset_;
+        const glm::vec2 item_origin{origin.x, item_bottom};
+        if (index == selected_) {
+            drawRect(batch, {origin.x + size_.x * 0.5f, item_bottom + item_height_ * 0.5f},
+                     {size_.x - 2.0f, item_height_ - 1.0f},
+                     glm::vec4(0.22f, 0.28f, 0.42f, 1.0f));
+        }
+        if (item_builder_) {
+            item_builder_(index, item_origin, {size_.x, item_height_}, batch);
+        }
+    }
+    batch.setClipRect(saved_clip);
+    if (maxScroll() > 0.0f) {
+        const float track_x = origin.x + size_.x - 2.0f;
+        drawRect(batch, {track_x, origin.y + size_.y * 0.5f}, {2.0f, size_.y},
+                 glm::vec4(0.2f, 0.21f, 0.25f, 1.0f));
+        const float thumb_height =
+            std::max(size_.y * (size_.y / contentHeight()), 6.0f);
+        const float t = scroll_offset_ / maxScroll();
+        const float thumb_y = origin.y + size_.y - thumb_height * 0.5f -
+                              t * (size_.y - thumb_height);
+        drawRect(batch, {track_x, thumb_y}, {2.0f, thumb_height},
+                 glm::vec4(0.55f, 0.58f, 0.66f, 1.0f));
+    }
+}
+
 TextField& TextField::setText(std::string text) {
     text_ = std::move(text);
     cursor_ = text_.size();

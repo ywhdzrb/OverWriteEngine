@@ -21,7 +21,7 @@
 - UI：键盘焦点与 Tab 导航，Enter/Space 激活按钮，左右键调整焦点滑杆，
   点击可聚焦控件自动接管焦点；`ui::TextField` 单行文本输入（系统输入法
   预编辑/提交、UTF-8 光标与退格、回车提交）；`ui::ScrollView` 滚轮滚动、
-  裁剪与滚动条。
+  裁剪与滚动条；`ui::ListView` 固定项高虚拟化列表（只绘制可见项、点击选择）。
 - 光追插件：`linear_output_` 输出 Rgba16Float 线性辐射度，可接
   `Renderer::setGiTexture` 参与主渲染间接光；修复多次累积的双重平均导致亮度低估。
 - 模型：FBX morpher 多 keyframe 通道按 `target_weight` 分段插值

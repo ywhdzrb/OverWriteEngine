@@ -354,6 +354,56 @@ int main() {
             check(root.focused() == slider_ptr, "不可见按钮跳过焦点");
         }
 
+        // 虚拟化列表：可见范围、滚动与点击选择
+        {
+            ui::UiRoot root;
+            root.setRect({-32.0f, -32.0f}, {64.0f, 64.0f});
+            auto list = std::make_unique<ui::ListView>();
+            list->setRect({12.0f, 12.0f}, {20.0f, 30.0f});  // 世界 (-20,-20)..(0,10)
+            list->setItemHeight(10.0f);
+            list->setItemCount(100);
+            std::size_t selected = static_cast<std::size_t>(-1);
+            list->setOnSelect([&selected](std::size_t index) { selected = index; });
+            ui::ListView* list_ptr = list.get();
+            root.add(std::move(list));
+
+            const auto [first0, last0] = list_ptr->visibleRange();
+            check(first0 == 97 && last0 == 100, "初始可见底部 3 项");
+            list_ptr->setScrollOffset(10.0f);
+            const auto [first1, last1] = list_ptr->visibleRange();
+            check(first1 == 96 && last1 == 99, "滚动 10 后可见区间上移");
+            check(list_ptr->maxScroll() == 970.0f, "列表滚动范围");
+            check(list_ptr->visibleRange().second - list_ptr->visibleRange().first <= 4,
+                  "可见项数量与视口一致（虚拟化）");
+
+            // 世界 y=8 → 内容坐标 38（offset 10）→ 从底部第 3 项 → 索引 96
+            ui::Pointer click;
+            click.position_ = {-10.0f, 8.0f};
+            click.pressed_ = true;
+            click.down_ = true;
+            check(root.update(click), "列表点击被消费");
+            check(selected == 96, "点击顶部项选择索引 96");
+            // 世界 y=-18 → 内容坐标 12 → 从底部第 1 项 → 索引 98
+            click.pressed_ = false;
+            click.down_ = false;
+            click.released_ = true;
+            root.update(click);
+            click = {};
+            click.position_ = {-10.0f, -18.0f};
+            click.pressed_ = true;
+            click.down_ = true;
+            root.update(click);
+            check(selected == 98, "点击底部项选择索引 98");
+            check(list_ptr->selected() == 98, "列表记录选中项");
+
+            // 滚轮滚动
+            ui::Pointer wheel;
+            wheel.position_ = {-10.0f, 0.0f};
+            wheel.wheel_ = -5.0f;
+            check(root.update(wheel), "列表滚轮被消费");
+            check(list_ptr->scrollOffset() > 10.0f, "滚轮增大偏移");
+        }
+
         // 滚动容器：内容偏移、裁剪命中与滚轮
         {
             ui::UiRoot root;
