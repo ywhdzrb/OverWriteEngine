@@ -8,7 +8,7 @@
 | --- | --- |
 | [基础模块](base.md) | 日志、生命周期与对象池、任务调度、输入 |
 | [RHI](rhi.md) | 后端无关渲染接口：资源、管线、命令、pass |
-| [图形设施](gfx.md) | 窗口/相机、纹理/网格/材质、模型导入、渲染器、后处理、SDF/GI、流送 |
+| [图形设施](gfx.md) | 窗口/相机、纹理/网格/材质、2D 精灵、模型导入、渲染器、后处理、SDF/GI、流送 |
 | [场景](scene.md) | 实体组件、组件注册、JSON 序列化 |
 | [资产](asset.md) | 命名资产表、异步加载、热重载 |
 | [动画与蒙皮](anim.md) | 骨骼、剪辑、动画器、状态机、蒙皮模型 |
@@ -197,13 +197,11 @@ if (device.beginFrame()) {
 
 - [架构总览](../architecture.md)：模块边界、一帧数据流、关键契约
 - [示例与性能](../examples.md)：示例程序、操作键位、基准数据
-- [2D 与 UI 路线图](../roadmap.md)：尚未实现的 2D 渲染与 UI 计划
+- [2D 与 UI 路线图](../roadmap.md)：2D-A 已实现，UI 阶段计划
 - [发行路线图](../shipping_roadmap.md)：外部开发者发行闭环
 - [已知边界](../limitations.md)：当前实现的限制
 - [插件系统](../plugin_system.md)：插件的接入方式与生命周期
 - [GPU 显存验证](../gpu_memory_verification.md)：显存外部测量方法
 
-<p align="center">
-<sub>文档编写大量使用了AI(⁄ ⁄•⁄ω⁄•⁄ ⁄)</sub><br>
-<sub>遇到问题请提Issues(⁄ ⁄>⁄ ▽ ⁄<⁄ ⁄)</sub>
-</p>
+文档问题请提 Issues。许可证与第三方组件见
+[许可证说明](../licensing.md) 和 [THIRD_PARTY_NOTICES](../../THIRD_PARTY_NOTICES.md)。

@@ -1,4 +1,4 @@
-// Nanite 软件光栅原型验证：
+// 虚拟几何软件光栅原型验证：
 // compute 三角形光栅化写 visibility buffer（RG32UI：depth bits + triangle id），
 // resolve pass 按 id 着色；断言左三角形红、右三角形绿、空白黑。
 // 运行方式：ctest --test-dir build -R test_software_raster --output-on-failure

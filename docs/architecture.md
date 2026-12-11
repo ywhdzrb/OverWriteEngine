@@ -14,7 +14,7 @@
 examples/ plugins/            玩法、演示、编辑工具
         │
         ▼
-gfx/                         窗口、相机、网格、材质、渲染器、流送、SDF/GI、后处理
+gfx/                         窗口、相机、网格、材质、2D 精灵、渲染器、流送、SDF/GI、后处理
         │
         ├── anim/            骨骼、剪辑、动画器、状态机、根运动
         ├── physics/         Jolt 封装（刚体/约束/查询/角色）
@@ -41,15 +41,17 @@ rhi/     Device/Buffer/Texture/RenderTarget/Pipeline/CommandList
 include/ow/        引擎公共头（log / life / task / input / rhi / gfx / scene / asset /
                    anim / physics / audio / script / debug / editor / plugin）
 src/               引擎实现
-plugins/           内置插件（physics / physics_joints / physics_sensor / physics_character /
-                   spin / water / render_pbr / render_npr）
+plugins/           内置插件（物理：physics / physics_joints / physics_sensor /
+                   physics_character / physics_ragdoll / physics_fracture /
+                   physics_vehicle / physics_buoyancy；渲染：render_pbr / render_npr；
+                   water / spin / webview / raytrace / gpu_sort / nav_grid）
 examples/          示例与示例资产
 shaders/           GLSL 着色器（构建期编译为 SPIR-V）
 tests/             自检（CTest，CPU 逻辑 + GPU 像素回读）
 docs/              架构、API、示例、限制等文档
-third_party/       第三方源码（Jolt / ImGui / Lua / sol2 / stb / tinyobj / cgltf / ufbx /
-                   miniaudio / json）
-tools/             开发脚本（示例资产生成、CPU 基准）
+third_party/       第三方源码（Jolt / ImGui / Lua / sol2 / stb / tinyobj / cgltf /
+                   ufbx / miniaudio / nlohmann json / meshoptimizer / bc7enc / tinyexr）
+tools/             开发脚本（示例资产生成、LOD 生成、CPU 基准、SDK 冒烟）
 ```
 
 ## 关键契约
@@ -174,7 +176,7 @@ tools/             开发脚本（示例资产生成、CPU 基准）
 
 ## 程序化世界（forest_demo）
 
-`examples/forest_demo/terrain.{hpp,cpp}` 移植自 `vulkan-atelier`：高度场、坡度、生物群系权重（草/岩/沙/雪/泥土）、森林/草甸密度与湖盆距离都是确定性纯函数。`world_gen.cpp` 生成地形网格、冷杉（树干 + 层叠树冠）、岩石、草簇与湖面圆盘，`MeshBatcher` 烘焙静态批次。每棵树是独立实体，带高低模 LOD 链；地形用程序化 splat 纹理。
+`examples/forest_demo/terrain.{hpp,cpp}` 源自作者的另一原型项目 `vulkan-atelier`：高度场、坡度、生物群系权重（草/岩/沙/雪/泥土）、森林/草甸密度与湖盆距离都是确定性纯函数。`world_gen.cpp` 生成地形网格、冷杉（树干 + 层叠树冠）、岩石、草簇与湖面圆盘，`MeshBatcher` 烘焙静态批次。每棵树是独立实体，带高低模 LOD 链；地形用程序化 splat 纹理。
 
 ## 一帧数据流（forest_demo，HDR 路径）
 
@@ -239,9 +241,9 @@ renderer.setWorldGi(gi.worldGiTexture(), ...)     屏外回退光源
 
 ## 演进方向（未排期）
 
-- 渲染：cluster 简化（真正 Nanite 式的层级 DAG）；透明 OIT；GPU 驱动管线缓存
+- 渲染：cluster 层级化（层级 DAG）；透明 OIT；GPU 驱动管线缓存
 - GI：SDF 从网格自动生成时做材质分色；与 CSM 结合的阴影降噪
-- 场景：层级 Transform、Prefab、组件依赖声明
-- 脚本：热重载、协程调度、更完整的绑定
-- 编辑器：资源导入器、地形笔刷、运行中拾取
+- 场景：Prefab、组件依赖声明、场景分片
+- 脚本：协程调度、更完整的绑定、调试器
+- 编辑器：资源导入器、运行中拾取、Prefab 编辑
 - 工具：RenderDoc 自动抓帧、GPU 性能回归套件

@@ -1,4 +1,4 @@
-// GPU cluster 视锥剔除验证（Nanite 阶段 2 基础）：
+// GPU cluster 视锥剔除验证（虚拟几何阶段 2 基础）：
 // compute shader 对 16 个 cluster 球做 6 平面测试，可见者写间接绘制命令 + 原子计数；
 // 测试把 GPU 结果与 CPU Frustum 逐簇测试对比（数量 + 命令集合）。
 // 运行方式：ctest --test-dir build -R test_cluster_cull_gpu --output-on-failure

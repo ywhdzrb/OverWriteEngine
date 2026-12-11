@@ -416,7 +416,7 @@ private:
 
     // 计算全部蒙皮实例的关节矩阵并上传到本帧槽位（render/renderShadow 前调用）
     void prepareSkinnedJoints();
-    // 虚拟几何（Nanite 风格）：逐 cluster 视锥/遮挡剔除后间接绘制（CPU 或 GPU 路径）
+    // 虚拟几何（cluster 层级）：逐 cluster 视锥/遮挡剔除后间接绘制（CPU 或 GPU 路径）
     void drawClusterItems(rhi::CommandList& commands, const Frustum& view_frustum,
                           const glm::mat4& view_projection, RendererStats& stats);
     void drawClusterItemsGpu(rhi::CommandList& commands, const Frustum& view_frustum,

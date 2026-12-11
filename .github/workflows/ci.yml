@@ -76,6 +76,10 @@ jobs:
             -DCMAKE_INSTALL_PREFIX=/tmp/ow-sdk
           cmake --build build-sdk --parallel
           cmake --install build-sdk
+          for file in LICENSE NOTICE THIRD_PARTY_NOTICES.md; do
+            test -f "/tmp/ow-sdk/share/OverWriteEngine/$file" || {
+              echo "安装包缺少 $file" >&2; exit 1; }
+          done
           for tpl in blank first_person 2d; do
             cmake -S templates/$tpl -B /tmp/tpl-$tpl -G Ninja \
               -DCMAKE_BUILD_TYPE=Release \

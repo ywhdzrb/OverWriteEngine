@@ -1,4 +1,4 @@
-// OverWriteEngine 最小示例：按标准流程跑通"初始化引擎 → 窗口 → 摄像机 → 主循环 → 渲染"。
+// OverWriteEngine 最小示例：按标准流程走通"初始化引擎 → 窗口 → 摄像机 → 主循环 → 渲染"。
 // 场景里只有一个贴了砖纹、受方向光照射的自转立方体。
 // 更完整的示例（第一人称、物理、脚本、音频、调试 UI）见 examples/first_person。
 // 运行：ow_sandbox [--frames N] [--no-validation]

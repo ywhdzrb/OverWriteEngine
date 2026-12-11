@@ -33,7 +33,7 @@ struct FractureComponent final : ow::scene::Component {
 };
 
 // 驱动场景中的 FractureComponent。
-// shatter 由游戏逻辑触发（命中/爆炸）；update 在物理 step 之后同步碎块矩阵并清理尸体。
+// shatter 由游戏逻辑触发（命中/爆炸）；update 在物理 step 之后同步碎块矩阵并清理碎块。
 class FractureSystem {
 public:
     FractureSystem() = default;

@@ -1,6 +1,6 @@
 // 技术漫游示例：第一人称步行展示虚拟几何 / SDF GI / Jolt 物理 / 动态 SDF。
 // 场景固定（不流送），约 160 实体：
-//   - 北侧：Nanite 风格塔（中心高密度球 + 48 个 cube，全部走 GPU 逐簇剔除）
+//   - 北侧：虚拟几何塔（中心高密度球 + 48 个 cube，全部走 GPU 逐簇剔除）
 //   - 东侧：GI 回廊（彩色自发光柱，SDF 反弹照亮顶棚与地面）
 //   - 西侧：物理展示（27 箱堆叠 + 两个 Hinge 摆锤 + 动态球）
 //   - 南侧：材质球（金属 / 粗糙 / 玻璃 / 自发光）
@@ -246,7 +246,7 @@ int run(const Options& options) {
         return handle;
     };
 
-    // 北侧 Nanite 塔：中心高密度球 + 8 层 × 6 个环绕 cube
+    // 北侧虚拟几何塔：中心高密度球 + 8 层 × 6 个环绕 cube
     const auto tower_center = add_entity(tower_mesh, copper_material,
                                          {0.0f, 7.0f, -18.0f}, {9.0f, 9.0f, 9.0f});
     clusterize(tower_center, tower_clusters);

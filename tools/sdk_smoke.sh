@@ -23,6 +23,12 @@ cmake -S "$ROOT" -B "$BUILD" -G Ninja \
 echo "[2/5] 构建并安装 SDK"
 cmake --build "$BUILD"
 cmake --install "$BUILD"
+for file in LICENSE NOTICE THIRD_PARTY_NOTICES.md; do
+    if [[ ! -f "$PREFIX/share/OverWriteEngine/$file" ]]; then
+        echo "安装包缺少 $file" >&2
+        exit 1
+    fi
+done
 
 echo "[3/5] 源码树外构建模板"
 for tpl in blank first_person 2d; do

@@ -361,6 +361,12 @@ if(BUILD_SHARED_LIBS)
         ${CMAKE_CURRENT_BINARY_DIR}/OverWriteEngineConfigVersion.cmake
         ${CMAKE_CURRENT_SOURCE_DIR}/cmake/OverWriteEnginePlugin.cmake
         DESTINATION lib/cmake/OverWriteEngine)
+    # 分发 SDK 时保留主许可证与第三方声明
+    install(FILES
+        ${CMAKE_CURRENT_SOURCE_DIR}/LICENSE
+        ${CMAKE_CURRENT_SOURCE_DIR}/NOTICE
+        ${CMAKE_CURRENT_SOURCE_DIR}/THIRD_PARTY_NOTICES.md
+        DESTINATION share/OverWriteEngine)
     install(DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}/include/ow
         DESTINATION include)
     # 安装前需要先构建 ow_shaders（冒烟脚本先 build 再 install）

@@ -9,13 +9,14 @@
 ./build/ow_first_person        # 完整示例：物理 / 纹理地面 / 透明 / 音频 / 脚本 / 调试 UI / 场景存读
 ./build/ow_physics_playground  # 物理游乐场：刚体形状 / 约束 / 触发区 / 角色控制器
 ./build/ow_water_demo          # 水体 SPH：PBF 粒子流体 + Surface Nets 等值面
-./build/ow_shooter             # Demo 游戏：第一人称物理射击场（撞倒 6 个瓶子）
+./build/ow_shooter             # 示例游戏：第一人称物理射击场（撞倒 6 个瓶子）
 ./build/ow_render_styles       # 渲染风格对比：左侧 NPR/Toon，右侧 PBR（金属/粗糙/塑料/玻璃）
 ./build/ow_model_viewer        # 模型格式：OBJ / GLB / FBX 同场景加载（含节点变换与骨骼蒙皮）
 ./build/ow_offscreen           # 离屏渲染 + 全屏后处理 + 静态网格批处理（RHI 多 pass 验证）
 ./build/ow_forest_demo         # 程序化森林：地形/树林/湖泊 + 逐树 LOD + IBL/阴影/Bloom
 ./build/ow_gi_demo             # SDF GI：裁剪图流送 + 屏幕空间全局光照 + 时间累积
 ./build/ow_virtual_world_demo  # 虚拟大世界：25 分块流送 + cluster 剔除 + SDF GI + 物理变体
+./build/ow_terrain_demo        # 地形与植被：高度图分块地形（LOD/裙边）+ 抖动植被 + 风摆
 ./build/ow_tech_tour           # 第一人称技术漫游：塔/回廊/物理/材质球 + 世界 GI
 ./build/ow_streaming_demo      # 场景流送：49 个分块按距离加载/卸载
 ./build/ow_skinned_demo        # 骨骼动画：多模型、剪辑切换、实例化蒙皮
@@ -52,7 +53,7 @@
 `ow_water_demo`：瓷砖地面上的石砌水池，1000 粒子水柱落入池中，相机环绕观察水面高光；
 每 0.6 秒在池心制造一次涟漪。ESC 退出。
 
-`ow_shooter`（Demo 游戏）：第一人称物理射击场。左键发射无重力重球，把平台上的 6 个瓶子
+`ow_shooter`（示例游戏）：第一人称物理射击场。左键发射无重力重球，把平台上的 6 个瓶子
 全部撞倒；每倒一个 +100，全部击倒 +500。展示角色控制器、刚体、SPH 水池（浮力会托起
 落水球并激起波纹）、音频、Lua 装饰脚本、ImGui HUD 与调试面板。
 
@@ -74,7 +75,7 @@
 `--model PATH` 可加载任意模型并自动居中/缩放到 3m 高；glTF/GLB 会按材质拆子网格、
 加载 base color 贴图并应用静态骨骼蒙皮（MMD 物理刚体辅助网格自动跳过）。ESC 退出。
 
-`ow_forest_demo`：移植 `vulkan-atelier` 的地形与世界生成。700m 见方的确定性高度场
+`ow_forest_demo`：源自作者的原型项目 `vulkan-atelier` 的地形与世界生成。700m 见方的确定性高度场
 （中央森林谷地、北侧雪山、东侧湖泊、西侧草原与南侧峡谷）；约 2400 棵冷杉、340 块岩石、
 上万簇草由固定种子散布后用 `MeshBatcher` 合并为静态批次（每批 1 个 draw）；
 每棵树是独立实体，带高低模 LOD 链；地形用三层 splat 混合，植被顶点风摆。
@@ -92,7 +93,7 @@ Distance/Hinge/Slider/SixDof/SwingTwist），动态刚体按稳定 SDF ID 局部
 `--frames N` 自测额外验证：分块卸载/重载后物理体与稳定 ID 保持、多分块动态 SDF 与
 全量重建逐位一致、GPU/CPU 可见簇与像素一致、主线程帧预算、验证层零错误。
 
-`ow_tech_tour`：第一人称步行技术漫游，固定场景约 160 实体：北侧 Nanite 风格高塔
+`ow_tech_tour`：第一人称步行技术漫游，固定场景约 160 实体：北侧虚拟几何高塔
 （中心球 + 48 cube，全部 GPU 逐簇剔除）、东侧 GI 回廊（彩色自发光柱照亮顶棚）、
 西侧物理展示（27 箱堆叠 + 两个 Hinge 摆锤 + 动态球）、南侧材质球、外围 24 根实例化远景柱。
 
@@ -109,6 +110,9 @@ Distance/Hinge/Slider/SixDof/SwingTwist），动态刚体按稳定 SDF ID 局部
 `--frames N` 自测断言：第一人称前进超过 4m（120 帧）、物理堆叠至少 20 个刚体落地、
 地面簇 GPU 计数与 CPU 一致、SDF clipmap 应用到渲染器、动态 SDF 检测到物理体移动、
 GI pass 与世界 GI 纹理已创建、验证层零错误。
+
+`ow_terrain_demo`：高度图分块地形（EXR/8-bit 导入）+ LOD 与裙边，抖动网格植被与
+风摆，静态 HeightField 碰撞。支持运行时笔刷编辑与脏区重建。
 
 示例都支持：
 

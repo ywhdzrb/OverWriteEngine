@@ -45,7 +45,7 @@ struct MeshComponent final : scene::Component {
     // lod_max_distances_ 与 lod_meshes_ 等长且严格递增（最后一级可填大数）
     std::vector<std::shared_ptr<Mesh>> lod_meshes_;
     std::vector<float> lod_max_distances_;
-    // 非空 = 虚拟几何（Nanite 风格）路径：渲染器逐 cluster 视锥剔除 + 间接绘制。
+    // 非空 = 虚拟几何（cluster 层级）路径：渲染器逐 cluster 视锥剔除 + 间接绘制。
     // 与 lod_meshes_ 互斥（clusters_ 优先）；阶段 1 仅支持不透明材质。
     std::vector<MeshCluster> clusters_;
     // 远景 impostor：距离超过 impostor_distance_ 时改画相机朝向的 billboard。

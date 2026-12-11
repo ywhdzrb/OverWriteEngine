@@ -1,7 +1,7 @@
 # 路线图：2D 能力与游戏 UI 系统
 
-尚未实现的 2D 渲染与 UI 系统的实施计划。`docs/limitations.md` 记录当前边界，
-这里写后续阶段、接口与验收标准。
+2D 渲染与 UI 系统的实施计划。2D-A（正交相机与精灵批处理）已实现，UI-A 及后续阶段
+尚未开始。`docs/limitations.md` 记录当前边界。
 
 长期产品目标是让外部开发者零改引擎完成并发行游戏，见
 [`docs/shipping_roadmap.md`](shipping_roadmap.md)。本文件的 2D/UI 阶段是其中的

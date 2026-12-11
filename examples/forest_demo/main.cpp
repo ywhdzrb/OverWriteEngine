@@ -1,4 +1,4 @@
-// 程序化森林示例：移植 vulkan-atelier 的地形与世界生成，接入引擎的 IBL、
+// 程序化森林示例：源自作者的原型项目 vulkan-atelier 的地形与世界生成，接入引擎的 IBL、
 // 定向光阴影、Bloom/ACES 后处理与静态网格批处理。
 // 运行：ow_forest_demo [--frames N] [--no-validation]
 // 操作：WASD 平移 / Q E 升降 / 方向键转向（按键后退出自动巡航）；F1 面板；ESC 退出。

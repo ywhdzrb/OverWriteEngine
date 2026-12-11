@@ -1,4 +1,4 @@
-// Lumen 最小闭环验证：场景 SDF（3D 纹理）+ fragment 软光追 AO。
+// SDF GI 最小闭环验证：场景 SDF（3D 纹理）+ fragment 软光追 AO。
 // 场景：地面平面 + 球体；SDF 为解析球（世界 [-8,8]^3，32^3 体素）。
 // 断言：设置 SDF 后球体/接触区域环境光变暗（AO < 1），且没有像素变亮。
 // 运行方式：ctest --test-dir build -R test_sdf_ao --output-on-failure

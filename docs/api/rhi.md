@@ -209,7 +209,7 @@ shader 侧用 `#extension GL_EXT_ray_query : require`，声明 `layout(binding =
 
 `RayTracingScene::update` 会等待 GPU 空闲并同步重建 TLAS，适合测试与低频更新。几何只支持静态三角形列表；蒙皮、alpha 卡片、粒子需要调用方自行生成对应几何。实例统一禁用背面剔除，变换为 3x4 行主序。
 
-## RHI 的坑
+## RHI 注意事项
 
 - pass 不能嵌套。交换链 pass 与离屏 pass 二选一，`endPass` 之后才能开另一个。
 - 离屏颜色格式必须与管线 `color_format_` 一致，否则验证层报错或画面全黑。

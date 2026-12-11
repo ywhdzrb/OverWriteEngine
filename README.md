@@ -5,8 +5,8 @@
 <h1 align="center">OverWriteEngine</h1>
 
 <p align="center">
-  想成为一个在Linux / Wayland下开发体验不错的引擎<br>
-  一个用创意和梦想构建的项目～ (∠・ω< )⌒★
+  Linux / Wayland 优先的 C++20 游戏引擎<br>
+  渲染、物理、动画、资产管线与发行工具
 </p>
 
 <p align="center">
@@ -14,6 +14,7 @@
   <img src="https://img.shields.io/badge/CMake-3.28%2B-064F8C?style=flat-square&logo=cmake&logoColor=white" alt="CMake">
   <img src="https://img.shields.io/badge/platform-Linux-FCC624?style=flat-square&logo=linux&logoColor=black" alt="Linux">
   <img src="https://img.shields.io/badge/Vulkan-1.3-AC162C?style=flat-square&logo=vulkan&logoColor=white" alt="Vulkan">
+  <img src="https://img.shields.io/badge/license-Apache--2.0-blue?style=flat-square" alt="License">
   <br>
   <img src="https://img.shields.io/github/stars/ywhdzrb/OverWriteEngine?style=flat-square&logo=github&label=stars" alt="GitHub stars">
   <img src="https://img.shields.io/github/forks/ywhdzrb/OverWriteEngine?style=flat-square&logo=github&label=forks" alt="GitHub forks">
@@ -34,7 +35,7 @@ cmake --build build
 ./build/ow_sandbox
 ```
 
-测试：
+发行构建加 `-DCMAKE_BUILD_TYPE=Release`，调试构建用 `Debug`。测试：
 
 ```bash
 ctest --test-dir build --output-on-failure
@@ -80,13 +81,16 @@ target_link_libraries(my_game PRIVATE OverWriteEngine::engine)
 | [示例与性能](docs/examples.md) | 示例程序、操作键位、基准数据 |
 | [资产管线](docs/asset_pipeline.md) | 贴图与自动 LOD |
 | [插件系统](docs/plugin_system.md) | 插件接入与生命周期 |
+| [作为 SDK 使用](docs/sdk.md) | 安装、`find_package`、模板 |
 | [已知边界](docs/limitations.md) | 当前实现的限制 |
-| [2D 与 UI 路线图](docs/roadmap.md) | 尚未实现的 2D 与 UI 计划 |
+| [2D 与 UI 路线图](docs/roadmap.md) | 2D-A 已实现，UI 阶段计划 |
 | [发行路线图](docs/shipping_roadmap.md) | 外部开发者发行闭环 |
 | [GPU 显存验证](docs/gpu_memory_verification.md) | 显存外部测量方法 |
 
----
+## 许可证与贡献
 
-<p align="center">
-  <sub>遇到问题欢迎提 Issues 和 PR!</sub>
-</p>
+Apache License 2.0。第三方组件许可见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)，
+商业使用与商标说明见 [docs/licensing.md](docs/licensing.md)。
+
+构建、测试与提交规范见 [CONTRIBUTING.md](CONTRIBUTING.md)；安全问题按
+[SECURITY.md](SECURITY.md) 报告。

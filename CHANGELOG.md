@@ -1,0 +1,25 @@
+# 变更记录
+
+版本遵循语义化版本。`0.1.x` 不承诺 API/ABI 稳定，升级前阅读
+[docs/migration](docs/migration/README.md)。
+
+## [0.1.0] - 2026-12-11
+
+首个公开版本。
+
+### 引擎
+
+- Vulkan 1.3 RHI：动态渲染、离屏/计算、硬件光追最小接口（BLAS/TLAS + ray query）。
+- 渲染：PBR/Toon、CSM、IBL/探针、SSR、TAA、Bloom/ACES、透明逐三角排序、实例化、
+  GPU 蒙皮、cluster 剔除与 HZB、SDF GI。
+- 场景与资产：实体层级、JSON 场景、OBJ/glTF/FBX、KTX2/BC7、自动 LOD、异步加载与
+  热重载、分块流送。
+- 物理、动画、音频、Lua 脚本、网络同步、2D SpriteBatch。
+- 编辑器示例：gizmo、多选、撤销、资源浏览器、场景存读。
+
+### 发行
+
+- SDK 共享库安装与 `find_package`。
+- `blank`、`first_person`、`2d` 三个模板，支持源码树外构建。
+- 插件 SDK 独立打包。
+- 124 项自动化测试。

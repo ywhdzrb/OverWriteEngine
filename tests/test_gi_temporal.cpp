@@ -1,4 +1,4 @@
-// Lumen 时间累积数学验证（纯 CPU）：
+// 全局光照时间累积数学验证（纯 CPU）：
 // 重投影（静止相机 → UV 不变；平移 → UV 偏移方向正确）、累积混合、历史钳制。
 // 运行方式：ctest --test-dir build -R test_gi_temporal --output-on-failure
 

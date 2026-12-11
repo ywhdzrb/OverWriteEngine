@@ -4,5 +4,10 @@ Copyright 2026 ywhdzrb
 This product is licensed under the Apache License, Version 2.0.
 See the LICENSE file for the full text.
 
-Third-party components vendored under third_party/ are distributed under
-their own licenses; see the LICENSE or source headers in each directory.
+Third-party components and their licenses are listed in
+THIRD_PARTY_NOTICES.md. Redistributions must retain this NOTICE, the LICENSE
+file and THIRD_PARTY_NOTICES.md, together with the license texts of the
+components actually distributed.
+
+The project name and logo are not licensed under the Apache License, Version
+2.0. See docs/licensing.md for trademark and commercial use notes.

@@ -8,7 +8,7 @@
 // 参考实现：
 //   - UE5 GlobalDistanceField.cpp ComputeUpdateRegionsAndUpdateViewState：
 //     收集 PrimitiveModifiedBounds，裁剪到 clipmap，生成 UpdateBounds
-//   - Lumen SIGGRAPH 2022 全局 SDF 缓存：只更新修改砖块，先粗剔除再采样 SDF 细剔除
+//   - SIGGRAPH 2022 全局 SDF 缓存：只更新修改砖块，先粗剔除再采样 SDF 细剔除
 //
 // 运行方式：ctest --test-dir build -R test_sdf_stable_id --output-on-failure
 

@@ -28,6 +28,7 @@ cmake --install build-sdk
 | `lib/libOverWriteEngine.so` | 引擎共享库，内部依赖静态链入 |
 | `include/ow/**` | 公开头（唯一 API 契约） |
 | `share/OverWriteEngine/shaders/*.spv` | 运行时着色器 |
+| `share/OverWriteEngine/{LICENSE,NOTICE,THIRD_PARTY_NOTICES.md}` | 许可证与第三方声明 |
 | `lib/cmake/OverWriteEngine/` | `find_package` 配置与版本文件 |
 
 ## 在游戏项目中使用
@@ -82,6 +83,15 @@ tools/sdk_smoke.sh
 
 当前 `0.1.0`：公开 API 与 ABI 都可能变化。`1.0` 起按语义化版本，破坏性变更配套
 `docs/migration/` 说明。
+
+## 分发
+
+SDK 安装包在 `share/OverWriteEngine/` 下附带 `LICENSE`、`NOTICE` 与
+`THIRD_PARTY_NOTICES.md`。发行游戏时随产物保留这些文件，并按
+[许可证说明](licensing.md) 处理第三方库与资产授权。
+
+发布构建建议使用 `-DCMAKE_BUILD_TYPE=Release`；`RelWithDebInfo` 的共享库体积较大，
+交付前可 `strip`，调试符号单独保留。
 
 ## 故障排查
 

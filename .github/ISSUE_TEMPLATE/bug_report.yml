@@ -1,0 +1,35 @@
+name: Bug 报告
+description: 报告可复现的问题
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        安全问题不要在这里报告，见 [SECURITY.md](../../SECURITY.md)。
+        提交前请先搜索已有 issue。
+  - type: textarea
+    id: description
+    attributes:
+      label: 问题描述
+      description: 实际行为与预期行为
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: 复现步骤
+      description: 最小、可重复的操作序列
+    validations:
+      required: true
+  - type: textarea
+    id: environment
+    attributes:
+      label: 环境
+      description: 发行版、桌面/显示协议、GPU 与驱动、CMake 配置、构建类型、提交版本
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: 日志
+      description: 完整日志、验证层输出或崩溃栈

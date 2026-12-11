@@ -1055,8 +1055,8 @@ SdfVolume buildSceneSdfWithDeltaReuse(const SdfVolume& previous,
         });
     }
 
-    // 新影响域：新增或移动实例的新 AABB；用旧体素距离做细剔除（Lumen 的
-    // "cull objects to modified bricks + sample SDF for fine culling" 对应做法）
+    // 新影响域：新增或移动实例的新 AABB；用旧体素距离做细剔除（对应
+    // "cull objects to modified bricks + sample SDF for fine culling" 的做法）
     for (std::size_t c = 0; c < current_instances.size(); ++c) {
         if (used[c] != 0U && current_changed[c] == 0U) {
             continue;
