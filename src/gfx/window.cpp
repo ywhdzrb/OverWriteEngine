@@ -95,6 +95,16 @@ bool Window::pollEvent(WindowEvent& event) noexcept {
                          .wheel_x_ = raw.wheel.x,
                          .wheel_y_ = raw.wheel.y};
                 return true;
+            case SDL_EVENT_TEXT_INPUT:
+                event = {.type_ = WindowEvent::Type::TextInput,
+                         .text_ = raw.text.text != nullptr ? raw.text.text : ""};
+                return true;
+            case SDL_EVENT_TEXT_EDITING:
+                event = {.type_ = WindowEvent::Type::TextEditing,
+                         .text_ = raw.edit.text != nullptr ? raw.edit.text : "",
+                         .edit_start_ = raw.edit.start,
+                         .edit_length_ = raw.edit.length};
+                return true;
             default:
                 break;
         }
@@ -148,6 +158,20 @@ int Window::pixelHeight() const noexcept {
 
 void Window::setRelativeMouseMode(bool enabled) noexcept {
     SDL_SetWindowRelativeMouseMode(handle_, enabled);
+}
+
+void Window::setTextInputEnabled(bool enabled) noexcept {
+    if (enabled == text_input_enabled_) {
+        return;
+    }
+    if (enabled) {
+        if (SDL_StartTextInput(handle_)) {
+            text_input_enabled_ = true;
+        }
+    } else {
+        SDL_StopTextInput(handle_);
+        text_input_enabled_ = false;
+    }
 }
 
 bool Window::relativeMouseMode() const noexcept {

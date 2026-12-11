@@ -271,6 +271,45 @@ int main() {
         check(input.wheelDeltaX() == 0.0f, "新帧水平滚轮清零");
     }
 
+    // 15. 输入法：预编辑持续状态 + 提交文本按帧清空
+    {
+        ow::input::Input input;
+        input.beginFrame();
+        WindowEvent editing{};
+        editing.type_ = WindowEvent::Type::TextEditing;
+        editing.text_ = "ni";
+        editing.edit_start_ = 2;
+        editing.edit_length_ = 0;
+        input.processEvent(editing);
+        check(input.textEditing() == "ni", "预编辑文本记录");
+        check(input.editingStart() == 2 && input.editingLength() == 0,
+              "预编辑光标位置");
+        check(input.textInput().empty(), "预编辑阶段没有提交文本");
+
+        WindowEvent commit{};
+        commit.type_ = WindowEvent::Type::TextInput;
+        commit.text_ = "你";
+        input.processEvent(commit);
+        check(input.textInput() == "你", "提交文本（UTF-8）");
+
+        // 预编辑结束：空串，但提交内容仍在同一帧内
+        editing.text_.clear();
+        input.processEvent(editing);
+        check(input.textEditing().empty(), "空预编辑表示结束");
+        check(input.textInput() == "你", "预编辑结束不清除本帧提交");
+
+        input.beginFrame();
+        check(input.textInput().empty(), "新帧清空提交文本");
+        check(input.textEditing().empty(), "新帧保留预编辑状态语义（已结束）");
+
+        // 多段提交按帧拼接
+        commit.text_ = "a";
+        input.processEvent(commit);
+        commit.text_ = "b";
+        input.processEvent(commit);
+        check(input.textInput() == "ab", "同帧多次提交拼接");
+    }
+
     if (g_failures == 0) {
         std::fprintf(stderr, "[OK] 输入系统自检全部通过\n");
         return 0;

@@ -32,7 +32,9 @@ camera.setTarget({0, 1, 0});
 | `nativeHandle()` | `SDL_Window*`，交给 RHI 建 surface |
 | `setEventSink(fn)` | 原始 SDL 事件回调，调试 UI 用；必须在窗口销毁前清除 |
 
-`WindowEvent::Type`：`QuitRequested / Resized / KeyDown / KeyUp / MouseMoved / MouseButtonDown / MouseButtonUp / MouseWheel`。键盘事件用 SDL scancode，鼠标键 1=左 2=中 3=右。
+`WindowEvent::Type`：`QuitRequested / Resized / KeyDown / KeyUp / MouseMoved / MouseButtonDown / MouseButtonUp / MouseWheel / TextInput / TextEditing`。键盘事件用 SDL scancode，鼠标键 1=左 2=中 3=右。
+
+`setTextInputEnabled(true)` 后接收系统输入法事件：`TextInput` 的 `text_` 是提交的 UTF-8 文本，`TextEditing` 的 `text_` 是预编辑文本（空串表示结束），`edit_start_/edit_length_` 为光标与选中范围。SDL 默认不接收文本输入；开启会激活系统输入法，部分平台可能吞掉按键，只在需要文本输入时开启。
 
 `Camera` 默认透视 60°、近平面 0.1、远平面 1000。绑定窗口后宽高比自动跟着窗口走；未绑定时用 `setAspectRatio` 的备用值。视图矩阵右手系、深度 0..1，`GLM_FORCE_DEPTH_ZERO_TO_ONE` 由 CMake 注入。
 

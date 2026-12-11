@@ -111,6 +111,12 @@ int main() {
             .sample_count_ = 1,
         });
 
+        // 文本输入开关：开启后系统输入法事件才会进入 WindowEvent 流
+        window.setTextInputEnabled(true);
+        check(window.textInputEnabled(), "窗口文本输入开启");
+        window.setTextInputEnabled(false);
+        check(!window.textInputEnabled(), "窗口文本输入关闭");
+
         gfx::Font font(*device, font_path, 24.0f, 512);
         check(font.glyphCount() >= 95, "字体烘焙 ASCII 字形");
         check(font.glyph(U'A') != nullptr && font.glyph(U' ') != nullptr, "查询字形");

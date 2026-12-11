@@ -1,6 +1,6 @@
 // 键盘鼠标输入系统。
 // 职责：把窗口事件流整理成"每帧状态"——按键按住/本帧按下/本帧释放、
-//       鼠标位置/位移、鼠标按键、滚轮。
+//       鼠标位置/位移、鼠标按键、滚轮、系统输入法文本（预编辑/提交）。
 // 设计：纯状态机——不探测、不轮询，事件全部由 Window 提供，
 //       不依赖窗口/GPU，可直接单元测试（见 tests/test_input.cpp）。
 // 用法（主循环内，每帧先 beginFrame 再喂事件，然后查询）：
@@ -15,6 +15,7 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <string>
 
 #include <glm/glm.hpp>
 
@@ -146,6 +147,17 @@ public:
     // 滚轮：本帧累计水平增量（向右为正）
     [[nodiscard]] float wheelDeltaX() const noexcept;
 
+    // 文本输入（需先 Window::setTextInputEnabled(true)）：
+    // 本帧提交的 UTF-8 文本，beginFrame 清空
+    [[nodiscard]] const std::string& textInput() const noexcept { return text_input_; }
+    // 当前输入法预编辑文本（空串表示没有预编辑）；持续状态，不随帧清空
+    [[nodiscard]] const std::string& textEditing() const noexcept {
+        return text_editing_;
+    }
+    // 预编辑光标起点与选中长度（UTF-8 字节偏移）
+    [[nodiscard]] int editingStart() const noexcept { return editing_start_; }
+    [[nodiscard]] int editingLength() const noexcept { return editing_length_; }
+
 private:
     // SDL3 scancode 空间上限（cpp 内 static_assert 与 SDL_SCANCODE_COUNT 对齐）
     static constexpr std::size_t MAX_SCANCODE = 512;
@@ -164,6 +176,10 @@ private:
     glm::vec2 mouse_delta_{0.0f};
     float wheel_delta_ = 0.0f;
     float wheel_delta_x_ = 0.0f;
+    std::string text_input_;
+    std::string text_editing_;
+    int editing_start_ = 0;
+    int editing_length_ = 0;
 };
 
 } // namespace ow::input

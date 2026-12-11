@@ -115,5 +115,10 @@ if (input.keyPressed(ow::input::Key::W)) { /* ... */ }
 | `mousePosition()` | 逻辑像素坐标 |
 | `mouseDelta()` | 本帧累计位移；相对模式下是原始运动量 |
 | `wheelDelta()` / `wheelDeltaX()` | 垂直/水平滚轮累计值 |
+| `textInput()` | 本帧提交的 UTF-8 文本（`beginFrame` 清空） |
+| `textEditing()` | 当前输入法预编辑文本（空串表示结束） |
+| `editingStart()` / `editingLength()` | 预编辑光标起点与选中长度（字节偏移） |
 
 `Key` 是物理键位枚举（`A..Z`、`Num0..9`、`Escape/Enter/Tab/Space/方向键/修饰键/F1..F12` 等），与键盘布局无关。鼠标按钮只有 `Left / Middle / Right`。
+
+文本输入需要先 `Window::setTextInputEnabled(true)`：之后 `textEditing()` 是输入法预编辑串，`textInput()` 是本帧提交文本。应用把两者转发到目标控件（例如 WebView 的 `imeCompose`）；候选窗口由系统输入法管理，位置基于引擎窗口而不是页面内控件。

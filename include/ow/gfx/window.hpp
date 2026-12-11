@@ -9,13 +9,14 @@
 
 #include <cstdint>
 #include <functional>
+#include <string>
 #include <string_view>
 
 struct SDL_Window;  // 前置声明：公共头不引入 SDL 头
 
 namespace ow::gfx {
 
-// 简化窗口事件（平台无关）。文本输入等高级输入在需要时扩展。
+// 简化窗口事件（平台无关）。
 struct WindowEvent {
     enum class Type {
         QuitRequested,    // 关闭请求（窗口按钮 / SDL 退出事件）
@@ -26,6 +27,8 @@ struct WindowEvent {
         MouseButtonDown,  // 鼠标按键按下
         MouseButtonUp,    // 鼠标按键释放
         MouseWheel,       // 滚轮滚动
+        TextInput,        // 输入法/键盘提交的 UTF-8 文本（需先 setTextInputEnabled）
+        TextEditing,      // 输入法预编辑文本变化（空串表示结束）
     };
 
     Type type_;
@@ -37,6 +40,9 @@ struct WindowEvent {
     float delta_y_ = 0.0f;
     float wheel_x_ = 0.0f;     // 滚轮：水平增量
     float wheel_y_ = 0.0f;     // 滚轮：垂直增量（向上为正）
+    std::string text_;         // 文本事件：UTF-8
+    int edit_start_ = 0;       // 预编辑光标起点（字节偏移）
+    int edit_length_ = 0;      // 预编辑选中长度
 };
 
 class Window {
@@ -65,6 +71,11 @@ public:
     void setRelativeMouseMode(bool enabled) noexcept;
     [[nodiscard]] bool relativeMouseMode() const noexcept;
 
+    // 文本输入：开启后收到 TextInput/TextEditing 事件（SDL 默认不接收）。
+    // 开启会激活系统输入法，部分平台可能吞掉按键事件；只在需要输入时开启。
+    void setTextInputEnabled(bool enabled) noexcept;
+    [[nodiscard]] bool textInputEnabled() const noexcept { return text_input_enabled_; }
+
     // 原生窗口句柄（当前为 SDL_Window*；供渲染后端创建表面与交换链）。
     // 窗口必须晚于渲染后端创建、早于其销毁。
     [[nodiscard]] void* nativeHandle() const noexcept;
@@ -78,6 +89,7 @@ public:
 private:
     SDL_Window* handle_ = nullptr;
     bool close_requested_ = false;
+    bool text_input_enabled_ = false;
     EventSink event_sink_;
 };
 

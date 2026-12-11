@@ -180,6 +180,7 @@ void Input::beginFrame() noexcept {
     mouse_delta_ = glm::vec2{0.0f};
     wheel_delta_ = 0.0f;
     wheel_delta_x_ = 0.0f;
+    text_input_.clear();
 }
 
 void Input::processEvent(const ow::gfx::WindowEvent& event) noexcept {
@@ -233,6 +234,21 @@ void Input::processEvent(const ow::gfx::WindowEvent& event) noexcept {
         case EventType::MouseWheel:
             wheel_delta_ += event.wheel_y_;
             wheel_delta_x_ += event.wheel_x_;
+            break;
+        case EventType::TextInput:
+            // 分配失败时丢弃文本输入（避免在 noexcept 路径上终止进程）
+            try {
+                text_input_ += event.text_;
+            } catch (...) {
+            }
+            break;
+        case EventType::TextEditing:
+            try {
+                text_editing_ = event.text_;
+            } catch (...) {
+            }
+            editing_start_ = event.edit_start_;
+            editing_length_ = event.edit_length_;
             break;
         case EventType::QuitRequested:
         case EventType::Resized:
