@@ -28,9 +28,9 @@
   或 PBR 光滑/金属表面的 SDF 反射（屏幕外也能命中，命中点用梯度法线接收阳光；
   支持材质 albedo 纹理数组三平面采样（`albedo_layer_` + `setSdfReflectionTextures`）；
   `SceneSdfClipmap::setDevice` 后体积与层索引纹理自动上传，手动构建的体积
-  仍用 `createSdfLayerTexture`；世界坐标固定 4m 平铺、没有每实例 UV 缩放与
-  法线贴图；体素层索引为 uint8（最多 255 层，实际数组层数由创建方/GPU 决定，
-  16 层已验证）；屏幕内细节仍由 SSR 提供；
+  仍用 `createSdfLayerTexture`；每实例 UV 缩放（`uv_scale_`，0..2.55）已支持，
+  但没有每实例法线贴图；体素层索引为 uint8（最多 255 层，实际数组层数由
+  创建方/GPU 决定，16 层已验证）；屏幕内细节仍由 SSR 提供；
   粗糙度越高越依赖 IBL）；另有屏幕空间 SSR
   （上一帧、只有不透明物体进入深度，屏幕内命中；相机移动有轻微错位；
   miss 回退 IBL/SDF，显式 cube 探针优先），动态场景的探针需要重新捕获。

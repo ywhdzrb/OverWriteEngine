@@ -87,6 +87,7 @@ std::vector<PreparedInstance> prepareSceneInstances(std::span<const SdfMeshInsta
         result.albedo_ = instance.albedo_;
         result.emission_ = instance.emission_;
         result.albedo_layer_ = instance.albedo_layer_;
+        result.uv_scale_ = instance.uv_scale_;
         result.min_ = glm::vec3(std::numeric_limits<float>::max());
         result.max_ = glm::vec3(-std::numeric_limits<float>::max());
         result.triangles_.reserve(instance.indices_.size() / 3);
@@ -122,6 +123,8 @@ struct VoxelSample {
     std::uint32_t instance_ = 0xFFFFFFFFu;  // 0xFFFFFFFF = 没有命中
     // 最近实例的材质纹理层索引（0 = 单色 albedo）
     std::uint32_t layer_ = 0;
+    // 最近实例的 UV 缩放（写回时编码为 uint8）
+    float uv_scale_ = 0.25f;
     bool triangle_tested_ = false;         // 是否至少做过一次三角形距离
 };
 
@@ -156,6 +159,7 @@ VoxelSample sampleSceneVoxel(const Container& prepared, const glm::vec3& p,
                 sample.albedo_ = candidate.albedo_;
                 sample.emission_ = candidate.emission_;
                 sample.layer_ = candidate.albedo_layer_;
+                sample.uv_scale_ = candidate.uv_scale_;
                 sample.instance_ = instance;
             }
         }
@@ -212,6 +216,7 @@ struct SdfInstanceCache::Impl {
         glm::vec3 emission_{0.0f};
         std::shared_ptr<const SdfPreparedInstance> world_;
         std::uint32_t albedo_layer_ = 0;
+        float uv_scale_ = 0.25f;
         std::size_t generation_ = 0;
     };
 
@@ -256,12 +261,13 @@ struct SdfInstanceCache::Impl {
     // 只做局部 → 世界的矩阵变换（不重新读取顶点/索引）
     std::shared_ptr<const SdfPreparedInstance> transformGeometry(
         const LocalGeometry& local, const glm::mat4& transform, const glm::vec3& albedo,
-        const glm::vec3& emission, std::uint32_t albedo_layer,
+        const glm::vec3& emission, std::uint32_t albedo_layer, float uv_scale,
         SdfInstanceCache::Stats& stats) {
         auto prepared = std::make_shared<SdfPreparedInstance>();
         prepared->albedo_ = albedo;
         prepared->emission_ = emission;
         prepared->albedo_layer_ = albedo_layer;
+        prepared->uv_scale_ = uv_scale;
         prepared->min_ = glm::vec3(std::numeric_limits<float>::max());
         prepared->max_ = glm::vec3(-std::numeric_limits<float>::max());
         prepared->triangles_.reserve(local.triangles_.size());
@@ -336,7 +342,7 @@ std::vector<const SdfPreparedInstance*> SdfInstanceCache::prepare(
             // 无稳定 ID：几何可共享，但实例状态无法跨次复用
             impl.untracked_.push_back(impl.transformGeometry(
                 *local, instance.transform_, instance.albedo_, instance.emission_,
-                instance.albedo_layer_, stats));
+                instance.albedo_layer_, instance.uv_scale_, stats));
             result.push_back(impl.untracked_.back().get());
             ++stats.rebuilt_instances_;
             continue;
@@ -347,7 +353,7 @@ std::vector<const SdfPreparedInstance*> SdfInstanceCache::prepare(
             // 重复 ID：不缓存该实例，避免两个实例互相覆盖同一槽位
             impl.untracked_.push_back(impl.transformGeometry(
                 *local, instance.transform_, instance.albedo_, instance.emission_,
-                instance.albedo_layer_, stats));
+                instance.albedo_layer_, instance.uv_scale_, stats));
             result.push_back(impl.untracked_.back().get());
             ++stats.rebuilt_instances_;
             continue;
@@ -356,7 +362,8 @@ std::vector<const SdfPreparedInstance*> SdfInstanceCache::prepare(
         const bool fully_same =
             geometry_same && Impl::sameTransform(entry.transform_, instance.transform_) &&
             entry.albedo_ == instance.albedo_ && entry.emission_ == instance.emission_ &&
-            entry.albedo_layer_ == instance.albedo_layer_;
+            entry.albedo_layer_ == instance.albedo_layer_ &&
+            entry.uv_scale_ == instance.uv_scale_;
         entry.generation_ = impl.generation_;
         if (fully_same) {
             ++stats.reused_instances_;
@@ -370,12 +377,13 @@ std::vector<const SdfPreparedInstance*> SdfInstanceCache::prepare(
         }
         entry.world_ = impl.transformGeometry(*local, instance.transform_, instance.albedo_,
                                               instance.emission_, instance.albedo_layer_,
-                                              stats);
+                                              instance.uv_scale_, stats);
         entry.geometry_ = std::move(local);
         entry.transform_ = instance.transform_;
         entry.albedo_ = instance.albedo_;
         entry.emission_ = instance.emission_;
         entry.albedo_layer_ = instance.albedo_layer_;
+        entry.uv_scale_ = instance.uv_scale_;
         result.push_back(entry.world_.get());
     }
 
@@ -430,6 +438,7 @@ SdfVolume buildMeshSdf(std::span<const Vertex> vertices, std::span<const std::ui
                           0.0f);
     volume.emission_.assign(volume.pixels_.size(), 0.0f);
     volume.layer_.assign(volume.pixels_.size() / 4U, 0U);
+    volume.uv_scale_.assign(volume.pixels_.size() / 4U, 0U);
 
     const glm::vec3 extent = bounds_max - bounds_min;
     const float max_distance = glm::length(extent);
@@ -477,6 +486,7 @@ SdfVolume buildSceneSdf(std::span<const SdfMeshInstance> instances,
     volume.emission_.assign(voxel_count * 4U, 0.0f);
     volume.nearest_.assign(voxel_count, 0xFFFFU);
     volume.layer_.assign(voxel_count, 0U);
+    volume.uv_scale_.assign(voxel_count, 0U);
     volume.instance_count_ = static_cast<std::uint32_t>(instances.size());
 
     const glm::vec3 extent = bounds_max - bounds_min;
@@ -507,6 +517,8 @@ SdfVolume buildSceneSdf(std::span<const SdfMeshInstance> instances,
                     sample.instance_ == 0xFFFFFFFFu ? 0xFFFFU
                                                     : static_cast<std::uint16_t>(sample.instance_);
                 volume.layer_[voxel] = static_cast<std::uint8_t>(sample.layer_);
+                volume.uv_scale_[voxel] = static_cast<std::uint8_t>(std::clamp(
+                    std::lround(sample.uv_scale_ * 100.0f), 0L, 255L));
             }
         }
     }
@@ -553,6 +565,8 @@ SdfDirtyRegion recomputeDirtyVoxels(SdfVolume& volume,
                         ? 0xFFFFU
                         : static_cast<std::uint16_t>(sample.instance_);
                 volume.layer_[voxel] = static_cast<std::uint8_t>(sample.layer_);
+                volume.uv_scale_[voxel] = static_cast<std::uint8_t>(std::clamp(
+                    std::lround(sample.uv_scale_ * 100.0f), 0L, 255L));
                 region.valid_ = true;
                 region.min_ = glm::min(region.min_, glm::uvec3(x, y, z));
                 region.max_ = glm::max(region.max_, glm::uvec3(x, y, z));
@@ -735,6 +749,7 @@ SdfVolume buildSceneSdfWithReuse(const SdfVolume& previous,
     volume.emission_.assign(voxel_count * 4U, 0.0f);
     volume.nearest_.assign(voxel_count, 0xFFFFU);
     volume.layer_.assign(voxel_count, 0U);
+    volume.uv_scale_.assign(voxel_count, 0U);
     volume.instance_count_ = static_cast<std::uint32_t>(instances.size());
 
     const glm::vec3 grid_origin = bounds_min / voxel;
@@ -769,6 +784,10 @@ SdfVolume buildSceneSdfWithReuse(const SdfVolume& previous,
                         previous.layer_.size() == previous.pixels_.size() / 4U
                             ? previous.layer_[source_index]
                             : 0U;
+                    volume.uv_scale_[voxel_index] =
+                        previous.uv_scale_.size() == previous.pixels_.size() / 4U
+                            ? previous.uv_scale_[source_index]
+                            : 0U;
                     ++reused;
                     continue;
                 }
@@ -784,6 +803,8 @@ SdfVolume buildSceneSdfWithReuse(const SdfVolume& previous,
                 volume.pixels_[voxel_index * 4U + 3U] = sample.albedo_.z;
                 volume.layer_[voxel_index] =
                     static_cast<std::uint8_t>(sample.layer_);
+                volume.uv_scale_[voxel_index] = static_cast<std::uint8_t>(std::clamp(
+                    std::lround(sample.uv_scale_ * 100.0f), 0L, 255L));
                 volume.emission_[voxel_index * 4U] = sample.emission_.x;
                 volume.emission_[voxel_index * 4U + 1U] = sample.emission_.y;
                 volume.emission_[voxel_index * 4U + 2U] = sample.emission_.z;
@@ -1014,6 +1035,7 @@ SdfVolume buildSceneSdfWithDeltaReuse(const SdfVolume& previous,
     volume.emission_.assign(voxel_count * 4U, 0.0f);
     volume.nearest_.assign(voxel_count, 0xFFFFU);
     volume.layer_.assign(voxel_count, 0U);
+    volume.uv_scale_.assign(voxel_count, 0U);
     volume.instance_count_ = static_cast<std::uint32_t>(current_instances.size());
     volume.field_limit_ = field_limit;
 
@@ -1138,6 +1160,10 @@ SdfVolume buildSceneSdfWithDeltaReuse(const SdfVolume& previous,
                         previous.layer_.size() == previous.pixels_.size() / 4U
                             ? previous.layer_[source_index]
                             : 0U;
+                    volume.uv_scale_[voxel_index] =
+                        previous.uv_scale_.size() == previous.pixels_.size() / 4U
+                            ? previous.uv_scale_[source_index]
+                            : 0U;
                     ++reused;
                     continue;
                 }
@@ -1153,6 +1179,8 @@ SdfVolume buildSceneSdfWithDeltaReuse(const SdfVolume& previous,
                 volume.pixels_[voxel_index * 4U + 3U] = sample.albedo_.z;
                 volume.layer_[voxel_index] =
                     static_cast<std::uint8_t>(sample.layer_);
+                volume.uv_scale_[voxel_index] = static_cast<std::uint8_t>(std::clamp(
+                    std::lround(sample.uv_scale_ * 100.0f), 0L, 255L));
                 volume.emission_[voxel_index * 4U] = sample.emission_.x;
                 volume.emission_[voxel_index * 4U + 1U] = sample.emission_.y;
                 volume.emission_[voxel_index * 4U + 2U] = sample.emission_.z;
@@ -1227,6 +1255,8 @@ std::size_t updateSdfBricks(SdfVolume& volume,
                     volume.pixels_[index * 4U + 2U] = sample.albedo_.y;
                     volume.pixels_[index * 4U + 3U] = sample.albedo_.z;
                     volume.layer_[index] = static_cast<std::uint8_t>(sample.layer_);
+                    volume.uv_scale_[index] = static_cast<std::uint8_t>(std::clamp(
+                        std::lround(sample.uv_scale_ * 100.0f), 0L, 255L));
                     volume.emission_[index * 4U] = sample.emission_.x;
                     volume.emission_[index * 4U + 1U] = sample.emission_.y;
                     volume.emission_[index * 4U + 2U] = sample.emission_.z;
@@ -1329,6 +1359,9 @@ std::shared_ptr<Texture> createSdfLayerTexture(rhi::Device& device,
     std::vector<std::byte> pixels(volume.layer_.size() * 4U, std::byte{0});
     for (std::size_t i = 0; i < volume.layer_.size(); ++i) {
         pixels[i * 4U] = static_cast<std::byte>(volume.layer_[i]);
+        if (volume.uv_scale_.size() == volume.layer_.size()) {
+            pixels[i * 4U + 1U] = static_cast<std::byte>(volume.uv_scale_[i]);
+        }
         pixels[i * 4U + 3U] = std::byte{0xFF};
     }
     rhi::TextureDesc desc{};

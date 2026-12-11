@@ -31,6 +31,8 @@
   0.5m 线性淡出，set21），消除粒子与不透明几何交界硬边。
 - 纹理：KTX2 Basis 超压缩（ETC1S/UASTC）经 vendored Basis Universal 转码为
   RGBA8（2D 单图，块对齐 padding 裁剪）。
+- 渲染：SDF 反射每实例 UV 缩放（`SdfMeshInstance::uv_scale_`，编码进层纹理
+  G 通道，默认 0.25 = 4m 平铺）。
 - 渲染：SDF 反射材质层上限从文档的 8 放宽到 uint8 实际范围（16 层数组测试）。
 - 渲染：`SceneSdfClipmap::setDevice` 后自动上传体积纹理与 SDF 层索引纹理
   （`volumeTexture()`/`layerTexture()`），可直接接 `setSceneSdf`/
@@ -84,4 +86,4 @@
 - SDK 共享库安装与 `find_package`。
 - `blank`、`first_person`、`2d` 三个模板，支持源码树外构建。
 - 插件 SDK 独立打包。
-- 160 项自动化测试。
+- 161 项自动化测试。

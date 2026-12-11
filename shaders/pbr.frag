@@ -191,12 +191,15 @@ bool sdfSpecularReflection(vec3 origin, vec3 direction, out vec3 color) {
             const vec3 hit_normal = sdfHitNormal(sample_position, direction);
             // 纹理化反射：体素层索引指向 albedo 数组（0 = 无纹理）；三平面采样
             vec3 hit_albedo = sample_value.gba;
-            const int layer_index =
-                int(round(texture(sdf_layer_texture, uv).r * 255.0)) - 1;
+            const vec4 layer_sample = texture(sdf_layer_texture, uv);
+            const int layer_index = int(round(layer_sample.r * 255.0)) - 1;
             if (layer_index >= 0 && layer_index < textureSize(sdf_albedo_array, 0).z) {
                 const vec3 weights =
                     abs(hit_normal) / max(dot(abs(hit_normal), vec3(1.0)), 1e-4);
-                const vec3 world_uv = sample_position * 0.25;
+                // G 通道 = uv_scale * 100（0 = 未构建，回退 0.25 = 4m 平铺）
+                const float uv_scale =
+                    layer_sample.g > 0.001 ? layer_sample.g * 2.55 : 0.25;
+                const vec3 world_uv = sample_position * uv_scale;
                 const float layer_coord = float(layer_index);
                 hit_albedo =
                     texture(sdf_albedo_array, vec3(world_uv.zy, layer_coord)).rgb *

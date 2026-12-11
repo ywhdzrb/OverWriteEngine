@@ -44,6 +44,9 @@ struct SdfVolume {
     // 每体素材质的 albedo 纹理层索引（0 = 无纹理，i+1 = 第 i 层）。
     // 用于光追反射的纹理化颜色采样；与 nearest_ 并行。
     std::vector<std::uint8_t> layer_;
+    // 每体素材质的三平面 UV 缩放编码（= round(clamp(uv_scale,0,2.55)*100)）。
+    // 0 = 未构建（shader 回退默认 0.25），与 layer_ 并行。
+    std::vector<std::uint8_t> uv_scale_;
     // 构建时的实例数量（增量插入/删除用于校验列表长度）
     std::uint32_t instance_count_ = 0;
     // 构建时实际使用的距离钳制上限（体积对角线 = 未钳制）。
@@ -80,6 +83,9 @@ struct SdfMeshInstance {
     // 2D 纹理数组由 Renderer::setSdfReflectionTextures 绑定；体素索引为 uint8，
     // 层数上限 255，实际数组层数由创建方与 GPU 决定。
     std::uint32_t albedo_layer_ = 0;
+    // 反射三平面 UV 缩放（世界坐标乘该值；0.25 = 4m 平铺）。
+    // 上限 2.55（uint8 / 100），0 回退默认 0.25。
+    float uv_scale_ = 0.25f;
 };
 
 // 预处理后的三角形（局部或世界空间；min/max 为三角形 AABB）
@@ -99,6 +105,7 @@ struct SdfPreparedInstance {
     glm::vec3 albedo_{0.0f};
     glm::vec3 emission_{0.0f};
     std::uint32_t albedo_layer_ = 0;
+    float uv_scale_ = 0.25f;
 };
 
 // 实例预处理几何缓存（UE Mesh SDF / card 缓存的 CPU 类比）。
