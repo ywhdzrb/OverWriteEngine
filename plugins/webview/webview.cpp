@@ -484,6 +484,35 @@ void WebView::click(float x, float y) {
     impl_->state_->pending_scripts_.push_back(script);
 }
 
+void WebView::sendKey(std::string_view key, std::string_view code, bool pressed) {
+    const auto valid = [](std::string_view text) {
+        if (text.empty() || text.size() > 32) {
+            return false;
+        }
+        for (char c : text) {
+            const bool ok = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
+                            (c >= '0' && c <= '9') || c == '-' || c == '_' || c == '+' ||
+                            c == ' ';
+            if (!ok) {
+                return false;
+            }
+        }
+        return true;
+    };
+    if (!valid(key) || !valid(code)) {
+        std::lock_guard<std::mutex> lock(runtime().mutex_);
+        impl_->state_->error_ = "sendKey：key/code 只允许 ASCII 标识符";
+        return;
+    }
+    const std::string script =
+        std::string("document.dispatchEvent(new KeyboardEvent('") +
+        (pressed ? "keydown" : "keyup") + "', {key: '" + std::string(key) +
+        "', code: '" + std::string(code) +
+        "', bubbles: true, cancelable: true}))";
+    std::lock_guard<std::mutex> lock(runtime().mutex_);
+    impl_->state_->pending_scripts_.push_back(script);
+}
+
 void WebView::setRefreshInterval(std::uint32_t milliseconds) {
     std::lock_guard<std::mutex> lock(runtime().mutex_);
     impl_->state_->refresh_ms_ = std::clamp(milliseconds, 16U, 5000U);
