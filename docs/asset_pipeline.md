@@ -128,6 +128,20 @@ BC7 由 vendored `bc7enc` 在 CPU 端逐级压缩，完整 mip 链通过 `Textur
 可直接读取 BC7/RGBA8/RGBA16F 的 2D 单层文件与非压缩数组/cube/3D，BC7 与未压缩 2D
 均保留文件 mip 链；`encodeKtx2` 可在离线工具里生成 KTX2。
 
+## 2D 图集打包
+
+`tools/sprite_atlas.py` 把一组 PNG 打成一张图集并输出帧 JSON：
+
+```bash
+python3 tools/sprite_atlas.py idle.png run_0.png run_1.png \
+    --output ui_atlas.png --json ui_atlas.json
+```
+
+依赖 Pillow。布局使用 shelf 算法（保持输入顺序，行宽超出时换行），图集宽高默认向上
+取 2 的幂；JSON 的 frames 包含像素矩形与引擎可直接使用的 `u0/v0/u1/v1`（`v=0` 在
+顶部）。`--padding` 设置间距，`--width` 固定宽度，`--no-pot` 关闭 2 的幂。
+`--self-test` 生成临时图并校验尺寸、帧顺序、颜色与 UV。
+
 ## 运行时调用
 
 自动 LOD 的纯 CPU 实现是 `ow::gfx::generateMeshLods`，可在后台线程里调用：

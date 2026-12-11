@@ -114,4 +114,5 @@
 - 2D：SpriteBatch 多纹理按层排序后相邻同纹理合批，纹理切换拆成多次实例化绘制；
   裁剪为每批一个世界坐标矩形，
   嵌套裁剪用多次 `begin`/`end`；`SpriteAnimation` 提供帧序列采样（循环/单次）；
-  没有图集打包工具（roadmap 2D-B）；UI 控件树、2D 文本与输入路由尚未实现（roadmap UI-A）
+  图集打包见 `tools/sprite_atlas.py`（Pillow，输出 PNG + JSON）；
+  UI 控件树、2D 文本与输入路由尚未实现（roadmap UI-A）

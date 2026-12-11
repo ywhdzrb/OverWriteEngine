@@ -1090,6 +1090,12 @@ if(BUILD_TESTING)
     target_compile_options(test_sprite_animation PRIVATE ${OW_WARNINGS})
     ow_test(test_sprite_animation test_sprite_animation)
 
+    find_program(OW_PYTHON3_EXECUTABLE python3)
+    if(OW_PYTHON3_EXECUTABLE)
+        ow_test(test_sprite_atlas ${OW_PYTHON3_EXECUTABLE}
+            ${CMAKE_CURRENT_SOURCE_DIR}/tools/sprite_atlas.py --self-test)
+    endif()
+
     add_executable(test_cluster_mesh tests/test_cluster_mesh.cpp)
     target_link_libraries(test_cluster_mesh PRIVATE ow_engine)
     target_compile_options(test_cluster_mesh PRIVATE ${OW_WARNINGS})
