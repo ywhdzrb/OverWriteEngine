@@ -15,7 +15,7 @@
 - 场景与资产：实体层级、JSON 场景、OBJ/glTF/FBX、KTX2/BC7、自动 LOD、异步加载与
   热重载、分块流送；glTF 支持内嵌 data URI 的 buffer 与贴图；KTX2 未压缩 2D 保留
   文件 mip 链；KTX2 BC7 2D 数组支持多 mip 与 sampler2DArray 采样；匿名网格/材质、子网格、LOD 链与 create/createSolid/load 纹理（含 KTX2/BC7 原始层级）可内嵌场景 JSON 并在加载后重建；网络快照支持 MTU 分片与乱序重组。
-- 模型：glTF 静态网格导入 morph targets，`Mesh::setMorphWeights` 手动驱动（CPU 重算 + GPU 更新）；骨骼弹簧求解器（`anim::BoneSpring`）用于头发/裙摆/尾巴次级动画。
+- 模型：glTF 静态/蒙皮网格导入 morph targets，`Mesh`/`SkinnedMesh::setMorphWeights` 手动驱动（CPU 重算 + GPU 更新）；骨骼弹簧求解器（`anim::BoneSpring`）用于头发/裙摆/尾巴次级动画。
 - 物理、动画（含骨骼弹簧）、音频、Lua 脚本（含单次分配上限）、网络同步、角色游泳控制（重力缩放/垂直速度）与
   水下查询、2D SpriteBatch（正交相机、图集、层级、旋转、裁剪、多纹理分段绘制）、
   精灵帧动画与图集打包工具。

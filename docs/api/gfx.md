@@ -152,7 +152,7 @@ auto mesh = std::make_shared<ow::gfx::Mesh>(device, vertices, indices, targets);
 mesh->setMorphWeights({0.5f, 1.0f});
 ```
 
-`setMorphWeights` 按 `base + Σ weight × delta` 在 CPU 重算位置/法线并上传 GPU；权重可为任意有限值，缺省目标按 0。当前只支持静态 `Mesh`；蒙皮网格形态键、形态键权重动画与 FBX blend shapes 尚未接入。
+`setMorphWeights` 按 `base + Σ weight × delta` 在 CPU 重算位置/法线并上传 GPU；权重可为任意有限值，缺省目标按 0。静态 `Mesh` 与 `SkinnedMesh` 都支持（蒙皮网格保留每顶点关节/权重）；形态键权重动画与 FBX blend shapes 尚未接入。
 
 ## 材质
 

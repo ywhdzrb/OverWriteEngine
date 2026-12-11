@@ -3,6 +3,7 @@
 #include <ow/gfx/mesh.hpp>
 #include <ow/gfx/mesh_loader.hpp>
 #include <ow/gfx/platform.hpp>
+#include <ow/gfx/skinned_mesh.hpp>
 #include <ow/gfx/window.hpp>
 #include <ow/rhi/rhi.hpp>
 #include <ow/rhi/vulkan.hpp>
@@ -103,6 +104,28 @@ int main() {
               "权重 1 后 GPU 顶点 Y +1");
         check(std::abs(readback[1].position_.y) < 1e-5f, "未受影响的顶点保持");
         check(std::abs(mesh->boundsCenter().y - 0.5f) < 1e-5f, "包围盒随形态键更新");
+
+        // 蒙皮网格形态键：顶点布局不同，但同样 CPU 重算 + GPU 更新
+        std::vector<gfx::SkinnedVertex> skinned(3);
+        for (std::size_t i = 0; i < skinned.size(); ++i) {
+            skinned[i].position_ = vertices[i].position_;
+            skinned[i].normal_ = vertices[i].normal_;
+            skinned[i].uv_ = vertices[i].uv_;
+            skinned[i].color_ = vertices[i].color_;
+            skinned[i].joints_ = glm::uvec4(0);
+            skinned[i].weights_ = glm::vec4(1.0f, 0.0f, 0.0f, 0.0f);
+        }
+        auto skinned_mesh = std::make_shared<gfx::SkinnedMesh>(
+            *device, skinned, indices,
+            std::span<const gfx::MorphTarget>(&target, 1));
+        check(skinned_mesh->morphTargetCount() == 1, "SkinnedMesh 形态键数量");
+        const float skinned_weight = 0.5f;
+        skinned_mesh->setMorphWeights(std::span<const float>(&skinned_weight, 1));
+        std::vector<gfx::SkinnedVertex> skinned_readback(3);
+        skinned_mesh->vertexBuffer().readRange(
+            std::as_writable_bytes(std::span(skinned_readback)), 0);
+        check(std::abs(skinned_readback[0].position_.y - 0.5f) < 1e-5f,
+              "蒙皮网格权重 0.5 后 GPU 顶点 Y +0.5");
         check(device->validationErrorCount() == 0, "无 Vulkan 验证错误");
     } catch (const std::exception& error) {
         std::printf("[FAIL] 形态键 GPU 测试异常：%s\n", error.what());

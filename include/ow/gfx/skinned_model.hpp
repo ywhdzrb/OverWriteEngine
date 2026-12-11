@@ -38,6 +38,7 @@ struct SkinnedVertex {
 struct SkinnedPart {
     std::vector<SkinnedVertex> vertices_;
     std::vector<std::uint32_t> indices_;
+    std::vector<MorphTarget> morphs_;
     ModelMaterial material_;
     // 该网格所属的 skin（SkeletalModel::skins_ 下标）；单 skin 模型恒为 0
     std::uint32_t skin_index_ = 0;

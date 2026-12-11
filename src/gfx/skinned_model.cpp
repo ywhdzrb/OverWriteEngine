@@ -429,6 +429,47 @@ SkeletalModel loadGltfSkeletalModel(std::string_view path) {
                 }
             }
 
+            // 形态键：网格空间增量，跟随 mesh_world（GPU 蒙皮会再应用关节矩阵）
+            for (cgltf_size target_index = 0; target_index < primitive.targets_count;
+                 ++target_index) {
+                const cgltf_morph_target& target = primitive.targets[target_index];
+                const cgltf_accessor* morph_positions = nullptr;
+                const cgltf_accessor* morph_normals = nullptr;
+                for (cgltf_size a = 0; a < target.attributes_count; ++a) {
+                    const cgltf_attribute& attribute = target.attributes[a];
+                    if (attribute.type == cgltf_attribute_type_position &&
+                        attribute.index == 0) {
+                        morph_positions = attribute.data;
+                    } else if (attribute.type == cgltf_attribute_type_normal &&
+                               attribute.index == 0) {
+                        morph_normals = attribute.data;
+                    }
+                }
+                if (morph_positions == nullptr ||
+                    morph_positions->count != positions->count) {
+                    continue;
+                }
+                MorphTarget morph;
+                morph.name_ = std::format("target{}", target_index);
+                morph.position_deltas_.resize(positions->count, glm::vec3(0.0f));
+                morph.normal_deltas_.resize(positions->count, glm::vec3(0.0f));
+                for (cgltf_size i = 0; i < positions->count; ++i) {
+                    float delta[3]{};
+                    cgltf_accessor_read_float(morph_positions, i, delta, 3);
+                    morph.position_deltas_[i] =
+                        glm::mat3(mesh_world) * glm::vec3(delta[0], delta[1], delta[2]);
+                    if (morph_normals != nullptr &&
+                        morph_normals->count == positions->count) {
+                        float normal_delta[3]{};
+                        cgltf_accessor_read_float(morph_normals, i, normal_delta, 3);
+                        morph.normal_deltas_[i] =
+                            normal_matrix *
+                            glm::vec3(normal_delta[0], normal_delta[1], normal_delta[2]);
+                    }
+                }
+                part.morphs_.push_back(std::move(morph));
+            }
+
             if (primitive.indices != nullptr) {
                 part.indices_.resize(primitive.indices->count);
                 for (cgltf_size i = 0; i < primitive.indices->count; ++i) {

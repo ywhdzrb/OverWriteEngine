@@ -8,7 +8,7 @@
   选择骨架/动画；单 skin 兼容主字段）；`.gltf` 的外部 `.bin` 需相对文件目录可访问
   （`.glb` 推荐）。FBX 用 `ufbx`，动画按栈烘焙；Blender 不导出 metallic，彩色粗糙度
   按打包 ORM 处理。glTF 静态网格支持 morph targets（逐顶点位置/法线增量），
-  `Mesh::setMorphWeights` 手动驱动并在 CPU 重算；蒙皮网格形态键、形态键权重动画与
+  `Mesh`/`SkinnedMesh::setMorphWeights` 手动驱动并在 CPU 重算；形态键权重动画与
   FBX blend shapes 未接入
 - 渲染：三种着色模型共用同一套光照与透明管线；天空按方向采样 equirect HDRI，IBL 反射
   全局环境和 cube 探针都用 6 级 GGX 预过滤；CSM 默认覆盖 80m，
