@@ -49,6 +49,9 @@ layout(set = 17, binding = 0) uniform sampler2D emissive_factor_texture;
 layout(set = 18, binding = 0) uniform sampler2D prefiltered_environment_texture;
 // set19：屏幕空间反射（RGB=上一帧反射色，A=命中掩码）
 layout(set = 19, binding = 0) uniform sampler2D ssr_texture;
+// set22/23：纹理化 SDF 反射（体素层索引 + 材质 albedo 数组；0/黑 = 单色回退）
+layout(set = 22, binding = 0) uniform sampler3D sdf_layer_texture;
+layout(set = 23, binding = 0) uniform sampler2DArray sdf_albedo_array;
 // set20：光追太阳阴影遮罩（R=可见度，默认白纹理 = 无阴影）
 layout(set = 20, binding = 0) uniform sampler2D shadow_mask_texture;
 // set8/9/10：地形 splat 三层（与 object.frag 的槽位一致；非地形材质绑白纹理）
@@ -186,12 +189,29 @@ bool sdfSpecularReflection(vec3 origin, vec3 direction, out vec3 color) {
         if (sample_value.r < hit_threshold) {
             // SDF 只存单色 albedo；用命中点梯度法线接收阳光，几何起伏有明暗
             const vec3 hit_normal = sdfHitNormal(sample_position, direction);
+            // 纹理化反射：体素层索引指向 albedo 数组（0 = 无纹理）；三平面采样
+            vec3 hit_albedo = sample_value.gba;
+            const int layer_index =
+                int(round(texture(sdf_layer_texture, uv).r * 255.0)) - 1;
+            if (layer_index >= 0 && layer_index < textureSize(sdf_albedo_array, 0).z) {
+                const vec3 weights =
+                    abs(hit_normal) / max(dot(abs(hit_normal), vec3(1.0)), 1e-4);
+                const vec3 world_uv = sample_position * 0.25;
+                const float layer_coord = float(layer_index);
+                hit_albedo =
+                    texture(sdf_albedo_array, vec3(world_uv.zy, layer_coord)).rgb *
+                        weights.x +
+                    texture(sdf_albedo_array, vec3(world_uv.xz, layer_coord)).rgb *
+                        weights.y +
+                    texture(sdf_albedo_array, vec3(world_uv.xy, layer_coord)).rgb *
+                        weights.z;
+            }
             const float ndotl =
                 max(dot(hit_normal, normalize(frame.sun_direction.xyz)), 0.0);
             const vec3 approximate_light =
                 frame.ambient_color.rgb +
                 frame.sun_color.rgb * frame.sun_direction.w * (0.2 + 0.8 * ndotl);
-            color = sample_value.gba * approximate_light * 0.7;
+            color = hit_albedo * approximate_light * 0.7;
             return true;
         }
         t += clamp(sample_value.r, 0.1, 0.8);

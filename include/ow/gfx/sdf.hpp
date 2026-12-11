@@ -19,12 +19,15 @@
 #include <glm/glm.hpp>
 
 #include "ow/gfx/mesh.hpp"
+#include "ow/rhi/rhi.hpp"
 
 namespace ow::scene {
 class Scene;
 }
 
 namespace ow::gfx {
+
+class Texture;
 
 // SDF 体素数据：RGBA float，R = 世界空间无符号距离，GBA = 表面反照率
 struct SdfVolume {
@@ -38,6 +41,9 @@ struct SdfVolume {
     // 每体素最近实例索引（与 pixels_ 一一对应；0xFFFF = 无实例）。
     // buildSceneSdf 填充；buildMeshSdf 不填充（增量更新需要它）。
     std::vector<std::uint16_t> nearest_;
+    // 每体素材质的 albedo 纹理层索引（0 = 无纹理，i+1 = 第 i 层）。
+    // 用于光追反射的纹理化颜色采样；与 nearest_ 并行。
+    std::vector<std::uint8_t> layer_;
     // 构建时的实例数量（增量插入/删除用于校验列表长度）
     std::uint32_t instance_count_ = 0;
     // 构建时实际使用的距离钳制上限（体积对角线 = 未钳制）。
@@ -70,6 +76,9 @@ struct SdfMeshInstance {
     std::uint64_t id_ = 0;
     // 自发辐射亮度（HDR，线性）。GI 在命中处累加；0 = 不自发光。
     glm::vec3 emission_{0.0f};
+    // 材质 albedo 纹理层索引（0 = 无纹理，用 albedo_ 单色；i+1 = 第 i 层）。
+    // 2D 纹理数组由 Renderer::setSdfAlbedoArray 绑定，最多 8 层。
+    std::uint32_t albedo_layer_ = 0;
 };
 
 // 预处理后的三角形（局部或世界空间；min/max 为三角形 AABB）
@@ -88,6 +97,7 @@ struct SdfPreparedInstance {
     glm::vec3 max_{0.0f};
     glm::vec3 albedo_{0.0f};
     glm::vec3 emission_{0.0f};
+    std::uint32_t albedo_layer_ = 0;
 };
 
 // 实例预处理几何缓存（UE Mesh SDF / card 缓存的 CPU 类比）。
@@ -132,6 +142,11 @@ private:
 // GBA 记录最近实例的 albedo，nearest_ 记录实例索引。
 // max_distance > 0 时距离场钳制到该值（远景体素不做三角形测试，供 AO/GI
 // 有限追踪范围使用）；0 = 体积对角线（不钳制）。
+// 把体积的 layer_ 打包为 Rgba8Unorm 3D 纹理（R = 层索引，GBA 未用），
+// 供 Renderer::setSdfLayerTexture 绑定；无 layer_（旧路径）返回 nullptr。
+[[nodiscard]] std::shared_ptr<Texture> createSdfLayerTexture(
+    rhi::Device& device, const SdfVolume& volume);
+
 [[nodiscard]] SdfVolume buildSceneSdf(std::span<const SdfMeshInstance> instances,
                                       const glm::vec3& bounds_min,
                                       const glm::vec3& bounds_max,

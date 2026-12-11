@@ -1479,6 +1479,11 @@ if(BUILD_TESTING)
     target_compile_options(test_physics_multi_world PRIVATE ${OW_WARNINGS})
     ow_test(test_physics_multi_world test_physics_multi_world)
 
+    add_executable(test_sdf_textured_reflection tests/test_sdf_textured_reflection.cpp)
+    target_link_libraries(test_sdf_textured_reflection PRIVATE ow_engine)
+    target_compile_options(test_sdf_textured_reflection PRIVATE ${OW_WARNINGS})
+    ow_test(test_sdf_textured_reflection test_sdf_textured_reflection)
+
     add_executable(test_vegetation_density tests/test_vegetation_density.cpp)
     target_link_libraries(test_vegetation_density PRIVATE ow_engine)
     target_compile_options(test_vegetation_density PRIVATE ${OW_WARNINGS})

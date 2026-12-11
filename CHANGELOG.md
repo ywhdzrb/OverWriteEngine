@@ -31,6 +31,9 @@
   0.5m 线性淡出，set21），消除粒子与不透明几何交界硬边。
 - 纹理：KTX2 Basis 超压缩（ETC1S/UASTC）经 vendored Basis Universal 转码为
   RGBA8（2D 单图，块对齐 padding 裁剪）。
+- 渲染：纹理化 SDF 反射：`SdfMeshInstance::albedo_layer_` + 体素层索引纹理
+  （`createSdfLayerTexture`）+ `Renderer::setSdfReflectionTextures`，反射命中点
+  三平面采样材质 albedo 数组（最多 8 层，set22/23）。
 - 渲染：`renderVelocity` 支持传入上一帧深度开启深度测试，被遮挡物体不写速度
   （不传时保持旧行为）。
 - 渲染：蒙皮速度关节槽扩到 64..127，与场景/阴影 pass（0..63）完全隔离，
@@ -75,4 +78,4 @@
 - SDK 共享库安装与 `find_package`。
 - `blank`、`first_person`、`2d` 三个模板，支持源码树外构建。
 - 插件 SDK 独立打包。
-- 156 项自动化测试。
+- 157 项自动化测试。

@@ -25,8 +25,10 @@
   虚拟几何阶段 1：
   CPU/GPU 逐簇视锥剔除 + HZB 遮挡 + 间接绘制，没有 cluster 简化（LOD 链解决远景），
   遮挡剔除的读写同步依赖单队列。反射来自全局 IBL 环境、手动捕获的 cube 探针，
-  或 PBR 光滑/金属表面的 SDF 反射（屏幕外也能命中，命中点用梯度法线接收阳光，
-  但只有每实例单色 albedo，没有贴图/UV 细节，屏幕内细节由 SSR 提供；
+  或 PBR 光滑/金属表面的 SDF 反射（屏幕外也能命中，命中点用梯度法线接收阳光；
+  支持材质 albedo 纹理数组三平面采样（`albedo_layer_` + `setSdfReflectionTextures`），
+  但 layer 纹理需手动上传（clipmap/流送不自动生成），世界坐标固定 4m 平铺、
+  没有每实例 UV 缩放与法线贴图，层数上限 8；屏幕内细节仍由 SSR 提供；
   粗糙度越高越依赖 IBL）；另有屏幕空间 SSR
   （上一帧、只有不透明物体进入深度，屏幕内命中；相机移动有轻微错位；
   miss 回退 IBL/SDF，显式 cube 探针优先），动态场景的探针需要重新捕获。
@@ -65,7 +67,7 @@
   快照实体上限 1488（一包不超过 IPv4 UDP 65507 字节）；提供
   `net::fragmentMessage` / `FragmentReassembler` 做 MTU 分片与乱序重组
   （重复/冲突/缺片处理，不做自动重传，可靠性由传输层负责），Linux/POSIX 实现。
-- GI：SDF 是场景网格的近似表示，只记录单色 albedo；alpha cutoff/BLEND 材质（树叶、玻璃）
+- GI：SDF 是场景网格的近似表示，体素存单色 albedo 与可选材质层索引；alpha cutoff/BLEND 材质（树叶、玻璃）
   不进入 SDF，避免树冠被体素化成实心球；软光追是有限步进，不是精确路径追踪；
   clipmap 跟随相机，相机瞬移会导致历史权重快速复位（视觉上短暂变亮）。世界 GI 缓存固定
   默认 128×64×128m、64³（`setWorldGiBounds` 可配范围与 16..128 分辨率），

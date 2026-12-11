@@ -360,7 +360,7 @@ ssr.setCurrentView(camera);  // 记录本帧 VP，供下一帧 SSR 使用
 ```
 
 限制：反射来自上一帧，相机移动时有轻微错位；只有屏幕内命中的数据，
-miss 时 alpha=0 回退 IBL/SDF 反射；仅 PBR 材质采样；显式 cube 探针优先。
+miss 时 alpha=0 回退 IBL/SDF 反射；仅 PBR 材质采样；显式 cube 探针优先。SDF 反射支持纹理化：`SdfMeshInstance::albedo_layer_` 指定材质 albedo 数组层（1..8），`createSdfLayerTexture` 把体素层索引上传为 3D 纹理，`Renderer::setSdfReflectionTextures(layer, albedo_array)` 绑定后反射命中点按梯度法线做三平面采样（世界坐标 4m 平铺）；层 0/默认纹理回退单色 albedo。
 `resolve()` 用上一帧 VP 采样上一帧颜色/深度，之后必须用本帧相机调用
 `setCurrentView()` 记录下一帧 VP。offscreen_demo 已接入。
 

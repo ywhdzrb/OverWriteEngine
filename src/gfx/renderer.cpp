@@ -166,6 +166,34 @@ Renderer::Renderer(rhi::Device& device, std::string_view shader_dir,
         default_sdf_texture_ = std::make_shared<Texture>(device_.createTexture(desc));
         sdf_texture_ = default_sdf_texture_;
     }
+    {
+        // 默认 SDF 层索引：1x1x1 Rgba8，R=0（无纹理，回退单色 albedo）
+        rhi::TextureDesc desc{};
+        desc.size_ = {1, 1};
+        desc.format_ = rhi::TextureFormat::Rgba8Unorm;
+        const std::array<std::byte, 4> zero{std::byte{0}, std::byte{0}, std::byte{0},
+                                            std::byte{0xFF}};
+        desc.pixels_ = std::as_bytes(std::span(zero));
+        desc.volume_ = true;
+        desc.depth_ = 1;
+        desc.generateMipmaps_ = false;
+        default_sdf_layer_texture_ =
+            std::make_shared<Texture>(device_.createTexture(desc));
+        sdf_layer_texture_ = default_sdf_layer_texture_;
+        // 默认 albedo 数组：1x1 两层黑（layers=2 才能创建 2D array view）
+        rhi::TextureDesc array_desc{};
+        array_desc.size_ = {1, 1};
+        array_desc.format_ = rhi::TextureFormat::Rgba8Unorm;
+        const std::array<std::byte, 8> black{std::byte{0}, std::byte{0}, std::byte{0},
+                                             std::byte{0xFF}, std::byte{0}, std::byte{0},
+                                             std::byte{0}, std::byte{0xFF}};
+        array_desc.pixels_ = std::as_bytes(std::span(black));
+        array_desc.layers_ = 2;
+        array_desc.generateMipmaps_ = false;
+        default_sdf_albedo_array_ =
+            std::make_shared<Texture>(device_.createTexture(array_desc));
+        sdf_albedo_array_ = default_sdf_albedo_array_;
+    }
     default_material_.albedo_ = white_texture_;
     default_material_.normal_ = normal_texture_;
     default_material_.metallic_roughness_ = orm_texture_;
@@ -2239,6 +2267,9 @@ void Renderer::bindMaterialTextures(rhi::CommandList& commands, const Material& 
     commands.bindTexture(
         shadow_mask_texture_ != nullptr ? *shadow_mask_texture_ : white_texture_->rhiTexture(),
         rhi::TextureSlot::ShadowMask);
+    commands.bindTexture(sdf_layer_texture_->rhiTexture(), rhi::TextureSlot::SdfLayer);
+    commands.bindTexture(sdf_albedo_array_->rhiTexture(),
+                         rhi::TextureSlot::SdfAlbedoArray);
     if (material.emissive_ != nullptr) {
         commands.bindTexture(material.emissive_->rhiTexture(), rhi::TextureSlot::Emissive);
     } else if (material.emission_ != glm::vec3(0.0f)) {

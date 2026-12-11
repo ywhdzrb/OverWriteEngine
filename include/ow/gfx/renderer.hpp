@@ -258,6 +258,15 @@ public:
     void setShadowMaskTexture(rhi::Texture* texture) noexcept {
         shadow_mask_texture_ = texture;
     }
+    // 纹理化 SDF 反射材质：layer 为 createSdfLayerTexture 生成的 3D 纹理，
+    // array 为 RGBA8 2D 数组（层 i 对应体素层 i+1）；空 = 回退单色 albedo。
+    void setSdfReflectionTextures(std::shared_ptr<Texture> layer,
+                                  std::shared_ptr<Texture> albedo_array) {
+        sdf_layer_texture_ =
+            layer != nullptr ? std::move(layer) : default_sdf_layer_texture_;
+        sdf_albedo_array_ =
+            albedo_array != nullptr ? std::move(albedo_array) : default_sdf_albedo_array_;
+    }
     // 世界空间 GI 缓存（GiPass::worldGiTexture）+ 世界包围盒；材质着色采样
     void setWorldGi(std::shared_ptr<Texture> texture, const glm::vec3& bounds_min,
                     const glm::vec3& bounds_size);
@@ -502,6 +511,11 @@ private:
     bool cluster_hzb_ready_ = false;
     std::shared_ptr<Texture> sdf_texture_;          // 当前场景 SDF
     std::shared_ptr<Texture> default_sdf_texture_;  // 1x1x1 远距离（无遮蔽）
+    // 纹理化 SDF 反射：体素层索引 3D 纹理 + 材质 albedo 2D 数组（最多 8 层）
+    std::shared_ptr<Texture> sdf_layer_texture_;
+    std::shared_ptr<Texture> sdf_albedo_array_;
+    std::shared_ptr<Texture> default_sdf_layer_texture_;
+    std::shared_ptr<Texture> default_sdf_albedo_array_;
     glm::vec3 sdf_bounds_min_{0.0f};
     glm::vec3 sdf_bounds_size_{1.0f};
     rhi::Texture* gi_texture_ = nullptr;
