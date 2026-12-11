@@ -22,15 +22,27 @@
 
 namespace ow::gfx {
 Mesh::Mesh(rhi::Device& device, std::span<const Vertex> vertices,
-           std::span<const std::uint32_t> indices, bool dynamic) {
+           std::span<const std::uint32_t> indices, bool dynamic)
+    : Mesh(device, vertices, indices, std::span<const MorphTarget>{}, dynamic) {}
+
+Mesh::Mesh(rhi::Device& device, std::span<const Vertex> vertices,
+           std::span<const std::uint32_t> indices,
+           std::span<const MorphTarget> morph_targets, bool dynamic) {
     if (vertices.empty() || indices.empty()) {
         throw std::runtime_error("网格数据不能为空");
     }
-
+    for (const MorphTarget& target : morph_targets) {
+        if (target.position_deltas_.size() != vertices.size() ||
+            (!target.normal_deltas_.empty() &&
+             target.normal_deltas_.size() != vertices.size())) {
+            throw std::runtime_error("形态键增量数量与顶点数不一致");
+        }
+    }
+    const bool morph_dynamic = !morph_targets.empty();
     rhi::BufferDesc vertex_desc{};
     vertex_desc.usage_ = rhi::BufferUsage::Vertex;
     vertex_desc.data_ = std::as_bytes(vertices);
-    vertex_desc.dynamic_ = dynamic;
+    vertex_desc.dynamic_ = dynamic || morph_dynamic;
     vertex_buffer_ = device.createBuffer(vertex_desc);
 
     rhi::BufferDesc index_desc{};
@@ -43,14 +55,20 @@ Mesh::Mesh(rhi::Device& device, std::span<const Vertex> vertices,
     vertex_count_ = static_cast<std::uint32_t>(vertices.size());
     vertex_capacity_ = vertex_count_;
     index_capacity_ = index_count_;
-    dynamic_ = dynamic;
+    dynamic_ = dynamic || morph_dynamic;
     // CPU 副本：SDF/导航等 CPU 处理需要与 GPU 一致的几何
     cpu_vertices_.assign(vertices.begin(), vertices.end());
     cpu_indices_.assign(indices.begin(), indices.end());
+    if (morph_dynamic) {
+        base_vertices_ = cpu_vertices_;
+        morph_targets_.assign(morph_targets.begin(), morph_targets.end());
+        morph_weights_.assign(morph_targets_.size(), 0.0f);
+    }
     ++revision_;
     recomputeBounds(vertices);
-    OW_LOG_INFO("网格已上传：{} 顶点，{} 索引{}", vertices.size(), indices.size(),
-                dynamic ? "（动态）" : "");
+    OW_LOG_INFO("网格已上传：{} 顶点，{} 索引{}{}", vertices.size(), indices.size(),
+                dynamic ? "（动态）" : "",
+                morph_dynamic ? "（形态键）" : "");
 }
 
 Mesh::~Mesh() = default;
@@ -246,7 +264,7 @@ std::shared_ptr<Mesh> Mesh::loadObj(rhi::Device& device, std::string_view path) 
 
 std::shared_ptr<Mesh> Mesh::load(rhi::Device& device, std::string_view path) {
     MeshData data = loadMeshData(path);
-    return std::make_shared<Mesh>(device, data.vertices_, data.indices_);
+    return std::make_shared<Mesh>(device, data.vertices_, data.indices_, data.morphs_);
 }
 
 rhi::Buffer& Mesh::vertexBuffer() noexcept {
@@ -278,6 +296,43 @@ void Mesh::updateVertices(std::span<const Vertex> vertices) {
     std::copy(vertices.begin(), vertices.end(), cpu_vertices_.begin());
     ++revision_;
     recomputeBounds(vertices);
+}
+
+void Mesh::setMorphWeights(std::span<const float> weights) {
+    if (morph_targets_.empty()) {
+        throw std::runtime_error("网格没有形态键");
+    }
+    if (weights.size() > morph_targets_.size()) {
+        throw std::runtime_error("形态键权重数量超过目标数");
+    }
+    for (float weight : weights) {
+        if (!std::isfinite(weight)) {
+            throw std::runtime_error("形态键权重必须是有限值");
+        }
+    }
+    morph_weights_.assign(morph_targets_.size(), 0.0f);
+    std::copy(weights.begin(), weights.end(), morph_weights_.begin());
+
+    std::vector<Vertex> deformed = base_vertices_;
+    for (std::size_t target = 0; target < morph_targets_.size(); ++target) {
+        const float weight = morph_weights_[target];
+        if (weight == 0.0f) {
+            continue;
+        }
+        const MorphTarget& morph = morph_targets_[target];
+        for (std::size_t i = 0; i < deformed.size(); ++i) {
+            deformed[i].position_ += morph.position_deltas_[i] * weight;
+            if (!morph.normal_deltas_.empty()) {
+                deformed[i].normal_ += morph.normal_deltas_[i] * weight;
+            }
+        }
+    }
+    for (Vertex& vertex : deformed) {
+        if (glm::length(vertex.normal_) > 1e-6f) {
+            vertex.normal_ = glm::normalize(vertex.normal_);
+        }
+    }
+    updateVertices(deformed);
 }
 
 std::shared_ptr<Mesh> Mesh::createDynamicGeometry(rhi::Device& device,

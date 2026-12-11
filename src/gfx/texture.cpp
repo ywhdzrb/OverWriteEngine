@@ -168,6 +168,14 @@ Texture::Texture(std::unique_ptr<rhi::Texture> texture, CpuImage cpu_image)
     }
 }
 
+Texture::Texture(std::unique_ptr<rhi::Texture> texture,
+                 std::shared_ptr<const Ktx2Image> ktx2_image)
+    : texture_(std::move(texture)), ktx2_image_(std::move(ktx2_image)) {
+    if (texture_ == nullptr) {
+        throw std::runtime_error("纹理包装不能接收空 RHI 纹理");
+    }
+}
+
 Texture::~Texture() = default;
 
 std::shared_ptr<Texture> Texture::load(rhi::Device& device, std::string_view path, bool srgb,
@@ -201,93 +209,7 @@ std::shared_ptr<Texture> Texture::load(rhi::Device& device, std::string_view pat
             throw std::runtime_error(
                 std::format("KTX2 解码失败：{}（格式不支持或文件损坏）", path));
         }
-        rhi::TextureDesc desc{};
-        desc.size_ = {image->width_, image->height_};
-        desc.format_ = image->format_;
-        desc.anisotropy_ = 8.0f;
-        const bool compressed = image->format_ == rhi::TextureFormat::Bc7Unorm ||
-                                image->format_ == rhi::TextureFormat::Bc7Srgb;
-        if (image->cube_) {
-            desc.cube_ = true;
-            if (compressed) {
-                // BC7 cube：每级数据六面连续，直接走 mips_ 上传
-                desc.mips_.reserve(image->levels_.size());
-                for (const Ktx2Level& level : image->levels_) {
-                    rhi::TextureMipData mip;
-                    mip.size_ = {level.width_, level.height_};
-                    mip.pixels_ = std::span<const std::byte>(level.data_.data(),
-                                                             level.data_.size());
-                    desc.mips_.push_back(mip);
-                }
-            } else {
-                // 未压缩 cube 只取 level 0（RHI cube 不支持 mip 链），六面数据连续
-                desc.pixels_ = std::span<const std::byte>(image->levels_[0].data_.data(),
-                                                          image->levels_[0].data_.size());
-                desc.generateMipmaps_ = false;
-            }
-        } else if (image->volume_) {
-            desc.volume_ = true;
-            desc.depth_ = image->depth_;
-            if (compressed) {
-                // BC7 3D：每级 depth 层连续，走 mips_ 上传
-                desc.mips_.reserve(image->levels_.size());
-                for (const Ktx2Level& level : image->levels_) {
-                    rhi::TextureMipData mip;
-                    mip.size_ = {level.width_, level.height_};
-                    mip.pixels_ = std::span<const std::byte>(level.data_.data(),
-                                                             level.data_.size());
-                    desc.mips_.push_back(mip);
-                }
-            } else {
-                // 未压缩 3D 只取 level 0
-                desc.pixels_ = std::span<const std::byte>(image->levels_[0].data_.data(),
-                                                          image->levels_[0].data_.size());
-                desc.generateMipmaps_ = false;
-            }
-        } else if (image->layers_ > 1U) {
-            // 2D 数组：保留 mip 链，每级 layers 层数据连续
-            desc.layers_ = image->layers_;
-            desc.mips_.reserve(image->levels_.size());
-            for (const Ktx2Level& level : image->levels_) {
-                rhi::TextureMipData mip;
-                mip.size_ = {level.width_, level.height_};
-                mip.pixels_ = std::span<const std::byte>(level.data_.data(),
-                                                         level.data_.size());
-                desc.mips_.push_back(mip);
-            }
-            desc.generateMipmaps_ = false;
-        } else if (compressed) {
-            desc.mips_.reserve(image->levels_.size());
-            for (const Ktx2Level& level : image->levels_) {
-                rhi::TextureMipData mip;
-                mip.size_ = {level.width_, level.height_};
-                mip.pixels_ = std::span<const std::byte>(level.data_.data(),
-                                                         level.data_.size());
-                desc.mips_.push_back(mip);
-            }
-            desc.generateMipmaps_ = false;
-        } else {
-            if (image->levels_.size() > 1U) {
-                // 未压缩 2D：保留文件 mip 链，不再由 GPU 重新生成
-                desc.mips_.reserve(image->levels_.size());
-                for (const Ktx2Level& level : image->levels_) {
-                    rhi::TextureMipData mip;
-                    mip.size_ = {level.width_, level.height_};
-                    mip.pixels_ = std::span<const std::byte>(level.data_.data(),
-                                                             level.data_.size());
-                    desc.mips_.push_back(mip);
-                }
-                desc.generateMipmaps_ = false;
-            } else {
-                desc.pixels_ = std::span<const std::byte>(image->levels_[0].data_.data(),
-                                                          image->levels_[0].data_.size());
-                desc.generateMipmaps_ = true;
-            }
-        }
-        OW_LOG_INFO("KTX2 纹理已加载：{}（{}x{}，{} 级{}{}）", path, image->width_,
-                    image->height_, image->levels_.size(),
-                    image->cube_ ? "，cube" : "", image->volume_ ? "，3D" : "");
-        return std::make_shared<Texture>(device.createTexture(desc));
+        return createFromKtx2(device, std::make_shared<Ktx2Image>(std::move(*image)));
     }
 
     const std::shared_ptr<ModelImage> image = loadImageFile(path, normal_map);
@@ -298,6 +220,98 @@ std::shared_ptr<Texture> Texture::load(rhi::Device& device, std::string_view pat
     OW_LOG_INFO("纹理已加载：{}（{}x{}，{}）", path, image->width_, image->height_,
                 image->format_ == ModelImageFormat::Rgba16Float ? "RGBA16F" : "RGBA8");
     return createTextureFromImage(device, *image, srgb);
+}
+
+std::shared_ptr<Texture> Texture::createFromKtx2(rhi::Device& device,
+                                                   std::shared_ptr<const Ktx2Image> image) {
+    if (image == nullptr) {
+        throw std::runtime_error("KTX2 原始数据为空");
+    }
+    const Ktx2Image& ktx = *image;
+        rhi::TextureDesc desc{};
+        desc.size_ = {ktx.width_, ktx.height_};
+        desc.format_ = ktx.format_;
+        desc.anisotropy_ = 8.0f;
+        const bool compressed = ktx.format_ == rhi::TextureFormat::Bc7Unorm ||
+                                ktx.format_ == rhi::TextureFormat::Bc7Srgb;
+        if (ktx.cube_) {
+            desc.cube_ = true;
+            if (compressed) {
+                // BC7 cube：每级数据六面连续，直接走 mips_ 上传
+                desc.mips_.reserve(ktx.levels_.size());
+                for (const Ktx2Level& level : ktx.levels_) {
+                    rhi::TextureMipData mip;
+                    mip.size_ = {level.width_, level.height_};
+                    mip.pixels_ = std::span<const std::byte>(level.data_.data(),
+                                                             level.data_.size());
+                    desc.mips_.push_back(mip);
+                }
+            } else {
+                // 未压缩 cube 只取 level 0（RHI cube 不支持 mip 链），六面数据连续
+                desc.pixels_ = std::span<const std::byte>(ktx.levels_[0].data_.data(),
+                                                          ktx.levels_[0].data_.size());
+                desc.generateMipmaps_ = false;
+            }
+        } else if (ktx.volume_) {
+            desc.volume_ = true;
+            desc.depth_ = ktx.depth_;
+            if (compressed) {
+                // BC7 3D：每级 depth 层连续，走 mips_ 上传
+                desc.mips_.reserve(ktx.levels_.size());
+                for (const Ktx2Level& level : ktx.levels_) {
+                    rhi::TextureMipData mip;
+                    mip.size_ = {level.width_, level.height_};
+                    mip.pixels_ = std::span<const std::byte>(level.data_.data(),
+                                                             level.data_.size());
+                    desc.mips_.push_back(mip);
+                }
+            } else {
+                // 未压缩 3D 只取 level 0
+                desc.pixels_ = std::span<const std::byte>(ktx.levels_[0].data_.data(),
+                                                          ktx.levels_[0].data_.size());
+                desc.generateMipmaps_ = false;
+            }
+        } else if (ktx.layers_ > 1U) {
+            // 2D 数组：保留 mip 链，每级 layers 层数据连续
+            desc.layers_ = ktx.layers_;
+            desc.mips_.reserve(ktx.levels_.size());
+            for (const Ktx2Level& level : ktx.levels_) {
+                rhi::TextureMipData mip;
+                mip.size_ = {level.width_, level.height_};
+                mip.pixels_ = std::span<const std::byte>(level.data_.data(),
+                                                         level.data_.size());
+                desc.mips_.push_back(mip);
+            }
+            desc.generateMipmaps_ = false;
+        } else if (compressed) {
+            desc.mips_.reserve(ktx.levels_.size());
+            for (const Ktx2Level& level : ktx.levels_) {
+                rhi::TextureMipData mip;
+                mip.size_ = {level.width_, level.height_};
+                mip.pixels_ = std::span<const std::byte>(level.data_.data(),
+                                                         level.data_.size());
+                desc.mips_.push_back(mip);
+            }
+            desc.generateMipmaps_ = false;
+        } else {
+            if (ktx.levels_.size() > 1U) {
+                // 未压缩 2D：保留文件 mip 链，不再由 GPU 重新生成
+                desc.mips_.reserve(ktx.levels_.size());
+                for (const Ktx2Level& level : ktx.levels_) {
+                    rhi::TextureMipData mip;
+                    mip.size_ = {level.width_, level.height_};
+                    mip.pixels_ = std::span<const std::byte>(level.data_.data(),
+                                                             level.data_.size());
+                    desc.mips_.push_back(mip);
+                }
+                desc.generateMipmaps_ = false;
+            } else {
+                desc.pixels_ = std::span<const std::byte>(ktx.levels_[0].data_.data(),
+                                                          ktx.levels_[0].data_.size());
+                desc.generateMipmaps_ = true;
+            }
+        }
+        return std::make_shared<Texture>(device.createTexture(desc), std::move(image));
 }
 
 std::shared_ptr<Texture> Texture::createSolid(rhi::Device& device, const glm::vec4& color,

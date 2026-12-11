@@ -60,6 +60,26 @@ entity->transform().position_ += delta.translation_;
 
 循环剪辑跨回绕时增量按首尾分段计算，保证位移连续。采样后要记得把姿态里的根骨骼平移归零，否则骨骼和实体会双倍移动。
 
+## 骨骼弹簧
+
+头文件：`ow/anim/bone_spring.hpp`。在 Animator 写入 Pose 后、`computeSkinningMatrices` 前调用：
+
+```cpp
+ow::anim::SpringBoneDesc hair;
+hair.bone_ = "hair_01";
+hair.stiffness_ = 25.0f;
+hair.damping_ = 6.0f;
+ow::anim::BoneSpring spring(skeleton, std::span(&hair, 1));
+
+// 每帧
+spring.update(skeleton, pose, delta_seconds);
+```
+
+弹簧骨骼必须是带父骨骼、静止段长非零的关节。目标位置取父骨骼当前变换下的静止段位置；
+世界重力与弹簧-阻尼积分后约束回静止段长，写回骨骼局部平移，旋转保持动画值。
+适合头发、裙摆、尾巴这类关节位置摆动链。传送、切换动画或大幅瞬移后调用
+`reset()`，避免残留速度。
+
 ## 骨骼模型与蒙皮
 
 头文件：`ow/gfx/skinned_model.hpp`、`ow/gfx/skinned_mesh.hpp`

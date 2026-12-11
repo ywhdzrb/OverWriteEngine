@@ -2,8 +2,7 @@
 // 所有权：共享指针——网格/材质生命周期独立于实体，同一资源可被任意多个实体复用。
 // 序列化：优先保存资产名（asset_name_/material_name_）；没有资产名的匿名网格/材质
 //         内嵌几何与常用材质参数，加载后由带 Device 的 resolveSceneAssets 重建。
-//         基础网格、材质、子网格、LOD 链与 create/createSolid 纹理可内嵌；
-//         KTX2/BC7 纹理没有 CPU 像素、仍需资产名；load 的 PNG/JPG/EXR 可内嵌。
+//         基础网格、材质、子网格、LOD 链与纹理可内嵌；KTX2/BC7 保留原始层级。
 
 #pragma once
 
@@ -77,6 +76,8 @@ struct MeshComponent final : scene::Component {
         bool srgb_ = true;
         rhi::TextureFormat format_ = rhi::TextureFormat::Rgba8Unorm;
         std::vector<std::byte> pixels_;
+        // KTX2 原始层级（BC7 等无 CPU RGBA 的纹理）
+        std::shared_ptr<const Ktx2Image> ktx2_;
     };
     struct EmbeddedSubmesh {
         EmbeddedSurface base_;

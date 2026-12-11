@@ -411,6 +411,8 @@ std::vector<SubMeshData> loadGltfParts(std::string_view path) {
 
         const cgltf_size count = positions->count;
         part.geometry_.vertices_.reserve(count);
+        std::vector<glm::mat4> final_matrices;
+        final_matrices.reserve(count);
         for (cgltf_size i = 0; i < count; ++i) {
             float position[3]{};
             float normal[3]{};
@@ -464,6 +466,47 @@ std::vector<SubMeshData> loadGltfParts(std::string_view path) {
             vertex.uv_ = {uv[0], uv[1]};  // glTF UV 原点在左上，与引擎约定一致
             vertex.color_ = glm::vec3(color[0], color[1], color[2]);
             part.geometry_.vertices_.push_back(vertex);
+            final_matrices.push_back(final_matrix);
+        }
+
+        // 形态键：逐顶点位置/法线增量，按与顶点相同的世界/蒙皮矩阵变换
+        for (cgltf_size target_index = 0; target_index < primitive.targets_count;
+             ++target_index) {
+            const cgltf_morph_target& target = primitive.targets[target_index];
+            const cgltf_accessor* morph_positions = nullptr;
+            const cgltf_accessor* morph_normals = nullptr;
+            for (cgltf_size a = 0; a < target.attributes_count; ++a) {
+                const cgltf_attribute& attribute = target.attributes[a];
+                if (attribute.type == cgltf_attribute_type_position &&
+                    attribute.index == 0) {
+                    morph_positions = attribute.data;
+                } else if (attribute.type == cgltf_attribute_type_normal &&
+                           attribute.index == 0) {
+                    morph_normals = attribute.data;
+                }
+            }
+            if (morph_positions == nullptr ||
+                morph_positions->count != count) {
+                continue;
+            }
+            MorphTarget morph;
+            morph.name_ = std::format("target{}", target_index);
+            morph.position_deltas_.resize(count, glm::vec3(0.0f));
+            morph.normal_deltas_.resize(count, glm::vec3(0.0f));
+            for (cgltf_size i = 0; i < count; ++i) {
+                float delta[3]{};
+                cgltf_accessor_read_float(morph_positions, i, delta, 3);
+                morph.position_deltas_[i] = glm::vec3(
+                    final_matrices[i] * glm::vec4(delta[0], delta[1], delta[2], 0.0f));
+                if (morph_normals != nullptr && morph_normals->count == count) {
+                    float normal_delta[3]{};
+                    cgltf_accessor_read_float(morph_normals, i, normal_delta, 3);
+                    morph.normal_deltas_[i] = glm::mat3(final_matrices[i]) *
+                                              glm::vec3(normal_delta[0], normal_delta[1],
+                                                        normal_delta[2]);
+                }
+            }
+            part.geometry_.morphs_.push_back(std::move(morph));
         }
 
         if (primitive.indices != nullptr) {
@@ -519,6 +562,14 @@ std::vector<SubMeshData> loadGltfParts(std::string_view path) {
 MeshData loadGltfData(std::string_view path) {
     const std::vector<SubMeshData> parts = loadGltfParts(path);
     MeshData merged;
+    std::size_t morph_count = 0;
+    for (const SubMeshData& part : parts) {
+        morph_count = std::max(morph_count, part.geometry_.morphs_.size());
+    }
+    merged.morphs_.resize(morph_count);
+    for (std::size_t target = 0; target < morph_count; ++target) {
+        merged.morphs_[target].name_ = std::format("target{}", target);
+    }
     for (const SubMeshData& part : parts) {
         const auto base = static_cast<std::uint32_t>(merged.vertices_.size());
         merged.vertices_.insert(merged.vertices_.end(), part.geometry_.vertices_.begin(),
@@ -526,6 +577,36 @@ MeshData loadGltfData(std::string_view path) {
         merged.indices_.reserve(merged.indices_.size() + part.geometry_.indices_.size());
         for (const std::uint32_t index : part.geometry_.indices_) {
             merged.indices_.push_back(base + index);
+        }
+        for (std::size_t target = 0; target < morph_count; ++target) {
+            MorphTarget& merged_target = merged.morphs_[target];
+            const std::size_t part_vertex_count = part.geometry_.vertices_.size();
+            if (target < part.geometry_.morphs_.size() &&
+                part.geometry_.morphs_[target].position_deltas_.size() ==
+                    part_vertex_count) {
+                const MorphTarget& part_target = part.geometry_.morphs_[target];
+                merged_target.position_deltas_.insert(
+                    merged_target.position_deltas_.end(),
+                    part_target.position_deltas_.begin(),
+                    part_target.position_deltas_.end());
+                if (part_target.normal_deltas_.size() == part_vertex_count) {
+                    merged_target.normal_deltas_.insert(
+                        merged_target.normal_deltas_.end(),
+                        part_target.normal_deltas_.begin(),
+                        part_target.normal_deltas_.end());
+                } else {
+                    merged_target.normal_deltas_.insert(
+                        merged_target.normal_deltas_.end(), part_vertex_count,
+                        glm::vec3(0.0f));
+                }
+            } else {
+                merged_target.position_deltas_.insert(
+                    merged_target.position_deltas_.end(), part_vertex_count,
+                    glm::vec3(0.0f));
+                merged_target.normal_deltas_.insert(
+                    merged_target.normal_deltas_.end(), part_vertex_count,
+                    glm::vec3(0.0f));
+            }
         }
     }
     validate(merged, path);

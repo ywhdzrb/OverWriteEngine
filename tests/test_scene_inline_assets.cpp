@@ -2,6 +2,7 @@
 // 加载后用带 Device 的 resolveSceneAssets 重建，并可再次保存。
 
 #include <ow/asset/asset_manager.hpp>
+#include <ow/gfx/ktx2.hpp>
 #include <ow/gfx/mesh_component.hpp>
 #include <ow/gfx/texture.hpp>
 #include <ow/gfx/platform.hpp>
@@ -11,13 +12,20 @@
 #include <ow/scene/scene.hpp>
 #include <ow/scene/serialize.hpp>
 
+#include "bc7enc.h"
+
+#include <array>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
+#include <filesystem>
+#include <fstream>
 #include <memory>
 #include <string>
 #include <vector>
+
+#include <unistd.h>
 
 namespace {
 
@@ -222,6 +230,64 @@ int main() {
             }
         });
         check(texture_rebuilt, "加载纹理重建并保留 CPU 像素");
+
+        // KTX2 BC7 匿名纹理：保存原始层级，resolve 用原格式重建
+        bc7enc_compress_block_init();
+        std::array<unsigned char, 64> rgba{};
+        for (std::size_t i = 0; i < 16; ++i) {
+            rgba[i * 4 + 0] = 255;
+            rgba[i * 4 + 3] = 255;
+        }
+        bc7enc_compress_block_params params{};
+        bc7enc_compress_block_params_init(&params);
+        std::array<std::byte, 16> block{};
+        (void)bc7enc_compress_block(block.data(), rgba.data(), &params);
+        gfx::Ktx2Image ktx2;
+        ktx2.format_ = rhi::TextureFormat::Bc7Unorm;
+        ktx2.width_ = 4;
+        ktx2.height_ = 4;
+        gfx::Ktx2Level ktx2_level;
+        ktx2_level.width_ = 4;
+        ktx2_level.height_ = 4;
+        ktx2_level.data_.assign(block.begin(), block.end());
+        ktx2.levels_.push_back(std::move(ktx2_level));
+        const std::filesystem::path ktx2_path =
+            std::filesystem::temp_directory_path() /
+            ("ow_inline_" + std::to_string(::getpid()) + ".ktx2");
+        {
+            const std::vector<std::byte> bytes = gfx::encodeKtx2(ktx2);
+            std::ofstream stream(ktx2_path, std::ios::binary | std::ios::trunc);
+            stream.write(reinterpret_cast<const char*>(bytes.data()),
+                         static_cast<std::streamsize>(bytes.size()));
+        }
+        auto ktx2_material = std::make_shared<gfx::Material>();
+        ktx2_material->albedo_ = gfx::Texture::load(*device, ktx2_path.string());
+        scene::Scene ktx2_scene;
+        const auto ktx2_entity = ktx2_scene.createEntity();
+        ktx2_scene.getEntity(ktx2_entity)
+            ->add<gfx::MeshComponent>(sub_mesh, ktx2_material);
+        const std::string ktx2_json = scene::saveScene(ktx2_scene);
+        check(ktx2_json.find("\"ktx2\"") != std::string::npos,
+              "KTX2 纹理写入原始层级");
+        scene::Scene ktx2_loaded;
+        scene::loadScene(ktx2_loaded, ktx2_json);
+        asset::AssetManager ktx2_assets;
+        gfx::resolveSceneAssets(ktx2_loaded, ktx2_assets, *device);
+        bool ktx2_rebuilt = false;
+        ktx2_loaded.forEachEntity([&](life::Handle<scene::Entity>, scene::Entity& node) {
+            const auto* component = node.get<gfx::MeshComponent>();
+            if (component != nullptr && component->material_ != nullptr &&
+                component->material_->albedo_ != nullptr &&
+                component->material_->albedo_->encodedKtx2() != nullptr &&
+                component->material_->albedo_->encodedKtx2()->format_ ==
+                    rhi::TextureFormat::Bc7Unorm &&
+                component->material_->albedo_->encodedKtx2()->levels_.size() == 1 &&
+                component->material_->albedo_->size().width_ == 4) {
+                ktx2_rebuilt = true;
+            }
+        });
+        check(ktx2_rebuilt, "KTX2 BC7 纹理重建并保留原始格式");
+        std::filesystem::remove(ktx2_path);
         check(device->validationErrorCount() == 0, "无 Vulkan 验证错误");
 
         if (g_failures == 0) {

@@ -7,7 +7,9 @@
   data URI 贴图）；glTF 支持多 skin（`SkeletalModel::skins_`，组件 `skin_index_`
   选择骨架/动画；单 skin 兼容主字段）；`.gltf` 的外部 `.bin` 需相对文件目录可访问
   （`.glb` 推荐）。FBX 用 `ufbx`，动画按栈烘焙；Blender 不导出 metallic，彩色粗糙度
-  按打包 ORM 处理
+  按打包 ORM 处理。glTF 静态网格支持 morph targets（逐顶点位置/法线增量），
+  `Mesh::setMorphWeights` 手动驱动并在 CPU 重算；蒙皮网格形态键、形态键权重动画与
+  FBX blend shapes 未接入
 - 渲染：三种着色模型共用同一套光照与透明管线；天空按方向采样 equirect HDRI，IBL 反射
   全局环境和 cube 探针都用 6 级 GGX 预过滤；CSM 默认覆盖 80m，
   远处不投影，阴影 pass 有 alpha test 与 LOD；点光/聚光最多 16 盏，可选 SDF 软阴影
@@ -83,7 +85,7 @@
   网格的比例控制是近似的
 - 场景序列化保存组件数据；匿名基础网格/材质（无资产名）内嵌几何与常用材质参数，
   加载后由带 Device 的 resolveSceneAssets 重建；子网格、LOD 链与 create/createSolid 纹理可内嵌，
-  load 的 PNG/JPG/EXR 保留 CPU 像素可内嵌；KTX2/BC7 纹理没有 CPU 像素、仍需资产名
+  PNG/JPG/EXR 保留 CPU 像素，KTX2/BC7 保留原始层级，均可内嵌
 - 脚本只绑定最小设施（场景/输入/日志/资产挂接），支持文件 mtime 热重载（重载会先移除该
   脚本旧回调，失败不回滚全局状态）；沙箱禁用
   io/os/debug/package/coroutine/dofile/loadfile/require/load/print/warn/

@@ -16,6 +16,8 @@
 
 #include "ow/rhi/rhi.hpp"
 
+#include "ow/gfx/ktx2.hpp"
+
 namespace ow::gfx {
 
 class Texture {
@@ -31,6 +33,8 @@ public:
 
     explicit Texture(std::unique_ptr<rhi::Texture> texture);
     Texture(std::unique_ptr<rhi::Texture> texture, CpuImage cpu_image);
+    Texture(std::unique_ptr<rhi::Texture> texture,
+            std::shared_ptr<const Ktx2Image> ktx2_image);
     ~Texture();
     Texture(const Texture&) = delete;
     Texture& operator=(const Texture&) = delete;
@@ -82,10 +86,18 @@ public:
     [[nodiscard]] const CpuImage* cpuImage() const noexcept {
         return cpu_image_.has_value() ? &*cpu_image_ : nullptr;
     }
+    // KTX2 加载的原始层级/格式（含 BC7 块）；非 KTX2 纹理返回 nullptr
+    [[nodiscard]] const Ktx2Image* encodedKtx2() const noexcept {
+        return ktx2_image_.get();
+    }
+    // 从 KTX2 原始数据重建（供匿名纹理内嵌恢复）
+    static std::shared_ptr<Texture> createFromKtx2(rhi::Device& device,
+                                                   std::shared_ptr<const Ktx2Image> image);
 
 private:
     std::unique_ptr<rhi::Texture> texture_;
     std::optional<CpuImage> cpu_image_;
+    std::shared_ptr<const Ktx2Image> ktx2_image_;
 };
 
 } // namespace ow::gfx

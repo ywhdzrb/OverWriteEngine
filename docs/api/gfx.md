@@ -142,6 +142,18 @@ auto model = ow::gfx::Mesh::load(device, "assets/model.fbx");
 
 `revision()` 在内容变化时递增，SDF clipmap 用它判断同一指针下数据是否变了。
 
+### 形态键
+
+glTF primitive 的 morph targets 导入为 `MorphTarget`（逐顶点位置/法线增量）。带形态键的 Mesh 构造时自动使用动态顶点缓冲：
+
+```cpp
+std::vector<ow::gfx::MorphTarget> targets = /* 与顶点数等长 */;
+auto mesh = std::make_shared<ow::gfx::Mesh>(device, vertices, indices, targets);
+mesh->setMorphWeights({0.5f, 1.0f});
+```
+
+`setMorphWeights` 按 `base + Σ weight × delta` 在 CPU 重算位置/法线并上传 GPU；权重可为任意有限值，缺省目标按 0。当前只支持静态 `Mesh`；蒙皮网格形态键、形态键权重动画与 FBX blend shapes 尚未接入。
+
 ## 材质
 
 头文件：`ow/gfx/material.hpp`
@@ -195,7 +207,7 @@ auto& comp = entity->add<ow::gfx::MeshComponent>(mesh, material, "hero", "hero_m
 | `impostor_size_` / `impostor_distance_` | billboard 本地宽/高与切换距离 |
 | `asset_name_` / `material_name_` | 序列化用的资产名 |
 
-`resolveSceneAssets(scene, assets)` 与 `resolveEntityAssets(entity, assets)` 按资产名填指针，缺失时保留空指针并记警告。匿名基础网格/材质、子网格、LOD 链与 `Texture::create/createSolid` 纹理在存档中内嵌数据，使用带 Device 的重载 `resolveSceneAssets(scene, assets, device)` 重建；`Texture::load` 的 PNG/JPG/EXR 也可内嵌；KTX2/BC7 纹理仍需资产名。
+`resolveSceneAssets(scene, assets)` 与 `resolveEntityAssets(entity, assets)` 按资产名填指针，缺失时保留空指针并记警告。匿名基础网格/材质、子网格、LOD 链与 `Texture::create/createSolid` 纹理在存档中内嵌数据，使用带 Device 的重载 `resolveSceneAssets(scene, assets, device)` 重建；`Texture::load` 的 PNG/JPG/EXR 保留 CPU 像素；KTX2/BC7 保留原始层级，均可内嵌。
 
 ## 模型导入
 

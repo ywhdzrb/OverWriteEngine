@@ -48,18 +48,73 @@ std::size_t textureBytesPerPixel(rhi::TextureFormat format) {
     }
 }
 
-scene::Json textureToJson(const Texture::CpuImage& image) {
+scene::Json ktx2ToJson(const Ktx2Image& image) {
     scene::Json json;
     json["width"] = image.width_;
     json["height"] = image.height_;
-    json["srgb"] = image.srgb_;
     json["format"] = static_cast<int>(image.format_);
-    json["pixels"] = detail::encodeBase64(image.pixels_);
+    json["cube"] = image.cube_;
+    json["volume"] = image.volume_;
+    json["depth"] = image.depth_;
+    json["layers"] = image.layers_;
+    scene::Json levels = scene::Json::array();
+    for (const Ktx2Level& level : image.levels_) {
+        levels.push_back({{"width", level.width_},
+                          {"height", level.height_},
+                          {"depth", level.depth_},
+                          {"data", detail::encodeBase64(level.data_)}});
+    }
+    json["levels"] = std::move(levels);
     return json;
+}
+
+std::shared_ptr<Ktx2Image> ktx2FromJson(const scene::Json& json) {
+    auto image = std::make_shared<Ktx2Image>();
+    image->width_ = json.value("width", 0U);
+    image->height_ = json.value("height", 0U);
+    image->format_ = static_cast<rhi::TextureFormat>(json.value("format", 0));
+    image->cube_ = json.value("cube", false);
+    image->volume_ = json.value("volume", false);
+    image->depth_ = json.value("depth", 1U);
+    image->layers_ = json.value("layers", 1U);
+    for (const scene::Json& level_json : json.at("levels")) {
+        Ktx2Level level;
+        level.width_ = level_json.value("width", 0U);
+        level.height_ = level_json.value("height", 0U);
+        level.depth_ = level_json.value("depth", 1U);
+        if (!detail::decodeBase64(level_json.value("data", std::string{}), level.data_)) {
+            throw std::runtime_error("内嵌 KTX2 层级 base64 非法");
+        }
+        image->levels_.push_back(std::move(level));
+    }
+    if (image->width_ == 0 || image->height_ == 0 || image->levels_.empty()) {
+        throw std::runtime_error("内嵌 KTX2 缺少尺寸或层级");
+    }
+    return image;
+}
+
+scene::Json textureToJson(const Texture& texture) {
+    if (const Texture::CpuImage* image = texture.cpuImage(); image != nullptr) {
+        scene::Json json;
+        json["width"] = image->width_;
+        json["height"] = image->height_;
+        json["srgb"] = image->srgb_;
+        json["format"] = static_cast<int>(image->format_);
+        json["pixels"] = detail::encodeBase64(image->pixels_);
+        return json;
+    }
+    if (const Ktx2Image* ktx2 = texture.encodedKtx2(); ktx2 != nullptr) {
+        return scene::Json{{"ktx2", ktx2ToJson(*ktx2)}};
+    }
+    return {};
 }
 
 MeshComponent::EmbeddedTexture textureFromJson(const scene::Json& json) {
     MeshComponent::EmbeddedTexture texture;
+    if (json.contains("ktx2")) {
+        texture.ktx2_ = ktx2FromJson(json.at("ktx2"));
+        return texture;
+    }
     texture.width_ = json.value("width", 0U);
     texture.height_ = json.value("height", 0U);
     texture.srgb_ = json.value("srgb", true);
@@ -105,11 +160,10 @@ scene::Json materialToJson(const Material& material) {
         if (texture == nullptr) {
             continue;
         }
-        const Texture::CpuImage* image = texture->cpuImage();
-        if (image == nullptr) {
-            continue;  // load/压缩纹理没有 CPU 像素，需资产名
+        if (texture->cpuImage() == nullptr && texture->encodedKtx2() == nullptr) {
+            continue;
         }
-        textures[slot.name_] = textureToJson(*image);
+        textures[slot.name_] = textureToJson(*texture);
     }
     if (!textures.empty()) {
         json["textures"] = std::move(textures);
@@ -205,9 +259,14 @@ void applyEmbeddedTextures(
     const std::vector<std::pair<std::string, MeshComponent::EmbeddedTexture>>& textures,
     rhi::Device& device) {
     for (const auto& [name, embedded] : textures) {
-        std::shared_ptr<Texture> texture = Texture::create(
-            device, embedded.pixels_, embedded.width_, embedded.height_, embedded.srgb_,
-            1.0f, embedded.format_);
+        std::shared_ptr<Texture> texture;
+        if (embedded.ktx2_ != nullptr) {
+            texture = Texture::createFromKtx2(device, embedded.ktx2_);
+        } else {
+            texture = Texture::create(device, embedded.pixels_, embedded.width_,
+                                      embedded.height_, embedded.srgb_, 1.0f,
+                                      embedded.format_);
+        }
         if (name == "albedo") {
             material.albedo_ = texture;
         } else if (name == "normal") {

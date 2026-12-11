@@ -28,6 +28,7 @@ namespace ow::gfx {
 struct MeshData {
     std::vector<Vertex> vertices_;
     std::vector<std::uint32_t> indices_;
+    std::vector<MorphTarget> morphs_;
 };
 
 // 模型贴图（行优先，v=0 对应图片顶部）。Rgba8 用于 PNG/JPG；EXR 解码为

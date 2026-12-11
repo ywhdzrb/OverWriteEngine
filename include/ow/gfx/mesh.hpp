@@ -29,11 +29,22 @@ struct Vertex {
     glm::vec3 color_{1.0f};
 };
 
+// 形态键：逐顶点位置/法线增量（glTF morph target 语义，权重可叠加）。
+struct MorphTarget {
+    std::string name_;
+    std::vector<glm::vec3> position_deltas_;
+    std::vector<glm::vec3> normal_deltas_;
+};
+
 class Mesh {
 public:
     // 上传几何数据（后端内部经暂存缓冲拷贝到设备内存）；dynamic = 顶点每帧可变
     Mesh(rhi::Device& device, std::span<const Vertex> vertices,
          std::span<const std::uint32_t> indices, bool dynamic = false);
+    // 带形态键：顶点缓冲自动改为动态，setMorphWeights 重算并上传
+    Mesh(rhi::Device& device, std::span<const Vertex> vertices,
+         std::span<const std::uint32_t> indices,
+         std::span<const MorphTarget> morph_targets, bool dynamic = false);
     ~Mesh();
     Mesh(const Mesh&) = delete;
     Mesh& operator=(const Mesh&) = delete;
@@ -72,6 +83,15 @@ public:
                                                              std::span<const std::uint32_t> indices);
     // 更新顶点（仅动态网格；顶点数须与创建时一致）
     void updateVertices(std::span<const Vertex> vertices);
+    // 形态键权重：size 不超过目标数，缺省视为 0；按 base + Σ w*delta 重算并上传。
+    // 无形态键时抛异常。权重可为任意有限值（glTF 允许 >1）。
+    void setMorphWeights(std::span<const float> weights);
+    [[nodiscard]] std::size_t morphTargetCount() const noexcept {
+        return morph_targets_.size();
+    }
+    [[nodiscard]] std::span<const float> morphWeights() const noexcept {
+        return morph_weights_;
+    }
 
     // 动态几何（容量固定、顶点/索引数每帧可变）：等值面提取等场景使用。
     // updateGeometry 刷新的数量即绘制数量（Renderer 读取 indexCount）。
@@ -134,6 +154,9 @@ private:
     float bounds_radius_ = 0.0f;
     std::vector<Vertex> cpu_vertices_;
     std::vector<std::uint32_t> cpu_indices_;
+    std::vector<Vertex> base_vertices_;       // 形态键基准
+    std::vector<MorphTarget> morph_targets_;
+    std::vector<float> morph_weights_;
     std::uint64_t revision_ = 0;
 
     void recomputeBounds(std::span<const Vertex> vertices) noexcept;

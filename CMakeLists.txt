@@ -131,6 +131,7 @@ add_library(ow_engine
     src/anim/animator.cpp
     src/anim/state_machine.cpp
     src/anim/root_motion.cpp
+    src/anim/bone_spring.cpp
     src/plugin/registry.cpp
     src/scene/scene.cpp
     src/scene/serialize.cpp
@@ -1256,6 +1257,19 @@ if(BUILD_TESTING)
     target_compile_options(test_anim PRIVATE ${OW_WARNINGS})
     ow_test(test_anim test_anim)
 
+    add_executable(test_bone_spring tests/test_bone_spring.cpp)
+    target_link_libraries(test_bone_spring PRIVATE ow_engine)
+    target_compile_options(test_bone_spring PRIVATE ${OW_WARNINGS})
+    ow_test(test_bone_spring test_bone_spring)
+
+    add_executable(test_mesh_morph tests/test_mesh_morph.cpp)
+    target_link_libraries(test_mesh_morph PRIVATE ow_engine)
+    target_compile_options(test_mesh_morph PRIVATE ${OW_WARNINGS})
+    target_compile_definitions(test_mesh_morph PRIVATE
+        OW_ASSET_DIR="${CMAKE_CURRENT_SOURCE_DIR}/tests/assets"
+    )
+    ow_test(test_mesh_morph test_mesh_morph)
+
     add_executable(test_state_machine tests/test_state_machine.cpp)
     target_link_libraries(test_state_machine PRIVATE ow_engine)
     target_compile_options(test_state_machine PRIVATE ${OW_WARNINGS})
@@ -1354,7 +1368,9 @@ if(BUILD_TESTING)
     ow_test(test_serialize test_serialize)
 
     add_executable(test_scene_inline_assets tests/test_scene_inline_assets.cpp)
-    target_link_libraries(test_scene_inline_assets PRIVATE ow_engine)
+    target_link_libraries(test_scene_inline_assets PRIVATE ow_engine bc7enc)
+    target_include_directories(test_scene_inline_assets PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}/third_party/bc7enc)
     target_compile_options(test_scene_inline_assets PRIVATE ${OW_WARNINGS})
     target_compile_definitions(test_scene_inline_assets PRIVATE
         OW_ASSET_DIR="${CMAKE_CURRENT_SOURCE_DIR}/examples/assets"
