@@ -148,9 +148,25 @@ float sdfAmbientOcclusion(vec3 world_position, vec3 normal) {
     return clamp(1.0 - 2.5 * occlusion, 0.0, 1.0);
 }
 
-// SDF 镜面反射：沿反射方向短步进，命中后取表面 albedo 按环境光近似着色。
+// SDF 命中点法线：中心差分梯度。粗 SDF 平台区梯度可能退化，回退为 -入射方向。
+vec3 sdfHitNormal(vec3 world_position, vec3 incoming) {
+    const vec3 extent = frame.sdf_bounds_size.xyz;
+    const ivec3 resolution = textureSize(sdf_texture, 0);
+    const vec3 step_size = extent / vec3(max(resolution, ivec3(1)));
+    const float dx = sampleSceneSdf(world_position + vec3(step_size.x, 0.0, 0.0)) -
+                     sampleSceneSdf(world_position - vec3(step_size.x, 0.0, 0.0));
+    const float dy = sampleSceneSdf(world_position + vec3(0.0, step_size.y, 0.0)) -
+                     sampleSceneSdf(world_position - vec3(0.0, step_size.y, 0.0));
+    const float dz = sampleSceneSdf(world_position + vec3(0.0, 0.0, step_size.z)) -
+                     sampleSceneSdf(world_position - vec3(0.0, 0.0, step_size.z));
+    const vec3 gradient = vec3(dx, dy, dz);
+    const float magnitude = length(gradient);
+    return magnitude > 1e-6 ? gradient / magnitude : -incoming;
+}
+
+// SDF 镜面反射：沿反射方向短步进，命中后取表面 albedo，用梯度法线做定向光照。
 // 屏幕外物体也能反射；只在真实场景 SDF 下调用（gi_params.y），
-// 1x1 回退纹理不会进入这里。
+// 1x1 回退纹理不会进入这里。SDF 只有每实例单色 albedo，没有 UV/纹理细节。
 bool sdfSpecularReflection(vec3 origin, vec3 direction, out vec3 color) {
     const vec3 extent = frame.sdf_bounds_size.xyz;
     const ivec3 resolution = textureSize(sdf_texture, 0);
@@ -166,9 +182,13 @@ bool sdfSpecularReflection(vec3 origin, vec3 direction, out vec3 color) {
         }
         const vec4 sample_value = texture(sdf_texture, uv);
         if (sample_value.r < hit_threshold) {
-            // SDF 只存单色 albedo，没有材质光照信息；用环境 + 太阳近似
+            // SDF 只存单色 albedo；用命中点梯度法线接收阳光，几何起伏有明暗
+            const vec3 hit_normal = sdfHitNormal(sample_position, direction);
+            const float ndotl =
+                max(dot(hit_normal, normalize(frame.sun_direction.xyz)), 0.0);
             const vec3 approximate_light =
-                frame.ambient_color.rgb + frame.sun_color.rgb * frame.sun_direction.w * 0.35;
+                frame.ambient_color.rgb +
+                frame.sun_color.rgb * frame.sun_direction.w * (0.2 + 0.8 * ndotl);
             color = sample_value.gba * approximate_light * 0.7;
             return true;
         }

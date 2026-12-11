@@ -18,6 +18,8 @@
 - 模型：glTF 静态/蒙皮网格导入 morph targets，`Mesh`/`SkinnedMesh::setMorphWeights` 手动驱动（CPU 重算 + GPU 更新）；glTF weights 动画可解析为 `MorphClip` 采样；FBX blend shapes（Blender shape key）导入为形态键；骨骼弹簧求解器（`anim::BoneSpring`）用于头发/裙摆/尾巴次级动画。
 - 网络：`DatagramCipher` 可插拔数据报加密接缝与 `EncryptedTransport`（容量检查、
   坏包拒绝计数）；引擎不内置密码学算法。
+- 渲染：SDF 镜面反射命中点用梯度法线做定向光照（原来固定太阳系数），
+  反射表面有几何明暗变化。
 - 输入：`Window::setTextInputEnabled` 接收系统输入法事件（`TextInput`/`TextEditing`），
   `Input::textInput/textEditing/editingStart/editingLength` 暴露预编辑与提交状态。
 - 2D UI：`gfx::Font`（stb_truetype 烘焙图集）、`gfx::drawText`、`ui::Element` 控件树
