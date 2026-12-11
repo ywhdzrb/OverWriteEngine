@@ -64,6 +64,21 @@ entity->transform().position_ += delta.translation_;
 
 头文件：`ow/anim/morph_clip.hpp`。`MorphClip` 保存关键帧时间与每个 target 的权重，`sample(time, out)` 支持线性/阶跃、循环取模或非循环夹紧。glTF 的 weights 动画由 `gfx::loadGltfMorphClips` 解析为带节点信息的绑定。
 
+## 形态键播放器
+
+头文件：`ow/anim/morph_player.hpp`。`MorphPlayer` 负责 `MorphClip` 的时间推进与采样：
+
+```cpp
+ow::anim::MorphPlayer morph;
+morph.play(&clip);              // clip 必须比播放器活得久
+// 每帧
+morph.update(delta_seconds);
+morph.sampleInto(weights);      // 至少 clip.targetCount() 个 float
+mesh.setMorphWeights(weights);  // 或 setMorphChannelWeights（FBX 通道）
+```
+
+循环剪辑 `update` 取模，非循环到达 `duration` 后停止并保留末帧；`seek` 对非循环夹取、循环在采样时取模；`stop` 清空剪辑，之后采样输出 0。播放器不拥有剪辑，也不直接写网格。
+
 ## 骨骼弹簧
 
 头文件：`ow/anim/bone_spring.hpp`。在 Animator 写入 Pose 后、`computeSkinningMatrices` 前调用：

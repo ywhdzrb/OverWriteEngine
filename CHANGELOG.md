@@ -19,7 +19,8 @@
 - 网络：`DatagramCipher` 可插拔数据报加密接缝与 `EncryptedTransport`（容量检查、
   坏包拒绝计数）；引擎不内置密码学算法。
 - 模型：FBX morpher 多 keyframe 通道按 `target_weight` 分段插值
-  （`MorphTarget::channel_`、`Mesh/SkinnedMesh::setMorphChannelWeights`）。
+  （`MorphTarget::channel_`、`Mesh/SkinnedMesh::setMorphChannelWeights`）；
+  `anim::MorphPlayer` 提供权重剪辑的播放/循环/采样。
 - 渲染：SDF 镜面反射命中点用梯度法线做定向光照（原来固定太阳系数），
   反射表面有几何明暗变化。
 - 输入：`Window::setTextInputEnabled` 接收系统输入法事件（`TextInput`/`TextEditing`），
@@ -40,4 +41,4 @@
 - SDK 共享库安装与 `find_package`。
 - `blank`、`first_person`、`2d` 三个模板，支持源码树外构建。
 - 插件 SDK 独立打包。
-- 146 项自动化测试。
+- 147 项自动化测试。

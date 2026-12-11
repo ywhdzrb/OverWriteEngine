@@ -133,6 +133,7 @@ add_library(ow_engine
     src/anim/root_motion.cpp
     src/anim/bone_spring.cpp
     src/anim/morph_clip.cpp
+    src/anim/morph_player.cpp
     src/plugin/registry.cpp
     src/scene/scene.cpp
     src/scene/serialize.cpp
@@ -1278,6 +1279,11 @@ if(BUILD_TESTING)
     target_link_libraries(test_bone_spring PRIVATE ow_engine)
     target_compile_options(test_bone_spring PRIVATE ${OW_WARNINGS})
     ow_test(test_bone_spring test_bone_spring)
+
+    add_executable(test_morph_player tests/test_morph_player.cpp)
+    target_link_libraries(test_morph_player PRIVATE ow_engine)
+    target_compile_options(test_morph_player PRIVATE ${OW_WARNINGS})
+    ow_test(test_morph_player test_morph_player)
 
     add_executable(test_mesh_morph tests/test_mesh_morph.cpp)
     target_link_libraries(test_mesh_morph PRIVATE ow_engine)

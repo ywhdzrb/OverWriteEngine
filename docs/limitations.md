@@ -9,7 +9,8 @@
   （`.glb` 推荐）。FBX 用 `ufbx`，动画按栈烘焙；Blender 不导出 metallic，彩色粗糙度
   按打包 ORM 处理。glTF 静态网格支持 morph targets（逐顶点位置/法线增量），
   `Mesh`/`SkinnedMesh::setMorphWeights` 手动驱动并在 CPU 重算；glTF weights 动画
-  可用 `loadGltfMorphClips` + `anim::MorphClip` 采样，但需应用层绑定到网格；
+  可用 `loadGltfMorphClips` + `anim::MorphClip` + `anim::MorphPlayer` 采样，
+  再把权重传给网格；
   FBX blend shapes 的多 keyframe 通道按 target_weight 分段插值
   （`setMorphChannelWeights`），超出权重轴两端夹到端点形状
 - 渲染：三种着色模型共用同一套光照与透明管线；天空按方向采样 equirect HDRI，IBL 反射
