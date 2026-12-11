@@ -46,7 +46,7 @@
   分块）；静态 HeightField 碰撞由 `physics::createTerrainBody` 提供，修改高度后按
   脏区重建分块网格，物理刚体仍整张重建（Jolt HeightField 不支持部分更新）；
   `TerrainEditLayer` 提供叠加编辑（增量高度、应用/撤销/提交、快照恢复）；
-  植被撒点是纯 CPU 抖动网格，没有 ecotone/密度曲线/GPU 草
+  植被撒点是纯 CPU 抖动网格，支持高度/坡度密度曲线（ecotone）；没有 GPU 草
 - 网络：快照/输入编解码、快照增量（字段掩码 + 删除列表，出生/销毁用差分隐式表达）、
   插值缓冲、基础客户端预测/回滚重放（pending 默认上限 256）、服务器端延迟补偿回溯
   （`LagCompensation`，按 RTT+插值延迟回溯并插值快照变换，只回溯变换，命中盒/命中判定

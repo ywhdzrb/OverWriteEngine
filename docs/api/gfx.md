@@ -390,7 +390,16 @@ auto placements = ow::gfx::scatterVegetation(terrain, config);
 ```
 
 `heightAt`/`normalAt` 用双线性采样和中心差分；分块网格带向下裙边隐藏 LOD
-接缝；植被用抖动网格均匀撒点，可按坡度/高度过滤，同种子结果确定。
+接缝；植被用抖动网格均匀撒点，可按坡度/高度过滤，同种子结果确定。密度曲线
+（ecotone）按高度或法线 Y 调制保留概率：
+
+```cpp
+config.height_density_ = {{0.0f, 1.0f}, {6.0f, 1.0f}, {9.0f, 0.0f}};  // 林线以上渐稀
+config.slope_density_ = {{0.75f, 0.0f}, {0.95f, 1.0f}};               // 陡坡稀疏
+```
+
+关键点按 value 线性插值（乱序输入会排序），两端夹到端点，density 夹到 0..1；
+`count_` 是候选上限，密度调制会减少实际数量。曲线为空时结果与旧版一致。
 demo 见 `examples/terrain_demo`。
 
 高度图资产导入与运行时编辑：

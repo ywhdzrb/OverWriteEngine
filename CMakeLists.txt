@@ -1474,6 +1474,11 @@ if(BUILD_TESTING)
     target_compile_options(test_physics_multi_world PRIVATE ${OW_WARNINGS})
     ow_test(test_physics_multi_world test_physics_multi_world)
 
+    add_executable(test_vegetation_density tests/test_vegetation_density.cpp)
+    target_link_libraries(test_vegetation_density PRIVATE ow_engine)
+    target_compile_options(test_vegetation_density PRIVATE ${OW_WARNINGS})
+    ow_test(test_vegetation_density test_vegetation_density)
+
     add_executable(test_terrain_edit_layer tests/test_terrain_edit_layer.cpp)
     target_link_libraries(test_terrain_edit_layer PRIVATE ow_engine)
     target_compile_options(test_terrain_edit_layer PRIVATE ${OW_WARNINGS})

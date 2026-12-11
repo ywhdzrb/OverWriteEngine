@@ -33,6 +33,8 @@
   RGBA8（2D 单图，块对齐 padding 裁剪）。
 - 渲染：`GiPass::setWorldGiBounds` 可配置世界 GI 缓存包围盒与分辨率（16..128），
   重建 3D 纹理并按新范围驱动体素写入。
+- 植被：`VegetationScatterConfig::height_density_/slope_density_` 密度曲线
+  （ecotone，按高度/坡度线性调制保留概率，支持乱序关键点）。
 - 地形：`TerrainEditLayer` 叠加编辑层（逐采样增量高度、笔刷叠加、
   apply/revert/commit、快照恢复）。
 - 导航：多边形 NavMesh 插件（`nav_mesh`，Hertel-Mehlhorn 凸多边形合并 +
@@ -69,4 +71,4 @@
 - SDK 共享库安装与 `find_package`。
 - `blank`、`first_person`、`2d` 三个模板，支持源码树外构建。
 - 插件 SDK 独立打包。
-- 154 项自动化测试。
+- 155 项自动化测试。

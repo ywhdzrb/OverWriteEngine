@@ -122,6 +122,13 @@ struct HeightmapImportOptions {
 [[nodiscard]] Terrain loadTerrainHeightmap(std::string_view path,
                                            const HeightmapImportOptions& options = {});
 
+// 密度曲线关键点：value 是高度或法线 Y，density 是保留概率（0..1）。
+// 曲线按 value 线性插值，两端按端点值；空曲线 = 1（不调制）。
+struct VegetationDensityKey {
+    float value_ = 0.0f;
+    float density_ = 1.0f;
+};
+
 struct VegetationScatterConfig {
     std::uint32_t count_ = 1000;
     float min_normal_y_ = 0.75f;  // 坡度上限：法线 Y 小于该值不种
@@ -130,6 +137,10 @@ struct VegetationScatterConfig {
     float min_scale_ = 0.8f;
     float max_scale_ = 1.4f;
     std::uint32_t seed_ = 0x9E3779B9u;
+    // 生态过渡带：按高度调制密度（如低处草地密、林线以上稀疏）
+    std::vector<VegetationDensityKey> height_density_;
+    // 按坡度（法线 Y）调制密度（如陡坡稀疏）
+    std::vector<VegetationDensityKey> slope_density_;
 };
 
 struct VegetationPlacement {

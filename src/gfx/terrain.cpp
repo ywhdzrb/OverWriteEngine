@@ -430,12 +430,56 @@ Terrain loadTerrainHeightmap(std::string_view path,
     return Terrain(resolution, options.world_size_, std::move(heights));
 }
 
+namespace {
+
+// 密度曲线采样：按 value 升序线性插值，两端夹到端点；density 夹到 [0,1]。
+// keys 为空时返回 1（不调制）。
+float sampleDensity(std::span<const VegetationDensityKey> keys, float value) {
+    if (keys.empty()) {
+        return 1.0f;
+    }
+    const auto clampDensity = [](float density) {
+        return std::clamp(density, 0.0f, 1.0f);
+    };
+    if (value <= keys.front().value_) {
+        return clampDensity(keys.front().density_);
+    }
+    if (value >= keys.back().value_) {
+        return clampDensity(keys.back().density_);
+    }
+    for (std::size_t i = 0; i + 1 < keys.size(); ++i) {
+        const float lower = keys[i].value_;
+        const float upper = keys[i + 1].value_;
+        if (value <= upper) {
+            const float span = upper - lower;
+            const float t = span > 1e-6f ? (value - lower) / span : 0.0f;
+            return clampDensity(keys[i].density_ +
+                                (keys[i + 1].density_ - keys[i].density_) * t);
+        }
+    }
+    return clampDensity(keys.back().density_);
+}
+
+} // namespace
+
 std::vector<VegetationPlacement> scatterVegetation(
     const Terrain& terrain, const VegetationScatterConfig& config) {
     std::vector<VegetationPlacement> placements;
     if (config.count_ == 0U) {
         return placements;
     }
+    // 曲线副本按 value 升序，允许调用方乱序输入
+    std::vector<VegetationDensityKey> height_curve = config.height_density_;
+    std::vector<VegetationDensityKey> slope_curve = config.slope_density_;
+    const auto sortCurve = [](std::vector<VegetationDensityKey>& curve) {
+        std::stable_sort(curve.begin(), curve.end(),
+                         [](const VegetationDensityKey& left,
+                            const VegetationDensityKey& right) {
+                             return left.value_ < right.value_;
+                         });
+    };
+    sortCurve(height_curve);
+    sortCurve(slope_curve);
     placements.reserve(config.count_);
     std::uint32_t rng = config.seed_ == 0U ? 0x9E3779B9u : config.seed_;
     const std::uint32_t grid =
@@ -456,6 +500,14 @@ std::vector<VegetationPlacement> scatterVegetation(
             const glm::vec3 normal = terrain.normalAt(x, z);
             if (normal.y < min_normal_y) {
                 continue;
+            }
+            // 密度调制：高度 × 坡度；无曲线的维度不消耗随机数（保持旧结果确定性）
+            if (!height_curve.empty() || !slope_curve.empty()) {
+                const float density = sampleDensity(height_curve, height) *
+                                      sampleDensity(slope_curve, normal.y);
+                if (density <= 0.0f || random01(rng) >= density) {
+                    continue;
+                }
             }
             VegetationPlacement placement;
             placement.position_ = glm::vec3(x, height, z);
