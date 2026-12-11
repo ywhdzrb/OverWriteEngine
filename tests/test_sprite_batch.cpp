@@ -118,7 +118,8 @@ int main() {
               "世界 +Y 映射到屏幕上方（NDC -Y）");
 
         auto render_sprites = [&](gfx::Texture& texture,
-                                  const std::vector<gfx::Sprite>& sprites) {
+                                  const std::vector<gfx::Sprite>& sprites,
+                                  glm::vec4 clip_rect = glm::vec4{0.0f}) {
             rhi::RenderTarget* targets[] = {target.get()};
             rhi::RenderPassDesc pass{};
             pass.color_targets_ = targets;
@@ -127,6 +128,7 @@ int main() {
             rhi::CommandList& commands = device->commandList();
             commands.beginPass(pass);
             batch.begin(commands, camera, texture);
+            batch.setClipRect(clip_rect);
             for (const gfx::Sprite& sprite : sprites) {
                 batch.draw(sprite);
             }
@@ -198,6 +200,22 @@ int main() {
             check(isColor(pixelAt(pixels, kSize, 32, 32), 255, 0, 0), "旋转后中心仍有像素");
             check(isColor(pixelAt(pixels, kSize, 32, 12), 255, 0, 0), "旋转后竖条上端有像素");
             check(isColor(pixelAt(pixels, kSize, 51, 32), 0, 0, 0), "旋转后原横条右端被裁掉");
+        }
+
+        // 裁剪矩形：世界 [-0.5,0.5]^2 内保留，外侧 discard
+        {
+            gfx::Sprite full;
+            full.position_ = {0.0f, 0.0f};
+            full.size_ = {2.0f, 2.0f};
+            full.uv_ = {0.0f, 0.0f, 0.5f, 0.5f};  // 红
+            const std::vector<std::byte> clipped =
+                render_sprites(*atlas, {full}, {-0.5f, -0.5f, 1.0f, 1.0f});
+            check(isColor(pixelAt(clipped, kSize, 32, 32), 255, 0, 0), "裁剪区内保留像素");
+            check(isColor(pixelAt(clipped, kSize, 4, 4), 0, 0, 0), "裁剪区外左侧丢弃");
+            check(isColor(pixelAt(clipped, kSize, 60, 60), 0, 0, 0), "裁剪区外右侧丢弃");
+            const std::vector<std::byte> unclipped = render_sprites(*atlas, {full});
+            const Rgb inside = pixelAt(unclipped, kSize, 20, 20);
+            check(isColor(inside, 255, 0, 0), "关闭裁剪后完整绘制");
         }
 
         check(device->validationErrorCount() == 0, "无 Vulkan 验证错误");

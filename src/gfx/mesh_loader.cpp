@@ -3,6 +3,8 @@
 
 #include "ow/gfx/mesh_loader.hpp"
 
+#include "data_uri.hpp"
+
 #include <algorithm>
 #include <cctype>
 #include <cmath>
@@ -249,12 +251,15 @@ std::vector<SubMeshData> loadGltfParts(std::string_view path) {
         } else if (image->uri != nullptr) {
             const std::string_view uri(image->uri);
             if (uri.starts_with("data:")) {
-                OW_LOG_WARN("暂不支持 data URI 贴图：{}", path);
-                return nullptr;
+                if (!detail::decodeDataUri(uri, file_bytes)) {
+                    OW_LOG_WARN("data URI 贴图解码失败：{}", path);
+                    return nullptr;
+                }
+            } else {
+                const std::filesystem::path image_path =
+                    std::filesystem::path(base_dir) / std::filesystem::path(uri);
+                file_bytes = readFileBytes(image_path.string());
             }
-            const std::filesystem::path image_path =
-                std::filesystem::path(base_dir) / std::filesystem::path(uri);
-            file_bytes = readFileBytes(image_path.string());
             encoded = reinterpret_cast<const unsigned char*>(file_bytes.data());
             encoded_size = static_cast<int>(file_bytes.size());
         }

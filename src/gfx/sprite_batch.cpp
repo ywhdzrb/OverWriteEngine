@@ -16,6 +16,11 @@
 namespace ow::gfx {
 namespace {
 
+struct SpritePushConstants {
+    glm::mat4 projection{1.0f};
+    glm::vec4 clip_rect{0.0f};
+};
+
 std::vector<std::byte> readBinaryFile(const std::string& path) {
     std::ifstream input(path, std::ios::binary | std::ios::ate);
     if (!input.is_open()) {
@@ -97,7 +102,8 @@ SpriteBatch::SpriteBatch(rhi::Device& device, std::string_view shader_dir,
     pipeline_desc.vertexShader_ = vertex_shader;
     pipeline_desc.fragmentShader_ = fragment_shader;
     pipeline_desc.vertexLayout_ = layout;
-    pipeline_desc.pushConstantSize_ = sizeof(glm::mat4);
+    pipeline_desc.pushConstantSize_ = sizeof(SpritePushConstants);
+    pipeline_desc.pushConstantsToFragment_ = true;
     pipeline_desc.texture_ = true;
     pipeline_desc.blend_ = true;
     pipeline_desc.depthTest_ = false;
@@ -118,7 +124,12 @@ void SpriteBatch::begin(rhi::CommandList& commands, const Camera& camera, Textur
     texture_ = &texture;
     projection_ = camera.projectionMatrix();
     sprites_.clear();
+    clip_rect_ = glm::vec4{0.0f};
     active_ = true;
+}
+
+void SpriteBatch::setClipRect(const glm::vec4& rect) noexcept {
+    clip_rect_ = rect;
 }
 
 void SpriteBatch::draw(const Sprite& sprite) {
@@ -151,7 +162,8 @@ void SpriteBatch::end() {
         std::as_bytes(std::span(instances_.data(), sprites_.size())), 0);
 
     commands_->bindPipeline(*pipeline_);
-    commands_->pushConstants(&projection_, static_cast<std::uint32_t>(sizeof(projection_)));
+    const SpritePushConstants push{projection_, clip_rect_};
+    commands_->pushConstants(&push, static_cast<std::uint32_t>(sizeof(push)));
     commands_->bindVertexBuffer(*vertex_buffer_);
     commands_->bindIndexBuffer(*index_buffer_);
     commands_->bindInstanceBuffer(*instance_buffer_);

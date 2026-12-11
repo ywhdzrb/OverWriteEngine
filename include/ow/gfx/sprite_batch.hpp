@@ -45,6 +45,9 @@ public:
 
     // 开始一批：清空待绘制列表，记录投影与图集纹理（整批只用一个纹理）
     void begin(rhi::CommandList& commands, const Camera& camera, Texture& texture);
+    // 世界坐标裁剪矩形：x/y 为左下角，z/w 为宽高；宽或高 <= 0 表示关闭。
+    // 每批一个裁剪区，嵌套裁剪通过多次 begin/end 实现。
+    void setClipRect(const glm::vec4& rect) noexcept;
     // 加入一个精灵；超过容量抛异常（避免静默丢绘制）
     void draw(const Sprite& sprite);
     // 排序、上传实例并提交一次实例化绘制
@@ -75,6 +78,7 @@ private:
     rhi::CommandList* commands_ = nullptr;
     Texture* texture_ = nullptr;
     glm::mat4 projection_{1.0f};
+    glm::vec4 clip_rect_{0.0f};
     std::uint32_t max_sprites_ = 0;
     bool active_ = false;
 };

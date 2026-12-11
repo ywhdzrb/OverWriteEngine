@@ -144,6 +144,7 @@ add_library(ow_engine
     src/gfx/platform.cpp
     src/gfx/window.cpp
     src/gfx/sprite_batch.cpp
+    src/gfx/data_uri.cpp
     src/gfx/mesh.cpp
     src/gfx/clusterized_mesh.cpp
     src/gfx/sdf.cpp
@@ -1099,6 +1100,14 @@ if(BUILD_TESTING)
         OW_ASSET_DIR="${CMAKE_CURRENT_SOURCE_DIR}/tests/assets"
     )
     ow_test(test_gltf_material_maps test_gltf_material_maps)
+
+    add_executable(test_gltf_data_uri tests/test_gltf_data_uri.cpp)
+    target_link_libraries(test_gltf_data_uri PRIVATE ow_engine)
+    target_compile_options(test_gltf_data_uri PRIVATE ${OW_WARNINGS})
+    target_compile_definitions(test_gltf_data_uri PRIVATE
+        OW_ASSET_DIR="${CMAKE_CURRENT_SOURCE_DIR}/tests/assets"
+    )
+    ow_test(test_gltf_data_uri test_gltf_data_uri)
 
     # 示例自动化冒烟：启动 60 帧后自动退出，断言无崩溃（需要显示环境）
     ow_test(test_example_first_person ow_first_person --frames 60 --no-validation)

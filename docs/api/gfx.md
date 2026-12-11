@@ -58,10 +58,11 @@ sprite.layer_ = 1;                      // 小的先画
 sprite.uv_ = {0.0f, 0.0f, 0.5f, 0.5f};  // 图集子矩形
 sprite.color_ = {1.0f, 1.0f, 1.0f, 0.8f};
 batch.draw(sprite);
+batch.setClipRect(glm::vec4{-1.0f, -1.0f, 2.0f, 2.0f});  // 可选：世界坐标裁剪
 batch.end();
 ```
 
-`SpriteBatch` 使用 alpha 混合、关闭深度测试与背面剔除，必须在当前渲染 pass 内录制。`begin` 与 `end` 之间只接受一个纹理；切换图集需要重新 `begin`。绘制到离屏目标时构造参数要传与附件一致的 `color_format` 和 `sample_count`（交换链默认 0，即跟随交换链）。
+`SpriteBatch` 使用 alpha 混合、关闭深度测试与背面剔除，必须在当前渲染 pass 内录制。`begin` 与 `end` 之间只接受一个纹理；切换图集需要重新 `begin`。`setClipRect(x, y, width, height)` 按世界坐标裁剪，宽或高 <= 0 关闭；每批一个裁剪矩形，嵌套裁剪拆成多次 `begin`/`end`。绘制到离屏目标时构造参数要传与附件一致的 `color_format` 和 `sample_count`（交换链默认 0，即跟随交换链）。
 
 | 接口 | 说明 |
 | --- | --- |

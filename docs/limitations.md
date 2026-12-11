@@ -3,8 +3,8 @@
 当前实现的限制，不是 bug 清单。
 
 - 模型加载：glTF/GLB/FBX 支持材质（base color/法线/ORM/自发光/AO）、贴图与骨骼动画；
-  骨骼模型材质贴图与静态模型一致（glTF 外部 URI 或 GLB 内嵌 buffer_view，data URI
-  贴图不支持）；glTF 支持多 skin（`SkeletalModel::skins_`，组件 `skin_index_`
+  骨骼模型材质贴图与静态模型一致（glTF 外部 URI、GLB 内嵌 buffer_view，或 base64
+  data URI 贴图）；glTF 支持多 skin（`SkeletalModel::skins_`，组件 `skin_index_`
   选择骨架/动画；单 skin 兼容主字段）；`.gltf` 的外部 `.bin` 需相对文件目录可访问
   （`.glb` 推荐）。FBX 用 `ufbx`，动画按栈烘焙；Blender 不导出 metallic，彩色粗糙度
   按打包 ORM 处理
@@ -108,5 +108,6 @@
   `updateTexture` 会等待 GPU 空闲；只提供点击注入（`elementFromPoint().click()`），
   键盘/IME/滚动/拖拽未接入；每个视图独立 WebKitWebContext 以便销毁时清理
 - GPU 测试不能并发跑（同一块卡）；大规模实体测试默认 6 万-100 万级，耗时几十秒到几分钟
-- 2D：SpriteBatch 单纹理批处理，无裁剪矩形，切换图集需重新 `begin`；没有图集打包
+- 2D：SpriteBatch 单纹理批处理，切换图集需重新 `begin`；裁剪为每批一个世界坐标矩形，
+  嵌套裁剪用多次 `begin`/`end`；没有图集打包
   工具与精灵动画（roadmap 2D-B）；UI 控件树、2D 文本与输入路由尚未实现（roadmap UI-A）

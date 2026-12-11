@@ -4,6 +4,8 @@
 
 #include "ow/gfx/skinned_model.hpp"
 
+#include "data_uri.hpp"
+
 #include <glm/gtc/type_ptr.hpp>
 #include <glm/gtc/quaternion.hpp>
 
@@ -231,18 +233,21 @@ SkeletalModel loadGltfSkeletalModel(std::string_view path) {
         } else if (image->uri != nullptr) {
             const std::string_view uri(image->uri);
             if (uri.starts_with("data:")) {
-                OW_LOG_WARN("{}：暂不支持 data URI 贴图（{}）", kLogTag, file_path);
-                return nullptr;
-            }
-            const std::filesystem::path image_path =
-                std::filesystem::path(base_dir) / std::filesystem::path(uri);
-            try {
-                file_bytes = readFileBytes(image_path.string());
-            } catch (const std::exception& error) {
-                // 贴图缺失/不可读不阻断模型加载：对应材质贴图为空
-                OW_LOG_WARN("{}：贴图读取失败（{}）：{}", kLogTag, image_path.string(),
-                            error.what());
-                return nullptr;
+                if (!detail::decodeDataUri(uri, file_bytes)) {
+                    OW_LOG_WARN("{}：data URI 贴图解码失败（{}）", kLogTag, file_path);
+                    return nullptr;
+                }
+            } else {
+                const std::filesystem::path image_path =
+                    std::filesystem::path(base_dir) / std::filesystem::path(uri);
+                try {
+                    file_bytes = readFileBytes(image_path.string());
+                } catch (const std::exception& error) {
+                    // 贴图缺失/不可读不阻断模型加载：对应材质贴图为空
+                    OW_LOG_WARN("{}：贴图读取失败（{}）：{}", kLogTag, image_path.string(),
+                                error.what());
+                    return nullptr;
+                }
             }
             encoded = reinterpret_cast<const unsigned char*>(file_bytes.data());
             encoded_size = static_cast<int>(file_bytes.size());
