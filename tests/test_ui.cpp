@@ -354,6 +354,74 @@ int main() {
             check(root.focused() == slider_ptr, "不可见按钮跳过焦点");
         }
 
+        // 文本输入框：焦点、UTF-8 输入、退格、光标与预编辑
+        {
+            ui::UiRoot root;
+            root.setRect({-32.0f, -32.0f}, {64.0f, 64.0f});
+            auto field = std::make_unique<ui::TextField>();
+            std::string submitted;
+            field->setFont(&font)
+                .setPlaceholder("输入")
+                .setOnSubmit([&submitted](const std::string& value) {
+                    submitted = value;
+                })
+                .setRect({12.0f, 12.0f}, {40.0f, 14.0f});
+            ui::TextField* field_ptr = field.get();
+            root.add(std::move(field));
+
+            // 点击聚焦（field 世界坐标 (-20,-20)..(20,-6)，中心 (0,-13)）
+            ui::Pointer focus_pointer;
+            focus_pointer.position_ = {0.0f, -13.0f};
+            focus_pointer.pressed_ = true;
+            focus_pointer.down_ = true;
+            root.update(focus_pointer);
+            check(root.focused() == field_ptr, "点击文本框聚焦");
+            focus_pointer.pressed_ = false;
+            focus_pointer.down_ = false;
+            focus_pointer.released_ = true;
+            root.update(focus_pointer);
+
+            check(root.inputText("ab") && field_ptr->text() == "ab", "输入 ASCII");
+            check(field_ptr->cursor() == 2, "光标在文本末尾");
+            root.inputText("c");
+            check(field_ptr->text() == "abc", "追加输入");
+            root.handleKey(ui::KeyAction::Backspace);
+            check(field_ptr->text() == "ab" && field_ptr->cursor() == 2, "退格删除");
+            root.handleKey(ui::KeyAction::Left);
+            check(field_ptr->cursor() == 1, "左移光标");
+            root.inputText("X");
+            check(field_ptr->text() == "aXb", "光标处插入");
+            root.handleKey(ui::KeyAction::Right);
+            root.handleKey(ui::KeyAction::Right);
+            check(field_ptr->cursor() == 3, "右移到末尾");
+
+            // UTF-8 多字节：插入 3 字节，退格整码点删除
+            root.inputText("你");
+            check(field_ptr->text().size() == 6 && field_ptr->cursor() == 6,
+                  "UTF-8 文本与光标字节偏移");
+            root.handleKey(ui::KeyAction::Backspace);
+            check(field_ptr->text() == "aXb", "退格删除完整 UTF-8 码点");
+
+            // 预编辑不进入文本，提交后清空
+            check(root.inputEditing("ni"), "预编辑被消费");
+            check(field_ptr->editing() == "ni" && field_ptr->text() == "aXb",
+                  "预编辑不写入文本");
+            root.inputText("你");
+            check(field_ptr->text() == "aXb你" && field_ptr->editing().empty(),
+                  "提交后清空预编辑");
+
+            // 空间插入空格；回车提交
+            root.handleKey(ui::KeyAction::Space);
+            check(field_ptr->text() == "aXb你 ", "空格插入");
+            check(root.handleKey(ui::KeyAction::Enter) && submitted == field_ptr->text(),
+                  "回车提交当前文本");
+
+            // 无焦点时输入不消费
+            root.setFocus(nullptr);
+            check(!root.inputText("x") && !root.inputEditing("y"),
+                  "无焦点文本输入不消费");
+        }
+
         // UI 绘制：面板背景 + 标签文字
         {
             ui::UiRoot root;

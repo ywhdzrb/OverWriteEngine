@@ -21,6 +21,32 @@ void drawRect(gfx::SpriteBatch& batch, const glm::vec2& center, const glm::vec2&
     batch.draw(sprite);
 }
 
+bool isUtf8Continuation(char value) {
+    return (static_cast<unsigned char>(value) & 0xC0U) == 0x80U;
+}
+
+std::size_t nextCursor(const std::string& text, std::size_t cursor) {
+    if (cursor >= text.size()) {
+        return text.size();
+    }
+    ++cursor;
+    while (cursor < text.size() && isUtf8Continuation(text[cursor])) {
+        ++cursor;
+    }
+    return cursor;
+}
+
+std::size_t prevCursor(const std::string& text, std::size_t cursor) {
+    if (cursor == 0) {
+        return 0;
+    }
+    --cursor;
+    while (cursor > 0 && isUtf8Continuation(text[cursor])) {
+        --cursor;
+    }
+    return cursor;
+}
+
 } // namespace
 
 Element& Element::setRect(const glm::vec2& position, const glm::vec2& size) noexcept {
@@ -247,6 +273,105 @@ void Slider::draw(gfx::SpriteBatch& batch) const {
     drawChildren(batch);
 }
 
+TextField& TextField::setText(std::string text) {
+    text_ = std::move(text);
+    cursor_ = text_.size();
+    editing_.clear();
+    return *this;
+}
+
+bool TextField::handleKey(KeyAction action) {
+    if (!enabled_) {
+        return false;
+    }
+    switch (action) {
+        case KeyAction::Backspace: {
+            if (cursor_ == 0) {
+                return true;
+            }
+            const std::size_t previous = prevCursor(text_, cursor_);
+            text_.erase(previous, cursor_ - previous);
+            cursor_ = previous;
+            editing_.clear();
+            return true;
+        }
+        case KeyAction::Left:
+            cursor_ = prevCursor(text_, cursor_);
+            return true;
+        case KeyAction::Right:
+            cursor_ = nextCursor(text_, cursor_);
+            return true;
+        case KeyAction::Space:
+            text_.insert(cursor_, " ");
+            ++cursor_;
+            editing_.clear();
+            return true;
+        case KeyAction::Enter:
+            if (on_submit_) {
+                on_submit_(text_);
+            }
+            return true;
+        default:
+            return false;
+    }
+}
+
+bool TextField::handleText(std::string_view text) {
+    if (!enabled_ || text.empty()) {
+        return true;
+    }
+    text_.insert(cursor_, text);
+    cursor_ += text.size();
+    editing_.clear();
+    return true;
+}
+
+bool TextField::handleEditing(std::string_view text) {
+    if (!enabled_) {
+        return false;
+    }
+    editing_.assign(text);
+    return true;
+}
+
+void TextField::draw(gfx::SpriteBatch& batch) const {
+    if (!visible_) {
+        return;
+    }
+    const glm::vec4 background =
+        focused_ ? glm::vec4(0.16f, 0.18f, 0.23f, 1.0f) : glm::vec4(0.12f, 0.13f, 0.17f, 1.0f);
+    drawRect(batch, worldCenter(), size_, background);
+    if (font_ == nullptr) {
+        return;
+    }
+    const glm::vec2 origin = worldPosition();
+    const float baseline_offset = (size_.y - font_->lineHeight()) * 0.5f;
+    const glm::vec2 text_origin = origin + glm::vec2(6.0f, size_.y - baseline_offset);
+    const glm::vec4 text_color =
+        enabled_ ? glm::vec4(0.93f, 0.94f, 0.97f, 1.0f)
+                 : glm::vec4(0.55f, 0.56f, 0.6f, 1.0f);
+    if (text_.empty() && editing_.empty() && !placeholder_.empty()) {
+        gfx::drawText(batch, *font_, placeholder_, text_origin,
+                      glm::vec4(0.55f, 0.56f, 0.6f, 1.0f));
+    } else {
+        gfx::drawText(batch, *font_, text_, text_origin, text_color);
+        if (!editing_.empty()) {
+            const glm::vec2 editing_origin =
+                text_origin + glm::vec2(font_->measure(text_.substr(0, cursor_)).x, 0.0f);
+            gfx::drawText(batch, *font_, editing_, editing_origin,
+                          glm::vec4(0.75f, 0.78f, 0.85f, 1.0f));
+        }
+    }
+    if (focused_) {
+        const float cursor_x =
+            text_origin.x + font_->measure(text_.substr(0, cursor_)).x;
+        const float cursor_y = origin.y + size_.y * 0.5f;
+        drawRect(batch, {cursor_x + 0.75f, cursor_y}, {1.5f, font_->lineHeight()},
+                 glm::vec4(0.95f, 0.96f, 1.0f, 1.0f));
+    }
+    drawChildren(batch);
+}
+
 bool UiRoot::update(const Pointer& pointer) {
     Element* target = hitTest(pointer.position_);
     // 悬停状态切换（只记录最上层命中元素）
@@ -342,6 +467,20 @@ bool UiRoot::handleKey(KeyAction action, bool shift) {
         return false;
     }
     return focused_->handleKey(action);
+}
+
+bool UiRoot::inputText(std::string_view text) {
+    if (focused_ == nullptr || !focused_->visible_ || !focused_->enabled_) {
+        return false;
+    }
+    return focused_->handleText(text);
+}
+
+bool UiRoot::inputEditing(std::string_view text) {
+    if (focused_ == nullptr || !focused_->visible_ || !focused_->enabled_) {
+        return false;
+    }
+    return focused_->handleEditing(text);
 }
 
 } // namespace ow::ui

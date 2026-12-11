@@ -82,6 +82,7 @@ batch.end();
 | `Label` | 文本，左上角对齐元素左上角，支持换行 |
 | `Button` | 悬停/按压变色，抬起时仍在按钮内才触发回调 |
 | `Slider` | 水平拖动，`setOnChange` 报告值变化 |
+| `TextField` | 单行文本输入，焦点时接收系统输入法文本，回车提交 |
 | `UiRoot` | 事件路由、捕获与悬停状态；根节点本身不作为命中结果 |
 
 元素位置相对父元素，`worldPosition()` 累加父链。绘制顺序即添加顺序，后添加的在上；
@@ -103,6 +104,16 @@ if (input.keyPressed(ow::input::Key::Right)) {
 ```
 
 `Tab` 在可见且启用的可聚焦元素间深度优先循环（Shift 反向）；焦点按钮上 `Enter/Space` 触发点击，焦点滑杆上左右键按范围 2% 调整。点击可聚焦控件会自动接管焦点；`setFocus(nullptr)` 清除。
+
+文本输入框：`TextField` 聚焦后把系统输入法的提交/预编辑文本转发给焦点控件：
+
+```cpp
+root.inputText(input.textInput());      // 本帧提交的 UTF-8 文本
+root.inputEditing(input.textEditing()); // 预编辑串（不进入 text()，显示在光标后）
+root.handleKey(ow::ui::KeyAction::Backspace);
+```
+
+`TextField` 的 `cursor()` 是 UTF-8 字节偏移且始终位于码点边界；左右键按码点移动，退格删除完整码点，`Enter` 调用 `setOnSubmit`。空格键插入空格（系统输入法通常直接提交空格字符）。单行显示，超出控件宽度不裁剪。
 
 限制：没有键盘焦点与 Tab 导航、滚动容器、文本输入框与列表虚拟化；`Label` 换行按
 字符而不是单词；控件样式是内置配色，没有主题系统。

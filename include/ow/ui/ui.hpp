@@ -30,7 +30,7 @@ class Texture;
 namespace ow::ui {
 
 // 键盘动作：应用把 Input 的按键映射成这些语义动作后交给 UiRoot
-enum class KeyAction { Tab, Enter, Space, Left, Right };
+enum class KeyAction { Tab, Enter, Space, Left, Right, Backspace };
 
 // 指针状态：pressed/released 表示本帧的边沿，down 表示当前按住
 struct Pointer {
@@ -89,6 +89,10 @@ public:
     virtual void onPointerUp(const Pointer& /*pointer*/) {}
     // 焦点控件接收语义按键；返回 true 表示消费
     virtual bool handleKey(KeyAction /*action*/) { return false; }
+    // 系统输入法提交的 UTF-8 文本（焦点控件接收）；返回 true 表示消费
+    virtual bool handleText(std::string_view /*text*/) { return false; }
+    // 输入法预编辑文本变化（焦点控件接收）；返回 true 表示消费
+    virtual bool handleEditing(std::string_view /*text*/) { return false; }
 
     // 绘制自身与子元素；调用方需已 SpriteBatch::begin（默认纹理建议 1x1 白色）
     virtual void draw(gfx::SpriteBatch& batch) const;
@@ -247,15 +251,55 @@ private:
     glm::vec4 fill_color_{0.35f, 0.52f, 0.85f, 1.0f};
 };
 
+// 单行文本输入框：焦点时接收系统输入法文本，支持退格与左右光标移动
+class TextField final : public Element {
+public:
+    TextField() { setFocusable(true); }
+
+    TextField& setFont(gfx::Font* font) noexcept {
+        font_ = font;
+        return *this;
+    }
+    TextField& setText(std::string text);
+    TextField& setPlaceholder(std::string text) {
+        placeholder_ = std::move(text);
+        return *this;
+    }
+    TextField& setOnSubmit(std::function<void(const std::string&)> callback) {
+        on_submit_ = std::move(callback);
+        return *this;
+    }
+    [[nodiscard]] const std::string& text() const noexcept { return text_; }
+    // 光标（UTF-8 字节偏移，始终位于码点边界）
+    [[nodiscard]] std::size_t cursor() const noexcept { return cursor_; }
+    [[nodiscard]] const std::string& editing() const noexcept { return editing_; }
+
+    bool handleKey(KeyAction action) override;
+    bool handleText(std::string_view text) override;
+    bool handleEditing(std::string_view text) override;
+    void draw(gfx::SpriteBatch& batch) const override;
+
+private:
+    gfx::Font* font_ = nullptr;
+    std::string text_;
+    std::string placeholder_;
+    std::string editing_;  // 当前输入法预编辑串（不进入 text_）
+    std::size_t cursor_ = 0;
+    std::function<void(const std::string&)> on_submit_;
+};
+
 // UI 根节点：分发指针事件、管理捕获/悬停/焦点与 Tab 导航
 class UiRoot final : public Element {
 public:
     // 每帧调用一次（绘制前）；返回 true 表示指针被 UI 消费，应用应屏蔽游戏输入
     bool update(const Pointer& pointer);
 
-    // 焦点控件接收语义按键（Enter/Space 激活按钮，左右键调滑杆）。
+    // 焦点控件接收语义按键（Enter/Space 激活按钮，左右键调滑杆或移动光标）。
     // Tab 由根节点处理：shift=true 反向循环。返回 true 表示按键被消费。
     bool handleKey(KeyAction action, bool shift = false);
+    // 系统输入法文本转发给焦点控件；返回 true 表示消费
+    bool inputText(std::string_view text);
+    bool inputEditing(std::string_view text);
 
     // 直接设置焦点（nullptr 清除）；元素必须已在树中
     void setFocus(Element* element);
