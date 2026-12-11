@@ -28,9 +28,9 @@ std::vector<std::byte> readShaderFile(const std::string& path) {
 
 struct GrassPushConstants {
     glm::mat4 view_projection_{1.0f};
-    glm::vec4 time_wind_{0.0f};       // x = 时间，y = 风强
-    glm::vec4 sun_direction_{0.4f, 1.0f, 0.3f, 1.0f};
-    glm::vec4 ambient_{0.25f, 0.28f, 0.22f, 1.0f};
+    glm::vec4 time_wind_{0.0f};    // x = 时间，y = 风强，z = 太阳亮度，w = 环境亮度
+    glm::vec4 camera_cull_{0.0f};  // xyz = 相机位置，w = 最大绘制距离
+    glm::vec4 cull_misc_{0.0f};    // x = 淡出起点，y = 最小密度
 };
 static_assert(sizeof(GrassPushConstants) == 112, "草推送常量布局");
 
@@ -167,13 +167,15 @@ void GpuGrass::draw(rhi::CommandList& commands, const Camera& camera,
     }
     GrassPushConstants push;
     push.view_projection_ = camera.projectionMatrix() * camera.viewMatrix();
-    push.time_wind_ = glm::vec4(time_seconds, wind_strength, 0.0f, 0.0f);
     // 简化光照：太阳颜色按亮度并入强度（草叶不采样材质）
     const float sun_luminance =
         (sun_color.x + sun_color.y + sun_color.z) / 3.0f;
-    push.sun_direction_ =
-        glm::vec4(glm::normalize(sun_direction), sun_intensity * sun_luminance);
-    push.ambient_ = glm::vec4(ambient, 1.0f);
+    const float ambient_luminance =
+        (ambient.x + ambient.y + ambient.z) / 3.0f;
+    push.time_wind_ = glm::vec4(time_seconds, wind_strength,
+                                sun_intensity * sun_luminance, ambient_luminance);
+    push.camera_cull_ = glm::vec4(camera.position(), cull_distance_);
+    push.cull_misc_ = glm::vec4(cull_fade_start_, cull_min_density_, 0.0f, 0.0f);
     commands.bindPipeline(*pipeline_);
     commands.bindVertexBuffer(*vertex_buffer_);
     commands.bindInstanceBuffer(*instance_buffer_);

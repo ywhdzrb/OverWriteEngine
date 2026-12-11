@@ -402,7 +402,10 @@ grass.draw(commands, camera, elapsed_seconds);
 ```
 
 实例缓冲在 `setPlacements` 时上传，`draw` 每帧只更新推送常量并提交一次
-`drawIndexedInstanced`；不透明、双面、无深度附件要求。密度曲线
+`drawIndexedInstanced`；不透明、双面、无深度附件要求。`setCulling(max_distance,
+fade_start, min_density)` 在顶点着色器做视距与哈希密度剔除：超过 `max_distance`
+的草叶退化到裁剪外，`fade_start..max_distance` 之间密度从 1 线性降到
+`min_density`（0 关闭剔除）。密度曲线
 （ecotone）按高度或法线 Y 调制保留概率：
 
 ```cpp

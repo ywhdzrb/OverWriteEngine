@@ -134,6 +134,30 @@ int main() {
     std::printf("[INFO] 风摆帧差异像素：%zu\n", changed);
     check(changed > 20, "风摆改变草叶位置");
 
+    // 远处草（相机前方 20m 以上）+ 视距剔除
+    std::vector<gfx::VegetationPlacement> distant = placements;
+    for (int i = 0; i < 40; ++i) {
+        gfx::VegetationPlacement placement;
+        placement.position_ = {-3.0f + static_cast<float>(i % 8) * 0.8f, 0.0f,
+                               -18.0f - static_cast<float>(i / 8) * 4.0f};
+        placement.yaw_ = static_cast<float>(i) * 0.5f;
+        placement.scale_ = 1.0f;
+        distant.push_back(placement);
+    }
+    grass.setPlacements(distant);
+    const std::vector<std::byte> unculled = render_frame(0.0f);
+    const std::size_t unculled_green = greenPixels(unculled);
+    grass.setCulling(12.0f, 4.0f, 0.15f);
+    const std::vector<std::byte> culled = render_frame(0.0f);
+    const std::size_t culled_green = greenPixels(culled);
+    std::printf("[INFO] 视距剔除：%zu -> %zu 绿色像素\n", unculled_green,
+                culled_green);
+    check(unculled_green > culled_green + 100, "视距剔除减少远处草叶");
+    check(culled_green > 0, "近处草叶保留");
+    grass.setCulling(0.0f);
+    const std::vector<std::byte> restored = render_frame(0.0f);
+    check(greenPixels(restored) == unculled_green, "关闭剔除恢复全部草叶");
+
     grass.clear();
     const std::vector<std::byte> empty = render_frame(0.0f);
     check(greenPixels(empty) == 0 && grass.lastDrawCalls() == 0,

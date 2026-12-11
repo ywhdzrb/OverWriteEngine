@@ -10,6 +10,7 @@
 
 #pragma once
 
+#include <algorithm>
 #include <cstdint>
 #include <memory>
 #include <optional>
@@ -43,6 +44,15 @@ public:
     void clear();
     [[nodiscard]] std::size_t instanceCount() const noexcept { return instances_.size(); }
 
+    // 视距/密度剔除：超过 max_distance 不绘制；fade_start..max_distance 之间
+    // 哈希密度从 1 递减到 min_density（0 = 剔除远处全部）。max_distance <= 0 关闭。
+    void setCulling(float max_distance, float fade_start = 0.0f,
+                    float min_density = 0.0f) noexcept {
+        cull_distance_ = std::max(max_distance, 0.0f);
+        cull_fade_start_ = std::max(fade_start, 0.0f);
+        cull_min_density_ = std::clamp(min_density, 0.0f, 1.0f);
+    }
+
     // 在已开启的 pass 内绘制（一次实例化 draw）。
     void draw(rhi::CommandList& commands, const Camera& camera, float time_seconds,
               const glm::vec3& sun_direction = {0.4f, 1.0f, 0.3f},
@@ -71,6 +81,9 @@ private:
     std::uint32_t instance_capacity_ = 0;
     bool instances_dirty_ = false;
     std::uint32_t draw_calls_ = 0;
+    float cull_distance_ = 0.0f;
+    float cull_fade_start_ = 0.0f;
+    float cull_min_density_ = 0.0f;
 };
 
 } // namespace ow::gfx

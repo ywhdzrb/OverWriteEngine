@@ -1,5 +1,5 @@
 #version 450
-// GPU 草：交叉草叶 quad 实例化；按高度做风摆与颜色渐变。
+// GPU 草：交叉草叶 quad 实例化；视距/密度剔除、风摆与高度渐变。
 layout(location = 0) in vec3 in_position;  // 草叶局部坐标（y = 0..1）
 layout(location = 1) in vec3 in_normal;    // 草叶朝向（简单光照）
 layout(location = 2) in vec4 in_position_height;  // 实例：世界位置 xyz + 高度
@@ -7,14 +7,35 @@ layout(location = 3) in vec4 in_color_yaw;        // 实例：颜色 rgb + yaw
 
 layout(push_constant) uniform Push {
     mat4 view_projection;
-    vec4 time_wind;       // x = 时间，y = 风强
-    vec4 sun_direction;   // xyz = 指向太阳，w = 强度
-    vec4 ambient;         // rgb = 环境色
+    vec4 time_wind;    // x = 时间，y = 风强，z = 太阳亮度，w = 环境亮度
+    vec4 camera_cull;  // xyz = 相机位置，w = 最大绘制距离（<=0 关闭剔除）
+    vec4 cull_misc;    // x = 淡出起点，y = 最小密度
 } pc;
 
 layout(location = 0) out vec3 out_color;
 
 void main() {
+    if (pc.camera_cull.w > 0.0) {
+        const float dist = distance(in_position_height.xz, pc.camera_cull.xz);
+        if (dist > pc.camera_cull.w) {
+            gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
+            out_color = vec3(0.0);
+            return;
+        }
+        // 距离密度：近处全绘，向最大距离线性降到最小密度；哈希丢弃
+        const float t = clamp((pc.camera_cull.w - dist) /
+                                  max(pc.camera_cull.w - pc.cull_misc.x, 0.001),
+                              0.0, 1.0);
+        const float density = mix(pc.cull_misc.y, 1.0, t);
+        const float hash =
+            fract(sin(dot(in_position_height.xz, vec2(12.9898, 78.233))) * 43758.5453);
+        if (hash > density) {
+            gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
+            out_color = vec3(0.0);
+            return;
+        }
+    }
+
     const float yaw = in_color_yaw.w;
     const float c = cos(yaw);
     const float s = sin(yaw);
@@ -32,9 +53,9 @@ void main() {
 
     const vec3 normal = normalize(vec3(in_normal.x * c - in_normal.z * s, 0.6,
                                        in_normal.x * s + in_normal.z * c));
+    const vec3 sun_dir = normalize(vec3(0.4, 1.0, 0.3));
     const vec3 light =
-        pc.ambient.rgb +
-        vec3(pc.sun_direction.w) *
-            max(dot(normal, normalize(pc.sun_direction.xyz)), 0.0);
+        vec3(pc.time_wind.w) +
+        vec3(pc.time_wind.z) * max(dot(normal, sun_dir), 0.0);
     out_color = in_color_yaw.rgb * light * (0.55 + 0.45 * in_position.y);
 }
