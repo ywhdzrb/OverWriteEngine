@@ -66,6 +66,24 @@ jobs:
       - name: 编译
         run: cmake --build build --parallel
 
+      # P0：验证安装包能在源码树外被模板消费（共享库 + find_package + 模板构建）
+      - name: SDK 安装冒烟（共享库 + 模板构建）
+        run: |
+          cmake -S . -B build-sdk -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++ \
+            -DBUILD_SHARED_LIBS=ON -DBUILD_TESTING=OFF \
+            -DCMAKE_INSTALL_PREFIX=/tmp/ow-sdk
+          cmake --build build-sdk --parallel
+          cmake --install build-sdk
+          for tpl in blank first_person; do
+            cmake -S templates/$tpl -B /tmp/tpl-$tpl -G Ninja \
+              -DCMAKE_BUILD_TYPE=Release \
+              -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++ \
+              -DCMAKE_PREFIX_PATH=/tmp/ow-sdk
+            cmake --build /tmp/tpl-$tpl --parallel
+          done
+
       # CPU 测试不依赖 GPU 与显示服务，作为硬性门禁
       - name: 单元测试（CPU，硬性门禁）
         run: |

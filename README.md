@@ -44,6 +44,18 @@ ctest --test-dir build --output-on-failure
 
 ## 接入项目
 
+安装为 SDK 后直接用 `find_package`：
+
+```cmake
+find_package(OverWriteEngine 0.1 CONFIG REQUIRED)
+add_executable(my_game src/main.cpp)
+target_link_libraries(my_game PRIVATE OverWriteEngine::engine)
+```
+
+安装步骤、模板和版本策略见 [作为 SDK 使用](docs/sdk.md)。
+
+也可以把源码树作为子目录接入：
+
 ```cmake
 set(BUILD_TESTING OFF)
 add_subdirectory(external/OverWriteEngine overwrite_engine EXCLUDE_FROM_ALL)
@@ -76,6 +88,5 @@ target_link_libraries(my_game PRIVATE OverWriteEngine::engine)
 ---
 
 <p align="center">
-  <sub>本项目使用 AI 工具辅助编码、测试与文档撰写</sub><br>
   <sub>遇到问题欢迎提 Issues 和 PR!</sub>
 </p>

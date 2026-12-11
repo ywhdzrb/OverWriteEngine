@@ -4,8 +4,15 @@
 
 cmake_minimum_required(VERSION 3.28)
 
+# 版本号唯一真相源：顶层 version 文件（允许 `0.1.0` 或 `const char* version = "0.1.0";`）
+file(READ "${CMAKE_CURRENT_SOURCE_DIR}/version" OW_VERSION_FILE)
+string(REGEX MATCH "[0-9]+\\.[0-9]+\\.[0-9]+" OW_VERSION_STRING "${OW_VERSION_FILE}")
+if(OW_VERSION_STRING STREQUAL "")
+    message(FATAL_ERROR "version 文件必须包含 MAJOR.MINOR.PATCH：${OW_VERSION_FILE}")
+endif()
+
 project(OverWriteEngine
-    VERSION 0.1.0
+    VERSION ${OW_VERSION_STRING}
     DESCRIPTION "自研游戏引擎"
     LANGUAGES C CXX
 )
@@ -13,6 +20,11 @@ project(OverWriteEngine
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
+
+# SDK 安装使用共享库（-DBUILD_SHARED_LIBS=ON）：vendored 静态库需要 PIC 才能链入 .so
+if(BUILD_SHARED_LIBS)
+    set(CMAKE_POSITION_INDEPENDENT_CODE ON)
+endif()
 
 # 不使用 C++ 模块：关闭模块扫描（同时规避 ninja 1.13.2 的 dyndep 断言崩溃）
 set(CMAKE_CXX_SCAN_FOR_MODULES OFF)
@@ -45,6 +57,10 @@ set(JPH_USE_DX12 OFF CACHE BOOL "" FORCE)
 set(JPH_USE_VK OFF CACHE BOOL "" FORCE)
 set(JPH_USE_MTL OFF CACHE BOOL "" FORCE)
 set(JPH_USE_CPU_COMPUTE ON CACHE BOOL "" FORCE)
+# vendored 依赖统一静态，只有 ow_engine 跟随 BUILD_SHARED_LIBS
+set(JPH_BUILD_SHARED_LIBS OFF CACHE BOOL "Jolt vendored static library" FORCE)
+# Jolt 默认注册 install 规则，会把自己的头和静态库装进 SDK；SDK 只暴露 include/ow
+set(ENABLE_INSTALL OFF CACHE BOOL "Jolt 不随 SDK 安装" FORCE)
 add_subdirectory(third_party/JoltPhysics/Build)
 # Jolt 是纯计算库：Debug 构建下也开优化（保留调用方调试符号）
 target_compile_options(Jolt PRIVATE -O2)
@@ -101,7 +117,8 @@ endif()
 set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 
 # 引擎核心库（当前仅版本信息，子系统随开发逐级并入）
-add_library(ow_engine STATIC
+# 默认静态；-DBUILD_SHARED_LIBS=ON 时构建共享库供 SDK 安装。
+add_library(ow_engine
     src/ow_engine.cpp
     src/log.cpp
     src/life.cpp
@@ -179,14 +196,30 @@ if(OW_HAVE_ZSTD)
     target_link_libraries(ow_engine PRIVATE ${ZSTD_LIBRARY})
 endif()
 target_include_directories(ow_engine
-    PUBLIC include
-    PUBLIC third_party
-    PUBLIC third_party/lua-src/src
-    PUBLIC third_party/sol2/include
-    PUBLIC third_party/tinyexr
-    PRIVATE third_party/stb third_party/tinyobj third_party/miniaudio third_party/cgltf
-            third_party/ufbx
+    PUBLIC
+        $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
+        $<INSTALL_INTERFACE:include>
 )
+if(BUILD_SHARED_LIBS)
+    # 共享库把第三方实现封在 .so 内，公开头只暴露 include/ow（依赖 GLM）
+    target_include_directories(ow_engine PRIVATE
+        third_party
+        third_party/lua-src/src
+        third_party/sol2/include
+        third_party/tinyexr
+        third_party/stb third_party/tinyobj third_party/miniaudio third_party/cgltf
+        third_party/ufbx
+    )
+else()
+    target_include_directories(ow_engine
+        PUBLIC third_party
+        PUBLIC third_party/lua-src/src
+        PUBLIC third_party/sol2/include
+        PUBLIC third_party/tinyexr
+        PRIVATE third_party/stb third_party/tinyobj third_party/miniaudio third_party/cgltf
+                third_party/ufbx
+    )
+endif()
 target_compile_options(ow_engine PRIVATE ${OW_WARNINGS})
 # 第三方单头实现：关闭本文件警告（miniaudio 体积大、告警多）
 set_source_files_properties(src/audio/miniaudio_impl.cpp PROPERTIES COMPILE_OPTIONS "-w")
@@ -208,21 +241,40 @@ target_compile_definitions(ow_engine PUBLIC
     GLM_FORCE_DEPTH_ZERO_TO_ONE
 )
 
-target_link_libraries(ow_engine PUBLIC
-    Vulkan::Vulkan
-    SDL3::SDL3
-    glm::glm
-    Jolt
-    lua54
-    ufbx
-    meshoptimizer
-    bc7enc
-    ZLIB::ZLIB
-    ${CMAKE_DL_LIBS}
-    pthread
-    m
-)
-target_link_libraries(ow_engine PRIVATE imgui)
+if(BUILD_SHARED_LIBS)
+    # 共享 SDK：内部依赖不进入消费方链接接口，只保留公开头所需的 GLM
+    target_link_libraries(ow_engine PUBLIC glm::glm)
+    target_link_libraries(ow_engine PRIVATE
+        Vulkan::Vulkan
+        SDL3::SDL3
+        Jolt
+        lua54
+        ufbx
+        meshoptimizer
+        bc7enc
+        ZLIB::ZLIB
+        ${CMAKE_DL_LIBS}
+        pthread
+        m
+        imgui
+    )
+else()
+    target_link_libraries(ow_engine PUBLIC
+        Vulkan::Vulkan
+        SDL3::SDL3
+        glm::glm
+        Jolt
+        lua54
+        ufbx
+        meshoptimizer
+        bc7enc
+        ZLIB::ZLIB
+        ${CMAKE_DL_LIBS}
+        pthread
+        m
+    )
+    target_link_libraries(ow_engine PRIVATE imgui)
+endif()
 
 # 插件简化接入：一个 OBJECT 目标 + 自动链接 ow_engine。
 # 用法：
@@ -296,10 +348,42 @@ add_custom_target(ow_shaders DEPENDS ${OW_SHADER_OUTPUTS})
 #   add_subdirectory(OverWriteEngine ...)
 #   target_link_libraries(game PRIVATE OverWriteEngine::engine)
 add_library(OverWriteEngine::engine ALIAS ow_engine)
+set_target_properties(ow_engine PROPERTIES EXPORT_NAME engine)
 target_compile_definitions(ow_engine INTERFACE
-    OW_SHADER_DIR="${OW_SHADER_DIR}"
+    $<BUILD_INTERFACE:OW_SHADER_DIR="${OW_SHADER_DIR}">
 )
 add_dependencies(ow_engine ow_shaders)
+
+# SDK 安装：共享库 + 公开头 + SPIR-V。静态构建的内部依赖无法安全导出，不注册安装。
+if(BUILD_SHARED_LIBS)
+    include(CMakePackageConfigHelpers)
+    install(TARGETS ow_engine EXPORT OverWriteEngineTargets
+        RUNTIME DESTINATION bin
+        LIBRARY DESTINATION lib
+        ARCHIVE DESTINATION lib)
+    install(EXPORT OverWriteEngineTargets
+        FILE OverWriteEngineTargets.cmake
+        NAMESPACE OverWriteEngine::
+        DESTINATION lib/cmake/OverWriteEngine)
+    configure_package_config_file(
+        ${CMAKE_CURRENT_SOURCE_DIR}/cmake/OverWriteEngineConfig.cmake.in
+        ${CMAKE_CURRENT_BINARY_DIR}/OverWriteEngineConfig.cmake
+        INSTALL_DESTINATION lib/cmake/OverWriteEngine)
+    write_basic_package_version_file(
+        ${CMAKE_CURRENT_BINARY_DIR}/OverWriteEngineConfigVersion.cmake
+        VERSION ${PROJECT_VERSION}
+        COMPATIBILITY SameMajorVersion)
+    install(FILES
+        ${CMAKE_CURRENT_BINARY_DIR}/OverWriteEngineConfig.cmake
+        ${CMAKE_CURRENT_BINARY_DIR}/OverWriteEngineConfigVersion.cmake
+        DESTINATION lib/cmake/OverWriteEngine)
+    install(DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}/include/ow
+        DESTINATION include)
+    # 安装前需要先构建 ow_shaders（冒烟脚本先 build 再 install）
+    install(DIRECTORY ${OW_SHADER_DIR}/
+        DESTINATION share/OverWriteEngine/shaders
+        FILES_MATCHING PATTERN "*.spv")
+endif()
 
 # 内置插件：物理模拟（重力 + 地面碰撞）
 ow_add_plugin(ow_plugin_physics

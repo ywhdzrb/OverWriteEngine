@@ -2,6 +2,7 @@
 
 ## 使用
 
+- [作为 SDK 使用](sdk.md)：安装、`find_package`、模板与版本策略
 - [架构总览](architecture.md)：技术栈、分层、关键契约、一帧数据流
 - [示例与性能](examples.md)：示例程序的运行方式、操作键位、基准数据
 - [资产管线](asset_pipeline.md)：模型导入、贴图处理、自动 LOD、纹理压缩
