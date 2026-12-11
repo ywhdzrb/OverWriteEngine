@@ -46,16 +46,16 @@ GpuGrass::GpuGrass(rhi::Device& device, std::string_view shader_dir,
 
     // 交叉草叶：两片单位 quad（底部 y=0，顶部 y=1）
     constexpr float kVertices[] = {
-        // 片 1（法线 +Z）
-        -0.5f, 0.0f, 0.0f, 0.0f, 0.0f, 1.0f,
-        0.5f,  0.0f, 0.0f, 0.0f, 0.0f, 1.0f,
-        0.5f,  1.0f, 0.0f, 0.0f, 0.0f, 1.0f,
-        -0.5f, 1.0f, 0.0f, 0.0f, 0.0f, 1.0f,
+        // 片 1（法线 +Z）：位置 xyz、法线 xyz、uv
+        -0.5f, 0.0f, 0.0f, 0.0f, 0.0f, 1.0f, 0.0f, 1.0f,
+        0.5f,  0.0f, 0.0f, 0.0f, 0.0f, 1.0f, 1.0f, 1.0f,
+        0.5f,  1.0f, 0.0f, 0.0f, 0.0f, 1.0f, 1.0f, 0.0f,
+        -0.5f, 1.0f, 0.0f, 0.0f, 0.0f, 1.0f, 0.0f, 0.0f,
         // 片 2（法线 +X）
-        0.0f, 0.0f, -0.5f, 1.0f, 0.0f, 0.0f,
-        0.0f, 0.0f, 0.5f,  1.0f, 0.0f, 0.0f,
-        0.0f, 1.0f, 0.5f,  1.0f, 0.0f, 0.0f,
-        0.0f, 1.0f, -0.5f, 1.0f, 0.0f, 0.0f,
+        0.0f, 0.0f, -0.5f, 1.0f, 0.0f, 0.0f, 0.0f, 1.0f,
+        0.0f, 0.0f, 0.5f,  1.0f, 0.0f, 0.0f, 1.0f, 1.0f,
+        0.0f, 1.0f, 0.5f,  1.0f, 0.0f, 0.0f, 1.0f, 0.0f,
+        0.0f, 1.0f, -0.5f, 1.0f, 0.0f, 0.0f, 0.0f, 0.0f,
     };
     constexpr std::uint32_t kIndices[] = {0, 1, 2, 0, 2, 3, 4, 5, 6, 4, 6, 7};
 
@@ -68,14 +68,16 @@ GpuGrass::GpuGrass(rhi::Device& device, std::string_view shader_dir,
     index_desc.data_ = std::as_bytes(std::span(kIndices));
     index_buffer_ = device_.createBuffer(index_desc);
 
-    const std::array<rhi::VertexAttribute, 4> attributes{{
+    const std::array<rhi::VertexAttribute, 5> attributes{{
         {.location_ = 0, .offset_ = 0, .componentCount_ = 3,
          .format_ = rhi::VertexFormat::Float, .binding_ = 0},
         {.location_ = 1, .offset_ = 12, .componentCount_ = 3,
          .format_ = rhi::VertexFormat::Float, .binding_ = 0},
-        {.location_ = 2, .offset_ = 0, .componentCount_ = 4,
+        {.location_ = 2, .offset_ = 24, .componentCount_ = 2,
+         .format_ = rhi::VertexFormat::Float, .binding_ = 0},
+        {.location_ = 3, .offset_ = 0, .componentCount_ = 4,
          .format_ = rhi::VertexFormat::Float, .binding_ = 1},
-        {.location_ = 3, .offset_ = 16, .componentCount_ = 4,
+        {.location_ = 4, .offset_ = 16, .componentCount_ = 4,
          .format_ = rhi::VertexFormat::Float, .binding_ = 1},
     }};
 
@@ -83,7 +85,7 @@ GpuGrass::GpuGrass(rhi::Device& device, std::string_view shader_dir,
     pipeline_desc.vertexShader_ = vertex_shader;
     pipeline_desc.fragmentShader_ = fragment_shader;
     pipeline_desc.vertexLayout_ = {
-        .stride_ = 24,
+        .stride_ = 32,
         .attributes_ = attributes,
         .instance_stride_ = static_cast<std::uint32_t>(sizeof(Instance)),
     };
@@ -96,7 +98,9 @@ GpuGrass::GpuGrass(rhi::Device& device, std::string_view shader_dir,
         pipeline_desc.color_format_ = *color_format;
     }
     pipeline_desc.sample_count_ = sample_count;
+    pipeline_desc.texture_ = true;   // 草叶贴图（alpha cutout）
     pipeline_ = device_.createPipeline(pipeline_desc);
+    default_texture_ = Texture::createSolid(device_, glm::vec4(1.0f), false);
 }
 
 GpuGrass::~GpuGrass() = default;
@@ -181,6 +185,8 @@ void GpuGrass::draw(rhi::CommandList& commands, const Camera& camera,
     commands.bindVertexBuffer(*vertex_buffer_);
     commands.bindInstanceBuffer(*instance_buffer_);
     commands.bindIndexBuffer(*index_buffer_);
+    Texture* texture = texture_ != nullptr ? texture_ : default_texture_.get();
+    commands.bindTexture(texture->rhiTexture(), rhi::TextureSlot::Albedo);
     commands.pushConstants(&push, static_cast<std::uint32_t>(sizeof(push)));
     commands.drawIndexedInstanced(12, static_cast<std::uint32_t>(instances_.size()));
     draw_calls_ = 1;

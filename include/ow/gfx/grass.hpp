@@ -21,6 +21,7 @@
 #include <glm/glm.hpp>
 
 #include "ow/gfx/terrain.hpp"
+#include "ow/gfx/texture.hpp"
 #include "ow/rhi/rhi.hpp"
 
 namespace ow::gfx {
@@ -36,6 +37,13 @@ public:
     ~GpuGrass();
     GpuGrass(const GpuGrass&) = delete;
     GpuGrass& operator=(const GpuGrass&) = delete;
+
+    // 草叶贴图（RGBA，alpha cutout 决定草叶形状）；空 = 内部 1x1 白色
+    // （纯顶点色矩形）。纹理不拥有，生命周期须覆盖 draw。
+    void setTexture(Texture* texture) noexcept {
+        texture_ = texture;
+    }
+    [[nodiscard]] Texture* texture() const noexcept { return texture_; }
 
     // 从撒点重建实例：位置、yaw、缩放（高度 = scale * height_scale）。
     // 颜色按位置哈希做轻微变化；空列表清空实例。
@@ -82,6 +90,8 @@ private:
     std::unique_ptr<rhi::Buffer> vertex_buffer_;
     std::unique_ptr<rhi::Buffer> index_buffer_;
     std::unique_ptr<rhi::Buffer> instance_buffer_;
+    std::shared_ptr<Texture> default_texture_;
+    Texture* texture_ = nullptr;
     std::vector<Instance> instances_;
     std::uint32_t instance_capacity_ = 0;
     bool instances_dirty_ = false;

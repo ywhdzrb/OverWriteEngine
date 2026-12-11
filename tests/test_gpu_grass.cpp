@@ -3,6 +3,7 @@
 
 #include <ow/gfx/camera.hpp>
 #include <ow/gfx/grass.hpp>
+#include <ow/gfx/texture.hpp>
 #include <ow/gfx/platform.hpp>
 #include <ow/gfx/window.hpp>
 #include <ow/rhi/rhi.hpp>
@@ -133,6 +134,29 @@ int main() {
     const std::size_t changed = differingPixels(first, wind);
     std::printf("[INFO] 风摆帧差异像素：%zu\n", changed);
     check(changed > 20, "风摆改变草叶位置");
+
+    // 草叶贴图/impostor：8x8 纹理中间两列不透明，alpha cutout 裁掉两侧
+    std::vector<std::byte> grass_pixels(8U * 8U * 4U, std::byte{0});
+    for (int y = 0; y < 8; ++y) {
+        for (int x = 0; x < 8; ++x) {
+            const std::size_t index = (static_cast<std::size_t>(y) * 8U + x) * 4U;
+            const bool blade = x >= 3 && x <= 4;
+            grass_pixels[index] = std::byte{blade ? 255 : 0};
+            grass_pixels[index + 1] = std::byte{blade ? 255 : 0};
+            grass_pixels[index + 2] = std::byte{blade ? 255 : 0};
+            grass_pixels[index + 3] = std::byte{blade ? 255 : 0};
+        }
+    }
+    const std::shared_ptr<gfx::Texture> grass_texture = gfx::Texture::create(
+        *device, std::span<const std::byte>(grass_pixels), 8, 8, false, 1.0f,
+        rhi::TextureFormat::Rgba8Unorm);
+    grass.setTexture(grass_texture.get());
+    const std::vector<std::byte> shaped = render_frame(0.0f);
+    std::printf("[INFO] 草叶纹理：%zu -> %zu 绿色像素\n", greenPixels(first),
+                greenPixels(shaped));
+    check(greenPixels(shaped) < greenPixels(first) * 3 / 4, "alpha cutout 裁掉草叶两侧");
+    check(differingPixels(first, shaped) > 0, "草叶纹理改变渲染");
+    grass.setTexture(nullptr);
 
     // 远处草（相机前方 20m 以上）+ 视距剔除
     std::vector<gfx::VegetationPlacement> distant = placements;

@@ -32,7 +32,7 @@
 - 纹理：KTX2 Basis 超压缩（ETC1S/UASTC）经 vendored Basis Universal 转码为
   RGBA8（2D 单图，块对齐 padding 裁剪）。
 - 植被：`GpuGrass` 实例化草渲染（交叉草叶、顶点风摆、高度渐变、视距/哈希
-  密度剔除、单面低模 LOD，单 draw）。
+  密度剔除、单面低模 LOD、草叶贴图 alpha cutout，单 draw）。
 - 渲染：SDF 反射法线贴图数组（`setSdfReflectionTextures` 第三个参数，
   三平面切线斜率扰动命中法线，set24）。
 - 渲染：SDF 反射每实例 UV 缩放（`SdfMeshInstance::uv_scale_`，编码进层纹理

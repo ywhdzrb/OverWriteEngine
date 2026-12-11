@@ -406,7 +406,9 @@ grass.draw(commands, camera, elapsed_seconds);
 fade_start, min_density)` 在顶点着色器做视距与哈希密度剔除：超过 `max_distance`
 的草叶退化到裁剪外，`fade_start..max_distance` 之间密度从 1 线性降到
 `min_density`（0 关闭剔除）。`setLeafLod(distance)` 让超过距离的草叶只保留
-第一片 quad（单面低模，减少远处顶点/填充开销），0 关闭。密度曲线
+第一片 quad（单面低模，减少远处顶点/填充开销），0 关闭。`setTexture(tex)`
+提供草叶贴图（RGBA，alpha cutout 决定草叶形状，默认 1x1 白色 = 纯顶点色），
+可用于远处 impostor 风格的草叶细节。密度曲线
 （ecotone）按高度或法线 Y 调制保留概率：
 
 ```cpp

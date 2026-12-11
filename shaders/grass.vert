@@ -2,8 +2,9 @@
 // GPU 草：交叉草叶 quad 实例化；视距/密度剔除、风摆与高度渐变。
 layout(location = 0) in vec3 in_position;  // 草叶局部坐标（y = 0..1）
 layout(location = 1) in vec3 in_normal;    // 草叶朝向（简单光照）
-layout(location = 2) in vec4 in_position_height;  // 实例：世界位置 xyz + 高度
-layout(location = 3) in vec4 in_color_yaw;        // 实例：颜色 rgb + yaw
+layout(location = 2) in vec2 in_uv;                // 草叶贴图 UV
+layout(location = 3) in vec4 in_position_height;  // 实例：世界位置 xyz + 高度
+layout(location = 4) in vec4 in_color_yaw;        // 实例：颜色 rgb + yaw
 
 layout(push_constant) uniform Push {
     mat4 view_projection;
@@ -13,6 +14,7 @@ layout(push_constant) uniform Push {
 } pc;
 
 layout(location = 0) out vec3 out_color;
+layout(location = 1) out vec2 out_uv;
 
 void main() {
     const float dist = distance(in_position_height.xz, pc.camera_cull.xz);
@@ -65,4 +67,5 @@ void main() {
         vec3(pc.time_wind.w) +
         vec3(pc.time_wind.z) * max(dot(normal, sun_dir), 0.0);
     out_color = in_color_yaw.rgb * light * (0.55 + 0.45 * in_position.y);
+    out_uv = in_uv;
 }
