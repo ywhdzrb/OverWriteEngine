@@ -6,10 +6,12 @@
 #include <atomic>
 #include <cmath>
 #include <cstddef>
+#include <cstring>
 #include <limits>
 #include <thread>
 
 #include <glm/gtc/constants.hpp>
+#include <glm/gtc/packing.hpp>
 #include <glm/gtc/matrix_inverse.hpp>
 
 #include <ow/gfx/material.hpp>
@@ -78,13 +80,15 @@ RayTracer::RayTracer(ow::rhi::Device& device, RayTracerDesc desc)
 
     ow::rhi::TextureDesc texture_desc{};
     texture_desc.size_ = {desc_.width_, desc_.height_};
-    texture_desc.format_ = ow::rhi::TextureFormat::Rgba8Unorm;
+    texture_desc.format_ = desc_.linear_output_ ? ow::rhi::TextureFormat::Rgba16Float
+                                                : ow::rhi::TextureFormat::Rgba8Unorm;
     texture_desc.generateMipmaps_ = false;
     texture_desc.address_u_ = ow::rhi::SamplerAddressMode::ClampToEdge;
     texture_desc.address_v_ = ow::rhi::SamplerAddressMode::ClampToEdge;
     texture_desc.anisotropy_ = 1.0f;
+    const std::size_t pixel_bytes = desc_.linear_output_ ? 8U : 4U;
     std::vector<std::byte> initial(
-        static_cast<std::size_t>(desc_.width_) * desc_.height_ * 4U, std::byte{0});
+        static_cast<std::size_t>(desc_.width_) * desc_.height_ * pixel_bytes, std::byte{0});
     texture_desc.pixels_ = initial;
     texture_ = std::make_shared<ow::gfx::Texture>(device.createTexture(texture_desc));
 }
@@ -390,8 +394,9 @@ void RayTracer::render(const ow::gfx::Camera& camera, int samples) {
                             forward + right * (jx * half_width) + up * (jy * half_height));
                         color += trace(camera.position(), direction, random_state);
                     }
-                    accumulation_[static_cast<std::size_t>(y) * width + x] +=
-                        color / static_cast<float>(requested_samples);
+                    // 累加原始采样值，updateTexture 统一除以总样本数；
+                    // 在每次 render 内先平均再除总采样数会低估多次累积的亮度
+                    accumulation_[static_cast<std::size_t>(y) * width + x] += color;
                 }
             }
         });
@@ -416,9 +421,22 @@ void RayTracer::updateTexture() {
     if (texture_ == nullptr || device_ == nullptr || sample_count_ == 0) {
         return;
     }
+    const float inverse_samples = 1.0f / static_cast<float>(sample_count_);
+    if (desc_.linear_output_) {
+        const std::size_t pixel_bytes = 8U;
+        std::vector<std::byte> pixels(
+            static_cast<std::size_t>(desc_.width_) * desc_.height_ * pixel_bytes);
+        for (std::size_t index = 0; index < accumulation_.size(); ++index) {
+            const glm::vec3 average = accumulation_[index] * inverse_samples;
+            const auto half = glm::packHalf(glm::vec4(average, 1.0f));
+            static_assert(sizeof(half) == 8, "half4 必须为 8 字节");
+            std::memcpy(pixels.data() + index * pixel_bytes, &half, sizeof(half));
+        }
+        device_->updateTexture(texture_->rhiTexture(), pixels);
+        return;
+    }
     std::vector<std::byte> pixels(
         static_cast<std::size_t>(desc_.width_) * desc_.height_ * 4U);
-    const float inverse_samples = 1.0f / static_cast<float>(sample_count_);
     for (std::size_t index = 0; index < accumulation_.size(); ++index) {
         const glm::vec3 average = accumulation_[index] * inverse_samples;
         const glm::vec3 mapped = average / (average + glm::vec3(1.0f));

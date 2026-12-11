@@ -27,6 +27,9 @@ struct RayTracerDesc {
     glm::vec3 sun_color_{3.0f};
     glm::vec3 sky_top_{0.15f, 0.25f, 0.55f};
     glm::vec3 sky_bottom_{0.55f, 0.6f, 0.65f};
+    // true = 输出 Rgba16Float 线性辐射度（不色调映射），可传给
+    // Renderer::setGiTexture 参与实时渲染；false = RGBA8 色调映射预览
+    bool linear_output_ = false;
 };
 
 class RayTracer {
@@ -47,7 +50,8 @@ public:
     // 清空累积缓冲（几何或光照变化后调用）。
     void reset();
 
-    // 把当前累积结果色调映射并上传到纹理（主线程，内部等待 GPU 空闲）。
+    // 把当前累积结果上传到纹理（LDR 色调映射或线性半浮点，见 linear_output_）。
+    // 主线程调用，内部等待 GPU 空闲。
     void updateTexture();
 
     [[nodiscard]] std::uint32_t triangleCount() const noexcept;

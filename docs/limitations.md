@@ -116,9 +116,10 @@
   同步提交会等待 GPU，透明单元多于 2048 或非有限距离时回退 CPU；粒子排序不走该接口
 - 光追插件是 CPU 路径追踪（中位数 BVH + 太阳直射阴影 + 余弦半球弹射 + 渐进累积），
   只取网格基础色，不采样贴图/法线/ORM，不处理蒙皮/粒子/透明；几何变化后需手动
-  `build` 重建 BVH；输出为离屏纹理，不参与主场景光照。RHI 另提供硬件光追最小接口
-  （BLAS/TLAS + compute ray query，只支持静态三角形、`update` 同步重建），渲染器与
-  插件尚未接入
+  `build` 重建 BVH；默认输出 RGBA8 色调映射预览，`linear_output_` 输出 Rgba16Float
+  线性辐射度，可作为屏幕空间 GI 传给 `Renderer::setGiTexture`（相机视角需与主渲染
+  一致）。RHI 另提供硬件光追最小接口（BLAS/TLAS + compute ray query，只支持静态
+  三角形、`update` 同步重建），渲染器与插件尚未接入
 - WebView 插件依赖系统 `webkit2gtk-4.1`（GTK3），未安装时插件不构建；
   WebKit 在独立共享 GTK 线程运行，Wayland 下强制禁用 DMABUF 渲染器（否则线程内
   GBM 分配失败）；页面按快照刷新（默认 10fps，可调 16ms-5s），每次上传纹理

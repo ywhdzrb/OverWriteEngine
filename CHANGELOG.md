@@ -22,6 +22,8 @@
   点击可聚焦控件自动接管焦点；`ui::TextField` 单行文本输入（系统输入法
   预编辑/提交、UTF-8 光标与退格、回车提交）；`ui::ScrollView` 滚轮滚动、
   裁剪与滚动条。
+- 光追插件：`linear_output_` 输出 Rgba16Float 线性辐射度，可接
+  `Renderer::setGiTexture` 参与主渲染间接光；修复多次累积的双重平均导致亮度低估。
 - 模型：FBX morpher 多 keyframe 通道按 `target_weight` 分段插值
   （`MorphTarget::channel_`、`Mesh/SkinnedMesh::setMorphChannelWeights`）；
   `anim::MorphPlayer` 提供权重剪辑的播放/循环/采样。

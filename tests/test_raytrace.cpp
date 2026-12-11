@@ -1,16 +1,19 @@
 // CPU 光追插件测试：BVH 构建、红色球像素、渐进累积、相机变化重置。
 
 #include <cstdio>
+#include <cstring>
 #include <memory>
 #include <vector>
 
 #include <glm/glm.hpp>
+#include <glm/gtc/packing.hpp>
 
 #include <ow/gfx/camera.hpp>
 #include <ow/gfx/material.hpp>
 #include <ow/gfx/mesh.hpp>
 #include <ow/gfx/mesh_component.hpp>
 #include <ow/gfx/platform.hpp>
+#include <ow/gfx/renderer.hpp>
 #include <ow/gfx/window.hpp>
 #include <ow/rhi/rhi.hpp>
 #include <ow/rhi/vulkan.hpp>
@@ -116,6 +119,94 @@ int main() {
 
     tracer.reset();
     check(tracer.sampleCount() == 0, "reset 清空累积");
+
+    // 线性输出：Rgba16Float 不色调映射，可传给 Renderer::setGiTexture
+    {
+        raytrace::RayTracerDesc linear_desc = desc;
+        linear_desc.linear_output_ = true;
+        linear_desc.sky_top_ = {2.0f, 0.0f, 0.0f};
+        linear_desc.sky_bottom_ = {2.0f, 0.0f, 0.0f};
+        raytrace::RayTracer linear_tracer(*device, linear_desc);
+        linear_tracer.build(scene);
+        camera.setPosition({0.0f, 0.0f, 3.0f});
+        camera.setTarget({0.0f, 0.0f, 0.0f});
+        linear_tracer.render(camera, 2);
+        linear_tracer.updateTexture();
+        std::vector<std::byte> linear_pixels;
+        device->readTexture(linear_tracer.texture()->rhiTexture(), linear_pixels);
+        check(linear_pixels.size() == 48U * 48U * 8U, "线性输出为 Rgba16Float");
+        const std::size_t corner_index = (2U * 48U + 2U) * 8U;
+        std::uint16_t red_half = 0;
+        std::memcpy(&red_half, linear_pixels.data() + corner_index, sizeof(red_half));
+        const float red = glm::unpackHalf1x16(red_half);
+        std::printf("[INFO] 线性天空 R=%.3f\n", red);
+        check(red > 1.5f, "线性输出保留 HDR 天空亮度（R>1.5）");
+        check(device->validationErrorCount() == 0, "线性纹理上传无验证错误");
+
+        // 接入 Renderer：线性光追纹理作为屏幕空间 GI（setGiTexture）
+        {
+            scene::Scene gi_scene;
+            const auto gi_entity = gi_scene.createEntity();
+            gfx::MeshComponent gi_component;
+            gi_component.mesh_ = gfx::Mesh::createSphere(*device, 1.0f, 32, 16);
+            auto gi_material = std::make_shared<gfx::Material>();
+            gi_material->base_color_ = {1.0f, 1.0f, 1.0f};
+            gi_material->roughness_ = 1.0f;
+            gi_material->metallic_ = 0.0f;
+            gi_component.material_ = gi_material;
+            gi_scene.getEntity(gi_entity)->add<gfx::MeshComponent>(std::move(gi_component));
+
+            gfx::Renderer renderer(*device, OW_SHADER_DIR,
+                                   rhi::RenderTargetFormat::Rgba8Unorm);
+            renderer.setSunColor({0.0f, 0.0f, 0.0f}, 0.0f);
+            renderer.setAmbient({0.0f, 0.0f, 0.0f});
+
+            rhi::RenderTargetDesc color_desc{};
+            color_desc.size_ = {64, 64};
+            color_desc.format_ = rhi::RenderTargetFormat::Rgba8Unorm;
+            const std::unique_ptr<rhi::RenderTarget> gi_target =
+                device->createRenderTarget(color_desc);
+            rhi::RenderTargetDesc depth_desc{};
+            depth_desc.size_ = {64, 64};
+            depth_desc.format_ = rhi::RenderTargetFormat::Depth32Float;
+            const std::unique_ptr<rhi::RenderTarget> gi_depth =
+                device->createRenderTarget(depth_desc);
+
+            const auto render_gi = [&](rhi::Texture* gi_texture) {
+                renderer.setGiTexture(gi_texture);
+                device->beginFrame();
+                rhi::RenderTarget* targets[] = {gi_target.get()};
+                rhi::RenderPassDesc pass{};
+                pass.color_targets_ = targets;
+                pass.depth_target_ = gi_depth.get();
+                pass.clear_color_ = {.red_ = 0.0f, .green_ = 0.0f, .blue_ = 0.0f,
+                                     .alpha_ = 1.0f};
+                rhi::CommandList& commands = device->commandList();
+                commands.beginPass(pass);
+                renderer.render(commands, {64, 64}, gi_scene, camera);
+                commands.endPass();
+                device->endFrame();
+                device->waitIdle();
+                std::vector<std::byte> pixels;
+                device->readTexture(*gi_target, pixels);
+                return pixels;
+            };
+            const auto red_sum = [](const std::vector<std::byte>& pixels) {
+                long long sum = 0;
+                for (std::size_t i = 0; i + 3 < pixels.size(); i += 4) {
+                    sum += std::to_integer<int>(pixels[i]);
+                }
+                return sum;
+            };
+            const auto without_gi = render_gi(nullptr);
+            const auto with_gi = render_gi(&linear_tracer.texture()->rhiTexture());
+            std::printf("[INFO] 球体 R 总和：无 GI=%lld，光追 GI=%lld\n",
+                        red_sum(without_gi), red_sum(with_gi));
+            check(red_sum(with_gi) > red_sum(without_gi) + 5000,
+                  "光追纹理接入 setGiTexture 后球体被红色 GI 照亮");
+            check(device->validationErrorCount() == 0, "GI 接入渲染无验证错误");
+        }
+    }
 
     if (g_failures == 0) {
         std::printf("[OK] CPU 光追：BVH/路径追踪/累积\n");
