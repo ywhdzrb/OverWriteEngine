@@ -259,10 +259,39 @@ auto filtered = ow::net::filterSnapshotForPeer(snapshot, ownership, peer_positio
 ownership, rule)` 一次生成所有 peer 的裁剪后快照（按注册顺序）。路由只做快照生成，
 不跟踪 ack/基线、不做发送调度；每个 peer 的基线快照与发送节奏由应用维护。
 
+## 数据报加密
+
+头文件：`ow/net/cipher.hpp`
+
+```cpp
+class MyAead final : public ow::net::DatagramCipher {
+    // seal/open 内部可调用 libsodium、mbedTLS 等经过审计的实现；
+    // nonce 递增与重放窗口由实现负责
+};
+
+ow::net::UdpSocket socket;
+socket.open(0);
+MyAead cipher(/* key */);
+ow::net::EncryptedTransport transport(socket, cipher);
+
+transport.sendTo(peer, plaintext);
+std::vector<std::byte> out(1400);
+ow::net::NetAddress from;
+if (auto size = transport.receiveFrom(out, from, 0)) {
+    // *size 字节明文
+}
+```
+
+引擎不内置密码学算法。`DatagramCipher` 只约定 `overhead/seal/open`：`seal` 返回密文
+长度（0 = 失败），`open` 认证失败必须返回 0 且不输出明文。`EncryptedTransport`
+负责容量检查、收发与坏包计数，认证失败的包不会交给调用方。
+
 ## 限制
 
-- 可靠消息通道只覆盖小消息，有 AIMD 拥塞控制（窗口/慢启动/RTT 估计），没有加密或
-  鉴权；快照走不可靠 UDP，可用 `SnapshotDelta` 增量压缩减小体积。
+- 可靠消息通道只覆盖小消息，有 AIMD 拥塞控制（窗口/慢启动/RTT 估计）；
+  加密与鉴权走 `DatagramCipher`/`EncryptedTransport` 接缝，引擎本身不提供算法，
+  密钥协商与应用层协议由项目自行决定；快照走不可靠 UDP，可用 `SnapshotDelta`
+  增量压缩减小体积。
 - 有基础客户端预测/权威回滚重放（`PredictionBuffer`，pending 默认上限 256）和
   服务器端延迟补偿回溯（`LagCompensation`，按 RTT+插值延迟采样历史快照）；只回溯
   变换，没有内置命中盒/骨骼命中，命中判定由应用完成。可靠消息通道 `ReliableChannel`

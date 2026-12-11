@@ -50,8 +50,9 @@
   （`filterSnapshotForPeer`），带宽预算按优先级截断（`selectReplicationSnapshot`），
   `ReplicationRouter` 可为多客户端生成各自快照；出生/销毁事件由 `makeEntityEvents`
   生成（单包上限 100 条）；没有发送调度/ack 跟踪/动态预算；
-  可靠通道有 AIMD 拥塞控制（初始/最大窗口、超时减半）与 RTT 估计，无加密/鉴权，
-  payload ≤1024B；缺口重试耗尽的失败语义需要重建通道/重新同步；
+  可靠通道有 AIMD 拥塞控制（初始/最大窗口、超时减半）与 RTT 估计，payload ≤1024B；
+  `DatagramCipher` + `EncryptedTransport` 提供加密接缝，引擎不内置密码学算法，
+  密钥协商/重放防护由应用实现；缺口重试耗尽的失败语义需要重建通道/重新同步；
   sequence 与 tick 均为 32 位不回绕，
   快照实体上限 1488（一包不超过 IPv4 UDP 65507 字节）；提供
   `net::fragmentMessage` / `FragmentReassembler` 做 MTU 分片与乱序重组

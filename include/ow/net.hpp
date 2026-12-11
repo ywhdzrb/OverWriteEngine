@@ -3,6 +3,7 @@
 // 只提供传输与状态层，不包含游戏逻辑、实体生命周期或玩法判定。
 #pragma once
 
+#include "ow/net/cipher.hpp"
 #include "ow/net/codec.hpp"
 #include "ow/net/delta.hpp"
 #include "ow/net/prediction.hpp"
