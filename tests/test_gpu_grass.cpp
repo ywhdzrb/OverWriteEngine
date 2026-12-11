@@ -1,0 +1,149 @@
+// GPU 草测试：实例化交叉草叶渲染、风摆帧差异、空实例 no-op。
+// 离屏 64x64，读回绿色像素计数。
+
+#include <ow/gfx/camera.hpp>
+#include <ow/gfx/grass.hpp>
+#include <ow/gfx/platform.hpp>
+#include <ow/gfx/window.hpp>
+#include <ow/rhi/rhi.hpp>
+#include <ow/rhi/vulkan.hpp>
+
+#include <cmath>
+#include <cstddef>
+#include <cstdint>
+#include <cstdio>
+#include <cstdlib>
+#include <memory>
+#include <vector>
+
+#ifndef OW_SHADER_DIR
+#error "OW_SHADER_DIR 未定义：请通过 CMake 构建"
+#endif
+
+namespace {
+
+int g_failures = 0;
+
+void check(bool condition, const char* what) {
+    if (condition) {
+        std::printf("[OK] %s\n", what);
+    } else {
+        std::printf("[FAIL] %s\n", what);
+        ++g_failures;
+    }
+}
+
+std::size_t greenPixels(const std::vector<std::byte>& pixels) {
+    std::size_t count = 0;
+    for (std::size_t i = 0; i + 3 < pixels.size(); i += 4) {
+        const int r = std::to_integer<int>(pixels[i]);
+        const int g = std::to_integer<int>(pixels[i + 1]);
+        const int b = std::to_integer<int>(pixels[i + 2]);
+        if (g > r + 10 && g > b + 10) {
+            ++count;
+        }
+    }
+    return count;
+}
+
+std::size_t differingPixels(const std::vector<std::byte>& left,
+                            const std::vector<std::byte>& right) {
+    std::size_t count = 0;
+    for (std::size_t i = 0; i + 3 < left.size(); i += 4) {
+        if (left[i] != right[i] || left[i + 1] != right[i + 1] ||
+            left[i + 2] != right[i + 2]) {
+            ++count;
+        }
+    }
+    return count;
+}
+
+} // namespace
+
+int main() {
+    using namespace ow;
+
+    if (std::getenv("WAYLAND_DISPLAY") == nullptr && std::getenv("DISPLAY") == nullptr) {
+        std::printf("[SKIP] 无显示环境，跳过 GPU 草测试\n");
+        return 0;
+    }
+
+    gfx::Platform platform;
+    gfx::Window window("OW GPU 草测试", 64, 64);
+    const std::unique_ptr<rhi::Device> device = rhi::createVulkanDevice({
+        .native_window_ = window.nativeHandle(),
+        .enable_validation_ = true,
+        .sample_count_ = 1,
+    });
+    if (device == nullptr) {
+        std::printf("[SKIP] Vulkan 设备创建失败\n");
+        return 0;
+    }
+
+    gfx::Camera camera;
+    camera.setPerspective(45.0f, 0.1f, 100.0f);
+    camera.setAspectRatio(1.0f);
+    camera.setPosition({0.0f, 2.0f, 8.0f});
+    camera.setTarget({0.0f, 0.5f, 0.0f});
+
+    std::vector<gfx::VegetationPlacement> placements;
+    for (int i = 0; i < 60; ++i) {
+        const float x = -2.5f + static_cast<float>(i % 10) * 0.55f;
+        const float z = -1.0f + static_cast<float>(i / 10) * 0.5f;
+        gfx::VegetationPlacement placement;
+        placement.position_ = {x, 0.0f, z};
+        placement.yaw_ = static_cast<float>(i) * 0.7f;
+        placement.scale_ = 1.0f;
+        placements.push_back(placement);
+    }
+
+    gfx::GpuGrass grass(*device, OW_SHADER_DIR, rhi::RenderTargetFormat::Rgba8Unorm, 1);
+    grass.setPlacements(placements);
+    check(grass.instanceCount() == placements.size(), "实例数量与撒点一致");
+
+    rhi::RenderTargetDesc color_desc{};
+    color_desc.size_ = {64, 64};
+    color_desc.format_ = rhi::RenderTargetFormat::Rgba8Unorm;
+    const auto color_target = device->createRenderTarget(color_desc);
+
+    const auto render_frame = [&](float time_seconds) {
+        device->beginFrame();
+        rhi::RenderTarget* targets[] = {color_target.get()};
+        rhi::RenderPassDesc pass{};
+        pass.color_targets_ = targets;
+        pass.clear_color_ = {.red_ = 0.0f, .green_ = 0.0f, .blue_ = 0.0f, .alpha_ = 1.0f};
+        rhi::CommandList& commands = device->commandList();
+        commands.beginPass(pass);
+        grass.draw(commands, camera, time_seconds);
+        commands.endPass();
+        device->endFrame();
+        device->waitIdle();
+        std::vector<std::byte> pixels;
+        device->readTexture(*color_target, pixels);
+        return pixels;
+    };
+
+    const std::vector<std::byte> first = render_frame(0.0f);
+    check(grass.lastDrawCalls() == 1, "单次实例化 draw");
+    const std::size_t green = greenPixels(first);
+    std::printf("[INFO] 绿色像素：%zu\n", green);
+    check(green > 100, "草叶渲染出现绿色像素");
+
+    const std::vector<std::byte> wind = render_frame(1.5f);
+    const std::size_t changed = differingPixels(first, wind);
+    std::printf("[INFO] 风摆帧差异像素：%zu\n", changed);
+    check(changed > 20, "风摆改变草叶位置");
+
+    grass.clear();
+    const std::vector<std::byte> empty = render_frame(0.0f);
+    check(greenPixels(empty) == 0 && grass.lastDrawCalls() == 0,
+          "空实例不绘制");
+    check(device->validationErrorCount() == 0, "无 Vulkan 验证错误");
+
+    if (g_failures == 0) {
+        std::printf("[OK] GPU 草全部用例通过\n");
+        return 0;
+    }
+    std::printf("[FAIL] %d 项失败\n", g_failures);
+    return 1;
+}

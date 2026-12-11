@@ -390,7 +390,19 @@ auto placements = ow::gfx::scatterVegetation(terrain, config);
 ```
 
 `heightAt`/`normalAt` 用双线性采样和中心差分；分块网格带向下裙边隐藏 LOD
-接缝；植被用抖动网格均匀撒点，可按坡度/高度过滤，同种子结果确定。密度曲线
+接缝；植被用抖动网格均匀撒点，可按坡度/高度过滤，同种子结果确定。
+
+撒点结果可交给 `GpuGrass` 做实例化渲染（交叉草叶、顶点风摆、高度渐变）：
+
+```cpp
+ow::gfx::GpuGrass grass(device, OW_SHADER_DIR);
+grass.setPlacements(scatterVegetation(terrain, config));  // 撒点变化时更新
+// 场景 pass 内：
+grass.draw(commands, camera, elapsed_seconds);
+```
+
+实例缓冲在 `setPlacements` 时上传，`draw` 每帧只更新推送常量并提交一次
+`drawIndexedInstanced`；不透明、双面、无深度附件要求。密度曲线
 （ecotone）按高度或法线 Y 调制保留概率：
 
 ```cpp

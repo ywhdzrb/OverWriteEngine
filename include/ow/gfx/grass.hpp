@@ -1,0 +1,76 @@
+// GPU 草：交叉草叶 quad 的实例化渲染器。
+// 职责：把撒点结果（位置/朝向/缩放）转换为实例缓冲，一次 drawIndexedInstanced
+//       绘制全部草叶；风摆与高度渐变在顶点着色器中完成。
+// 设计：
+//   - 共享 8 顶点交叉 quad（两片），实例提供世界位置/高度/颜色/yaw
+//   - 实例数据在 setPlacements 时上传（撒点静态），draw 只更新推送常量
+//   - 不透明、关闭背面剔除；深度测试开、写开（调用方的 pass 要有深度附件）
+// 依赖：RHI 图形管线、Camera、VegetationPlacement。
+// 线程安全：限主线程。
+
+#pragma once
+
+#include <cstdint>
+#include <memory>
+#include <optional>
+#include <span>
+#include <string_view>
+#include <vector>
+
+#include <glm/glm.hpp>
+
+#include "ow/gfx/terrain.hpp"
+#include "ow/rhi/rhi.hpp"
+
+namespace ow::gfx {
+
+class Camera;
+
+class GpuGrass {
+public:
+    // color_format 为空时跟随交换链；离屏测试必须与附件格式一致。
+    GpuGrass(rhi::Device& device, std::string_view shader_dir,
+             std::optional<rhi::RenderTargetFormat> color_format = std::nullopt,
+             std::uint32_t sample_count = 0);
+    ~GpuGrass();
+    GpuGrass(const GpuGrass&) = delete;
+    GpuGrass& operator=(const GpuGrass&) = delete;
+
+    // 从撒点重建实例：位置、yaw、缩放（高度 = scale * height_scale）。
+    // 颜色按位置哈希做轻微变化；空列表清空实例。
+    void setPlacements(std::span<const VegetationPlacement> placements,
+                       float height_scale = 0.6f);
+    void clear();
+    [[nodiscard]] std::size_t instanceCount() const noexcept { return instances_.size(); }
+
+    // 在已开启的 pass 内绘制（一次实例化 draw）。
+    void draw(rhi::CommandList& commands, const Camera& camera, float time_seconds,
+              const glm::vec3& sun_direction = {0.4f, 1.0f, 0.3f},
+              const glm::vec3& sun_color = {1.0f, 1.0f, 1.0f},
+              float sun_intensity = 1.0f,
+              const glm::vec3& ambient = {0.25f, 0.28f, 0.22f},
+              float wind_strength = 0.08f);
+
+    // 最近一次 draw 的实例化 draw call 数（0/1，测试用）
+    [[nodiscard]] std::uint32_t lastDrawCalls() const noexcept { return draw_calls_; }
+
+private:
+    struct Instance {
+        glm::vec4 position_height_{0.0f};  // xyz = 世界位置，w = 高度
+        glm::vec4 color_yaw_{0.0f};        // rgb = 颜色，w = yaw
+    };
+
+    void uploadInstances();
+
+    rhi::Device& device_;
+    std::unique_ptr<rhi::Pipeline> pipeline_;
+    std::unique_ptr<rhi::Buffer> vertex_buffer_;
+    std::unique_ptr<rhi::Buffer> index_buffer_;
+    std::unique_ptr<rhi::Buffer> instance_buffer_;
+    std::vector<Instance> instances_;
+    std::uint32_t instance_capacity_ = 0;
+    bool instances_dirty_ = false;
+    std::uint32_t draw_calls_ = 0;
+};
+
+} // namespace ow::gfx
