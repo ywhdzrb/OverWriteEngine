@@ -533,6 +533,36 @@ void WebView::scroll(float delta_x, float delta_y) {
     impl_->state_->pending_scripts_.push_back(script);
 }
 
+void WebView::drag(float from_x, float from_y, float to_x, float to_y, int steps) {
+    const auto finite = [](float value) {
+        return std::isfinite(value) && std::abs(value) <= 1.0e6f;
+    };
+    if (!finite(from_x) || !finite(from_y) || !finite(to_x) || !finite(to_y) ||
+        steps < 1 || steps > 64) {
+        std::lock_guard<std::mutex> lock(runtime().mutex_);
+        impl_->state_->error_ = "drag：坐标必须是有限值，steps 必须在 1..64";
+        return;
+    }
+    const std::string script =
+        "(() => { const x0 = " + std::to_string(from_x) + ", y0 = " +
+        std::to_string(from_y) + ", x1 = " + std::to_string(to_x) +
+        ", y1 = " + std::to_string(to_y) + ", steps = " + std::to_string(steps) +
+        "; const target = document.elementFromPoint(x0, y0) || document.body;"
+        "const init = (x, y, buttons) => ({clientX: x, clientY: y, bubbles: true,"
+        "cancelable: true, buttons: buttons, button: 0});"
+        "target.dispatchEvent(new PointerEvent('pointerdown', init(x0, y0, 1)));"
+        "target.dispatchEvent(new MouseEvent('mousedown', init(x0, y0, 1)));"
+        "for (let i = 1; i <= steps; ++i) { const t = i / steps;"
+        "const x = x0 + (x1 - x0) * t, y = y0 + (y1 - y0) * t;"
+        "const element = document.elementFromPoint(x, y) || target;"
+        "element.dispatchEvent(new PointerEvent('pointermove', init(x, y, 1)));"
+        "element.dispatchEvent(new MouseEvent('mousemove', init(x, y, 1))); }"
+        "target.dispatchEvent(new PointerEvent('pointerup', init(x1, y1, 0)));"
+        "target.dispatchEvent(new MouseEvent('mouseup', init(x1, y1, 0))); })()";
+    std::lock_guard<std::mutex> lock(runtime().mutex_);
+    impl_->state_->pending_scripts_.push_back(script);
+}
+
 void WebView::setRefreshInterval(std::uint32_t milliseconds) {
     std::lock_guard<std::mutex> lock(runtime().mutex_);
     impl_->state_->refresh_ms_ = std::clamp(milliseconds, 16U, 5000U);
