@@ -91,7 +91,7 @@ batch.end();
 命中测试反向遍历。按下命中元素后由 `UiRoot` 捕获指针，直到抬起（拖出按钮不会误触）。
 `update` 返回 `true` 表示指针在 UI 上或正在拖拽，应用应据此阻止相机/角色输入。滚轮放在 `Pointer::wheel_`（向上为正），由指针下方最近的 `ScrollView` 消费；滚到两端时返回未消费。
 
-`ScrollView` 用 `setContentHeight` 声明内容高度，`setScrollOffset` 直接定位，`childScrollOffset` 让子元素随滚动偏移参与绘制与命中。子元素绘制裁剪到容器矩形；SpriteBatch 只有单个裁剪矩形，嵌套 ScrollView 的内层会覆盖外层裁剪。
+`ScrollView` 用 `setContentHeight` 声明内容高度，`setScrollOffset` 直接定位，`childScrollOffset` 让子元素随滚动偏移参与绘制与命中。子元素绘制裁剪到容器矩形；嵌套 ScrollView/ListView 的裁剪与父级求交，不会超出外层范围。
 
 `ListView` 用 `setItemCount`/`setItemHeight` 声明数据规模，`setItemBuilder` 在每帧只对 `visibleRange()` 内的项回调绘制；`setOnSelect` 报告点击索引，`selected()` 保留当前选中（显示高亮条）。列表不拥有数据，项内容由 builder 根据索引绘制。
 

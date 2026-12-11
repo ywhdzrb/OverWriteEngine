@@ -21,6 +21,18 @@ void drawRect(gfx::SpriteBatch& batch, const glm::vec2& center, const glm::vec2&
     batch.draw(sprite);
 }
 
+// 与当前裁剪矩形求交：saved 宽或高 <= 0 表示没有父裁剪
+glm::vec4 intersectClip(const glm::vec4& saved, const glm::vec4& clip) {
+    if (saved.z <= 0.0f || saved.w <= 0.0f) {
+        return clip;
+    }
+    const float min_x = std::max(clip.x, saved.x);
+    const float min_y = std::max(clip.y, saved.y);
+    const float max_x = std::min(clip.x + clip.z, saved.x + saved.z);
+    const float max_y = std::min(clip.y + clip.w, saved.y + saved.w);
+    return {min_x, min_y, std::max(max_x - min_x, 0.0f), std::max(max_y - min_y, 0.0f)};
+}
+
 bool isUtf8Continuation(char value) {
     return (static_cast<unsigned char>(value) & 0xC0U) == 0x80U;
 }
@@ -310,10 +322,10 @@ void ScrollView::draw(gfx::SpriteBatch& batch) const {
         return;
     }
     drawRect(batch, worldCenter(), size_, glm::vec4(0.10f, 0.11f, 0.14f, 0.9f));
-    // 裁剪：内层 ScrollView 直接覆盖外层裁剪（SpriteBatch 只有单个裁剪矩形）
+    // 裁剪与父级求交：嵌套 ScrollView 不会超出外层范围
     const glm::vec4 saved_clip = batch.clipRect();
     const glm::vec2 origin = worldPosition();
-    batch.setClipRect({origin.x, origin.y, size_.x, size_.y});
+    batch.setClipRect(intersectClip(saved_clip, {origin.x, origin.y, size_.x, size_.y}));
     drawChildren(batch);
     batch.setClipRect(saved_clip);
 
@@ -408,7 +420,7 @@ void ListView::draw(gfx::SpriteBatch& batch) const {
     drawRect(batch, worldCenter(), size_, glm::vec4(0.09f, 0.10f, 0.13f, 0.95f));
     const glm::vec2 origin = worldPosition();
     const glm::vec4 saved_clip = batch.clipRect();
-    batch.setClipRect({origin.x, origin.y, size_.x, size_.y});
+    batch.setClipRect(intersectClip(saved_clip, {origin.x, origin.y, size_.x, size_.y}));
     const auto [first, last] = visibleRange();
     for (std::size_t index = first; index < last; ++index) {
         const float item_bottom =
