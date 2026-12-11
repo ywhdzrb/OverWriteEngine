@@ -91,7 +91,7 @@ SpriteBatch::SpriteBatch(rhi::Device& device, std::string_view shader_dir,
     instance_buffer_ = device_.createBuffer(instance_desc);
 
     instances_.resize(max_sprites_);
-    sprites_.reserve(max_sprites_);
+    entries_.reserve(max_sprites_);
 
     rhi::VertexLayout layout{};
     layout.stride_ = 2 * sizeof(float);
@@ -121,9 +121,9 @@ void SpriteBatch::begin(rhi::CommandList& commands, const Camera& camera, Textur
         throw std::runtime_error("SpriteBatch::begin 重复调用");
     }
     commands_ = &commands;
-    texture_ = &texture;
+    default_texture_ = &texture;
     projection_ = camera.projectionMatrix();
-    sprites_.clear();
+    entries_.clear();
     clip_rect_ = glm::vec4{0.0f};
     active_ = true;
 }
@@ -133,13 +133,20 @@ void SpriteBatch::setClipRect(const glm::vec4& rect) noexcept {
 }
 
 void SpriteBatch::draw(const Sprite& sprite) {
+    if (default_texture_ == nullptr) {
+        throw std::runtime_error("SpriteBatch::draw 缺少默认纹理");
+    }
+    draw(sprite, *default_texture_);
+}
+
+void SpriteBatch::draw(const Sprite& sprite, Texture& texture) {
     if (!active_) {
         throw std::runtime_error("SpriteBatch::draw 必须在 begin/end 之间调用");
     }
-    if (sprites_.size() >= max_sprites_) {
+    if (entries_.size() >= max_sprites_) {
         throw std::runtime_error("SpriteBatch 容量不足");
     }
-    sprites_.push_back(sprite);
+    entries_.push_back(Entry{sprite, &texture});
 }
 
 void SpriteBatch::end() {
@@ -147,32 +154,47 @@ void SpriteBatch::end() {
         throw std::runtime_error("SpriteBatch::end 没有对应的 begin");
     }
     active_ = false;
-    if (sprites_.empty()) {
+    if (entries_.empty()) {
         return;
     }
     // 按层稳定排序：同层保持提交顺序
-    std::stable_sort(sprites_.begin(), sprites_.end(),
-                     [](const Sprite& a, const Sprite& b) { return a.layer_ < b.layer_; });
-    for (std::size_t i = 0; i < sprites_.size(); ++i) {
-        const Sprite& sprite = sprites_[i];
+    std::stable_sort(entries_.begin(), entries_.end(),
+                     [](const Entry& a, const Entry& b) {
+                         return a.sprite_.layer_ < b.sprite_.layer_;
+                     });
+    for (std::size_t i = 0; i < entries_.size(); ++i) {
+        const Sprite& sprite = entries_[i].sprite_;
         instances_[i] = Instance{sprite.position_, sprite.size_, sprite.anchor_,
                                  sprite.rotation_, 0.0f, sprite.color_, sprite.uv_};
     }
     instance_buffer_->updateRange(
-        std::as_bytes(std::span(instances_.data(), sprites_.size())), 0);
+        std::as_bytes(std::span(instances_.data(), entries_.size())), 0);
 
     commands_->bindPipeline(*pipeline_);
     const SpritePushConstants push{projection_, clip_rect_};
     commands_->pushConstants(&push, static_cast<std::uint32_t>(sizeof(push)));
     commands_->bindVertexBuffer(*vertex_buffer_);
     commands_->bindIndexBuffer(*index_buffer_);
-    commands_->bindInstanceBuffer(*instance_buffer_);
-    commands_->bindTexture(texture_->rhiTexture(), rhi::TextureSlot::Albedo);
-    commands_->drawIndexedInstanced(6, static_cast<std::uint32_t>(sprites_.size()));
+
+    // 排序后按纹理连续段合批：纹理切换拆成多次实例化绘制，保持层序
+    std::size_t first = 0;
+    while (first < entries_.size()) {
+        Texture* texture = entries_[first].texture_;
+        std::size_t last = first + 1;
+        while (last < entries_.size() && entries_[last].texture_ == texture) {
+            ++last;
+        }
+        commands_->bindTexture(texture->rhiTexture(), rhi::TextureSlot::Albedo);
+        commands_->bindInstanceBuffer(
+            *instance_buffer_,
+            static_cast<std::uint32_t>(first * sizeof(Instance)));
+        commands_->drawIndexedInstanced(6, static_cast<std::uint32_t>(last - first));
+        first = last;
+    }
 }
 
 std::uint32_t SpriteBatch::spriteCount() const noexcept {
-    return static_cast<std::uint32_t>(sprites_.size());
+    return static_cast<std::uint32_t>(entries_.size());
 }
 
 } // namespace ow::gfx

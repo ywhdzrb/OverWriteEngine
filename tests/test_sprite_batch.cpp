@@ -93,6 +93,8 @@ int main() {
             rhi::TextureFormat::Rgba8Unorm);
         const std::shared_ptr<gfx::Texture> red = gfx::Texture::createSolid(
             *device, glm::vec4{1.0f, 0.0f, 0.0f, 1.0f}, false);
+        const std::shared_ptr<gfx::Texture> green = gfx::Texture::createSolid(
+            *device, glm::vec4{0.0f, 1.0f, 0.0f, 1.0f}, false);
 
         constexpr std::uint32_t kSize = 64;
         rhi::RenderTargetDesc target_desc{};
@@ -117,8 +119,9 @@ int main() {
         check(top_right.x > 0.99f && top_right.y < -0.99f,
               "世界 +Y 映射到屏幕上方（NDC -Y）");
 
-        auto render_sprites = [&](gfx::Texture& texture,
-                                  const std::vector<gfx::Sprite>& sprites,
+        using TextureEntry = std::pair<gfx::Sprite, gfx::Texture*>;
+        auto render_entries = [&](gfx::Texture& default_texture,
+                                  const std::vector<TextureEntry>& entries,
                                   glm::vec4 clip_rect = glm::vec4{0.0f}) {
             rhi::RenderTarget* targets[] = {target.get()};
             rhi::RenderPassDesc pass{};
@@ -127,10 +130,14 @@ int main() {
             device->beginFrame();
             rhi::CommandList& commands = device->commandList();
             commands.beginPass(pass);
-            batch.begin(commands, camera, texture);
+            batch.begin(commands, camera, default_texture);
             batch.setClipRect(clip_rect);
-            for (const gfx::Sprite& sprite : sprites) {
-                batch.draw(sprite);
+            for (const auto& [sprite, texture] : entries) {
+                if (texture != nullptr) {
+                    batch.draw(sprite, *texture);
+                } else {
+                    batch.draw(sprite);
+                }
             }
             batch.end();
             commands.endPass();
@@ -139,6 +146,16 @@ int main() {
             std::vector<std::byte> pixels;
             device->readTexture(*target, pixels);
             return pixels;
+        };
+        auto render_sprites = [&](gfx::Texture& texture,
+                                  const std::vector<gfx::Sprite>& sprites,
+                                  glm::vec4 clip_rect = glm::vec4{0.0f}) {
+            std::vector<TextureEntry> entries;
+            entries.reserve(sprites.size());
+            for (const gfx::Sprite& sprite : sprites) {
+                entries.emplace_back(sprite, nullptr);
+            }
+            return render_entries(texture, entries, clip_rect);
         };
 
         // 四个象限分别对应图集四色
@@ -188,6 +205,47 @@ int main() {
                 render_sprites(*atlas, {green_low, red_high});
             check(isColor(pixelAt(red_on_top, kSize, 32, 32), 255, 0, 0),
                   "交换 layer 后绘制顺序反转");
+        }
+
+        // 多纹理：按 layer 排序后按纹理分段绘制
+        {
+            gfx::Sprite left;
+            left.position_ = {-0.5f, 0.0f};
+            left.size_ = {1.0f, 2.0f};
+            gfx::Sprite right = left;
+            right.position_ = {0.5f, 0.0f};
+            const std::vector<std::byte> pixels =
+                render_entries(*red, {{left, red.get()}, {right, green.get()}});
+            check(isColor(pixelAt(pixels, kSize, 16, 32), 255, 0, 0), "多纹理左半红色");
+            check(isColor(pixelAt(pixels, kSize, 48, 32), 0, 255, 0), "多纹理右半绿色");
+
+            // 同层交替纹理：三段绘制，顺序与提交顺序一致
+            gfx::Sprite first = left;
+            first.position_ = {-0.7f, 0.0f};
+            first.size_ = {0.5f, 2.0f};
+            gfx::Sprite middle = first;
+            middle.position_ = {0.0f, 0.0f};
+            gfx::Sprite last = first;
+            last.position_ = {0.7f, 0.0f};
+            const std::vector<std::byte> segments = render_entries(
+                *red, {{first, red.get()}, {middle, green.get()}, {last, red.get()}});
+            check(isColor(pixelAt(segments, kSize, 16, 32), 255, 0, 0), "同层第一段红色");
+            check(isColor(pixelAt(segments, kSize, 32, 32), 0, 255, 0), "同层第二段绿色");
+            check(isColor(pixelAt(segments, kSize, 48, 32), 255, 0, 0), "同层第三段红色");
+
+            // 跨纹理层序：上层绿色小块覆盖底层红色全屏
+            gfx::Sprite background;
+            background.position_ = {0.0f, 0.0f};
+            background.size_ = {2.0f, 2.0f};
+            background.layer_ = 0;
+            gfx::Sprite overlay;
+            overlay.position_ = {0.0f, 0.0f};
+            overlay.size_ = {1.0f, 1.0f};
+            overlay.layer_ = 1;
+            const std::vector<std::byte> layered = render_entries(
+                *red, {{background, red.get()}, {overlay, green.get()}});
+            check(isColor(pixelAt(layered, kSize, 32, 32), 0, 255, 0), "上层跨纹理覆盖");
+            check(isColor(pixelAt(layered, kSize, 4, 4), 255, 0, 0), "底层红色保留");
         }
 
         // 旋转 90 度：2x0.4 的精灵变成 0.4x2 的竖条

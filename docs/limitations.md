@@ -108,6 +108,7 @@
   `updateTexture` 会等待 GPU 空闲；只提供点击注入（`elementFromPoint().click()`），
   键盘/IME/滚动/拖拽未接入；每个视图独立 WebKitWebContext 以便销毁时清理
 - GPU 测试不能并发跑（同一块卡）；大规模实体测试默认 6 万-100 万级，耗时几十秒到几分钟
-- 2D：SpriteBatch 单纹理批处理，切换图集需重新 `begin`；裁剪为每批一个世界坐标矩形，
+- 2D：SpriteBatch 多纹理按层排序后相邻同纹理合批，纹理切换拆成多次实例化绘制；
+  裁剪为每批一个世界坐标矩形，
   嵌套裁剪用多次 `begin`/`end`；没有图集打包
   工具与精灵动画（roadmap 2D-B）；UI 控件树、2D 文本与输入路由尚未实现（roadmap UI-A）

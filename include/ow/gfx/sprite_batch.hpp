@@ -43,13 +43,16 @@ public:
     SpriteBatch(const SpriteBatch&) = delete;
     SpriteBatch& operator=(const SpriteBatch&) = delete;
 
-    // 开始一批：清空待绘制列表，记录投影与图集纹理（整批只用一个纹理）
+    // 开始一批：清空待绘制列表，记录投影与默认图集纹理
     void begin(rhi::CommandList& commands, const Camera& camera, Texture& texture);
     // 世界坐标裁剪矩形：x/y 为左下角，z/w 为宽高；宽或高 <= 0 表示关闭。
     // 每批一个裁剪区，嵌套裁剪通过多次 begin/end 实现。
     void setClipRect(const glm::vec4& rect) noexcept;
-    // 加入一个精灵；超过容量抛异常（避免静默丢绘制）
+    // 加入一个精灵，使用 begin 时的默认纹理
     void draw(const Sprite& sprite);
+    // 加入一个精灵并覆盖纹理；按 layer 排序后，相邻同纹理精灵合批，
+    // 纹理切换会拆成多次实例化绘制（保持层序）
+    void draw(const Sprite& sprite, Texture& texture);
     // 排序、上传实例并提交一次实例化绘制
     void end();
 
@@ -68,15 +71,20 @@ private:
     };
     static_assert(sizeof(Instance) == 64, "精灵实例布局必须与着色器一致");
 
+    struct Entry {
+        Sprite sprite_;
+        Texture* texture_ = nullptr;
+    };
+
     rhi::Device& device_;
     std::unique_ptr<rhi::Pipeline> pipeline_;
     std::unique_ptr<rhi::Buffer> vertex_buffer_;
     std::unique_ptr<rhi::Buffer> index_buffer_;
     std::unique_ptr<rhi::Buffer> instance_buffer_;
-    std::vector<Sprite> sprites_;
+    std::vector<Entry> entries_;
     std::vector<Instance> instances_;
     rhi::CommandList* commands_ = nullptr;
-    Texture* texture_ = nullptr;
+    Texture* default_texture_ = nullptr;
     glm::mat4 projection_{1.0f};
     glm::vec4 clip_rect_{0.0f};
     std::uint32_t max_sprites_ = 0;
