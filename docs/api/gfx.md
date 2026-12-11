@@ -415,6 +415,21 @@ PNG/JPG/TGA 只有 8-bit 精度，EXR 保留半浮点；R 通道作为高度。�
 并发调用；`setHeight`/`applyBrush` 修改内部状态，非线程安全。EXR 中的 NaN/Inf
 像素会原样进入高度数组，导入前应清理。
 
+叠加编辑层：`TerrainEditLayer` 记录逐采样增量高度，可多次笔刷叠加后一次性应用：
+
+```cpp
+ow::gfx::TerrainEditLayer layer(terrain.resolution());
+layer.addBrush(terrain, 10.0f, -4.0f, 8.0f, 0.5f);   // 只写增量，不改地形
+const std::vector<float> snapshot = layer.snapshot(); // 撤销点
+layer.applyTo(terrain);        // delta 加到地形，层保持可用
+layer.revertFrom(terrain);     // 减回 delta（撤销应用）
+layer.commitTo(terrain);       // 应用并清空（提交）
+```
+
+`applyTo`/`revertFrom` 由 `applied()` 跟踪，重复应用会抛 `logic_error`；应用期间
+拒绝修改增量。分辨率不一致时抛 `invalid_argument`。快照/恢复用于“回到上一次
+笔刷前”；层不拥有地形，提交后调用方仍需按 revision/脏区重建网格。
+
 局部重建：`setHeight`/`applyBrush` 同时记录脏区采样矩形（`dirtyRegion()`），
 `dirtyChunks(chunk_count)` 把脏区映射为受影响的 chunk 索引（按位置插值与中心差分
 法线的实际影响范围向外扩展，常规为两格采样），`buildDirtyChunks(...)` 只构建这些块；

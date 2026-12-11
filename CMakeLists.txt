@@ -190,6 +190,7 @@ add_library(ow_engine
     src/gfx/taa.cpp
     src/gfx/ssr.cpp
     src/gfx/terrain.cpp
+    src/gfx/terrain_edit.cpp
     src/net/cipher.cpp
     src/net/schedule.cpp
     src/net/codec.cpp
@@ -1472,6 +1473,11 @@ if(BUILD_TESTING)
     target_link_libraries(test_physics_multi_world PRIVATE ow_engine)
     target_compile_options(test_physics_multi_world PRIVATE ${OW_WARNINGS})
     ow_test(test_physics_multi_world test_physics_multi_world)
+
+    add_executable(test_terrain_edit_layer tests/test_terrain_edit_layer.cpp)
+    target_link_libraries(test_terrain_edit_layer PRIVATE ow_engine)
+    target_compile_options(test_terrain_edit_layer PRIVATE ${OW_WARNINGS})
+    ow_test(test_terrain_edit_layer test_terrain_edit_layer)
 
     add_executable(test_terrain_import tests/test_terrain_import.cpp)
     target_link_libraries(test_terrain_import PRIVATE ow_engine)

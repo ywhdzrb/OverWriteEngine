@@ -31,6 +31,8 @@
   0.5m 线性淡出，set21），消除粒子与不透明几何交界硬边。
 - 纹理：KTX2 Basis 超压缩（ETC1S/UASTC）经 vendored Basis Universal 转码为
   RGBA8（2D 单图，块对齐 padding 裁剪）。
+- 地形：`TerrainEditLayer` 叠加编辑层（逐采样增量高度、笔刷叠加、
+  apply/revert/commit、快照恢复）。
 - 导航：多边形 NavMesh 插件（`nav_mesh`，Hertel-Mehlhorn 凸多边形合并 +
   T-junction 对齐 + 共享边邻接 + A*/漏斗/视线拉直 + 分块流式 +
   `walkableTriangles` 坡度/高度过滤）。
@@ -65,4 +67,4 @@
 - SDK 共享库安装与 `find_package`。
 - `blank`、`first_person`、`2d` 三个模板，支持源码树外构建。
 - 插件 SDK 独立打包。
-- 153 项自动化测试。
+- 154 项自动化测试。
