@@ -785,6 +785,11 @@ if(BUILD_TESTING)
     )
     ow_test(test_taa test_taa)
 
+    add_executable(test_taa_velocity_depth tests/test_taa_velocity_depth.cpp)
+    target_link_libraries(test_taa_velocity_depth PRIVATE ow_engine)
+    target_compile_options(test_taa_velocity_depth PRIVATE ${OW_WARNINGS})
+    ow_test(test_taa_velocity_depth test_taa_velocity_depth)
+
     add_executable(test_taa_motion_skinned tests/test_taa_motion_skinned.cpp)
     target_link_libraries(test_taa_motion_skinned PRIVATE ow_engine)
     target_compile_options(test_taa_motion_skinned PRIVATE ${OW_WARNINGS})

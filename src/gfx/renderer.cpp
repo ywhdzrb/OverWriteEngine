@@ -1337,7 +1337,8 @@ void Renderer::ensureParticleInstanceCapacity(std::uint32_t instance_count) {
 }
 
 void Renderer::renderVelocity(rhi::CommandList& commands, rhi::RenderTarget& target,
-                              const scene::Scene& scene, const Camera& camera) {
+                              const scene::Scene& scene, const Camera& camera,
+                              rhi::RenderTarget* previous_depth) {
     active_scene_ = &scene;
     if (velocity_pipeline_ == nullptr) {
         return;
@@ -1353,13 +1354,19 @@ void Renderer::renderVelocity(rhi::CommandList& commands, rhi::RenderTarget& tar
     // 帧 UBO 需要当前与上一帧 VP；场景 pass 会再次上传相同值
     uploadFrameUniforms(camera);
 
+    const bool depth_test =
+        previous_depth != nullptr && velocity_pipeline_depth_ != nullptr;
     rhi::RenderPassDesc pass{};
     rhi::RenderTarget* targets[] = {&target};
     pass.color_targets_ = targets;
     pass.clear_color_enabled_ = true;
     pass.clear_color_ = {.red_ = 0.0f, .green_ = 0.0f, .blue_ = 0.0f, .alpha_ = 0.0f};
+    if (depth_test) {
+        pass.depth_target_ = previous_depth;
+        pass.clear_depth_ = false;  // 保留上一帧深度作为遮挡关系
+    }
     commands.beginPass(pass);
-    commands.bindPipeline(*velocity_pipeline_);
+    commands.bindPipeline(depth_test ? *velocity_pipeline_depth_ : *velocity_pipeline_);
     commands.bindUniformBuffer(*frame_uniforms_[device_.frameSlot()]);
 
     std::unordered_map<std::uint64_t, glm::mat4> current_models;
@@ -1466,7 +1473,10 @@ void Renderer::renderVelocity(rhi::CommandList& commands, rhi::RenderTarget& tar
                 glm::mat4 previous_;
             };
             const VelocityPush push{model, previous};
-            commands.bindPipeline(*velocity_skinned_pipeline_);
+            const bool skinned_depth_test = depth_test &&
+                                            velocity_skinned_pipeline_depth_ != nullptr;
+            commands.bindPipeline(skinned_depth_test ? *velocity_skinned_pipeline_depth_
+                                                     : *velocity_skinned_pipeline_);
             commands.bindUniformBuffer(*frame_uniforms_[device_.frameSlot()]);
             commands.pushConstants(&push, static_cast<std::uint32_t>(sizeof(push)));
             commands.bindVertexBuffer(skinned->mesh_->vertexBuffer());
@@ -3848,6 +3858,9 @@ void Renderer::createPipelines(rhi::Device& device, std::string_view shader_dir)
         desc.uniformBuffer_ = true;
         desc.color_format_ = rhi::RenderTargetFormat::Rgba16Float;
         velocity_pipeline_ = device.createPipeline(desc);
+        // 提供上一帧深度时用深度测试版本（保留上一帧遮挡关系）
+        desc.depthTest_ = true;
+        velocity_pipeline_depth_ = device.createPipeline(desc);
     }
 
     // GPU 蒙皮：skinned.vert + 默认 Lambert 片元（关节矩阵走 set0 binding1 动态 UBO）
@@ -4001,6 +4014,8 @@ void Renderer::createPipelines(rhi::Device& device, std::string_view shader_dir)
         desc.uniformBuffer_ = true;
         desc.color_format_ = rhi::RenderTargetFormat::Rgba16Float;
         velocity_skinned_pipeline_ = device.createPipeline(desc);
+        desc.depthTest_ = true;
+        velocity_skinned_pipeline_depth_ = device.createPipeline(desc);
     }
 
     // 实例化：顶点属性 binding 0，实例模型矩阵 4 列走 binding 1（PER_INSTANCE）

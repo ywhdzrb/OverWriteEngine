@@ -326,7 +326,7 @@ post_process.draw(commands, resolved);  // 用累积结果做后处理/呈现
 
 `resolve()` 带 `velocity` 时按屏幕空间运动矢量重投影（`prev_uv = uv - velocity`），
 否则用当前/上一帧 VP 重投影；两者都有深度拒绝 + 4 邻域钳制。`renderVelocity`
-在场景 pass 之前调用（内部独立 pass，每帧一次），绘制可见的不透明 `MeshComponent`
+在场景 pass 之前调用（内部独立 pass，每帧一次）；传入 `previous_depth`（上一帧深度附件）时开启深度测试，被遮挡物体不写速度，否则保持无深度测试的旧行为。绘制可见的不透明 `MeshComponent`
 与 `SkinnedMeshComponent`：实例化对象逐实体绘制；普通网格只画 `mesh_` 与基础 LOD
 网格，透明物体和子网格其余部分不写入。蒙皮速度用当前骨架近似（无骨骼历史，
 动画形变的速度不精确），使用关节缓冲高槽位区（32..63）；仅当场景蒙皮实例不超过 32

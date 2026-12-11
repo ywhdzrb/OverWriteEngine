@@ -40,8 +40,9 @@
   速度使用关节槽 64..127，与场景/阴影 pass 的 0..63 完全隔离；主 pass 与速度
   各自上限 64，超出时主 pass 跳过部分蒙皮、速度只覆盖前 64 个；
   透明回退相机重投影），
-  实例化对象逐实体绘制，大场景额外 pass 开销较高；速度无深度测试，重叠物体可能
-  使用被遮挡物的速度；相机瞬移需要调用 reset()。地形是
+  实例化对象逐实体绘制，大场景额外 pass 开销较高；速度深度测试需提供上一帧深度
+  （`renderVelocity(..., previous_depth)`），不提供时重叠物体可能使用被遮挡物的
+  速度；相机瞬移需要调用 reset()。地形是
   CPU 高度图分块 + 裙边 LOD，支持 EXR（半浮点）/8-bit 图像导入、单点与圆形笔刷
   编辑、revision 变更计数与脏区追踪（`dirtyChunks`/`buildDirtyChunks` 可只重建受影响
   分块）；静态 HeightField 碰撞由 `physics::createTerrainBody` 提供，修改高度后按
