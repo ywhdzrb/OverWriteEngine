@@ -20,7 +20,8 @@
   坏包拒绝计数）；引擎不内置密码学算法。
 - UI：键盘焦点与 Tab 导航，Enter/Space 激活按钮，左右键调整焦点滑杆，
   点击可聚焦控件自动接管焦点；`ui::TextField` 单行文本输入（系统输入法
-  预编辑/提交、UTF-8 光标与退格、回车提交）。
+  预编辑/提交、UTF-8 光标与退格、回车提交）；`ui::ScrollView` 滚轮滚动、
+  裁剪与滚动条。
 - 模型：FBX morpher 多 keyframe 通道按 `target_weight` 分段插值
   （`MorphTarget::channel_`、`Mesh/SkinnedMesh::setMorphChannelWeights`）；
   `anim::MorphPlayer` 提供权重剪辑的播放/循环/采样。

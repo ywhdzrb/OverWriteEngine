@@ -38,6 +38,8 @@ struct Pointer {
     bool down_ = false;
     bool pressed_ = false;
     bool released_ = false;
+    // 本帧滚轮增量（向上为正），转发给指针下方最近的 ScrollView
+    float wheel_ = 0.0f;
 };
 
 class UiRoot;
@@ -54,6 +56,10 @@ public:
     [[nodiscard]] const glm::vec2& position() const noexcept { return position_; }
     [[nodiscard]] const glm::vec2& size() const noexcept { return size_; }
     [[nodiscard]] glm::vec2 worldPosition() const noexcept;
+    // 子元素绘制/命中偏移（ScrollView 覆盖为滚动量），默认 0
+    [[nodiscard]] virtual glm::vec2 childScrollOffset() const noexcept {
+        return glm::vec2(0.0f);
+    }
     [[nodiscard]] bool contains(const glm::vec2& point) const noexcept;
 
     Element& setVisible(bool visible) noexcept {
@@ -93,6 +99,8 @@ public:
     virtual bool handleText(std::string_view /*text*/) { return false; }
     // 输入法预编辑文本变化（焦点控件接收）；返回 true 表示消费
     virtual bool handleEditing(std::string_view /*text*/) { return false; }
+    // 滚轮：指针下方元素优先，未消费时冒泡到父级；返回 true 表示消费
+    virtual bool onScroll(float /*delta*/) { return false; }
 
     // 绘制自身与子元素；调用方需已 SpriteBatch::begin（默认纹理建议 1x1 白色）
     virtual void draw(gfx::SpriteBatch& batch) const;
@@ -251,6 +259,30 @@ private:
     glm::vec4 fill_color_{0.35f, 0.52f, 0.85f, 1.0f};
 };
 
+// 滚动容器：内容高度超过自身时滚轮滚动，子元素按偏移绘制并裁剪到容器矩形
+class ScrollView final : public Element {
+public:
+    ScrollView() { setFocusable(true); }
+
+    // 内容总高度（世界单位）；maxScroll = max(0, contentHeight - 自身高度)
+    ScrollView& setContentHeight(float height) noexcept;
+    ScrollView& setScrollOffset(float offset) noexcept;
+    [[nodiscard]] float scrollOffset() const noexcept { return scroll_offset_; }
+    [[nodiscard]] float contentHeight() const noexcept { return content_height_; }
+    [[nodiscard]] float maxScroll() const noexcept;
+
+    [[nodiscard]] glm::vec2 childScrollOffset() const noexcept override {
+        return glm::vec2(0.0f, -scroll_offset_);
+    }
+    bool onScroll(float delta) override;
+    void draw(gfx::SpriteBatch& batch) const override;
+
+private:
+    float content_height_ = 0.0f;
+    float scroll_offset_ = 0.0f;
+    float scroll_step_ = 24.0f;
+};
+
 // 单行文本输入框：焦点时接收系统输入法文本，支持退格与左右光标移动
 class TextField final : public Element {
 public:
@@ -309,6 +341,7 @@ public:
 
     // 指针捕获元素（按住期间）
     [[nodiscard]] Element* captured() const noexcept { return captured_; }
+
 
     void draw(gfx::SpriteBatch& batch) const override { Element::draw(batch); }
 

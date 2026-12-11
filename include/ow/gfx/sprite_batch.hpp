@@ -48,6 +48,7 @@ public:
     // 世界坐标裁剪矩形：x/y 为左下角，z/w 为宽高；宽或高 <= 0 表示关闭。
     // 每批一个裁剪区，嵌套裁剪通过多次 begin/end 实现。
     void setClipRect(const glm::vec4& rect) noexcept;
+    [[nodiscard]] const glm::vec4& clipRect() const noexcept { return clip_rect_; }
     // 加入一个精灵，使用 begin 时的默认纹理
     void draw(const Sprite& sprite);
     // 加入一个精灵并覆盖纹理；按 layer 排序后，相邻同纹理精灵合批，

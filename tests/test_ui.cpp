@@ -354,6 +354,42 @@ int main() {
             check(root.focused() == slider_ptr, "不可见按钮跳过焦点");
         }
 
+        // 滚动容器：内容偏移、裁剪命中与滚轮
+        {
+            ui::UiRoot root;
+            root.setRect({-32.0f, -32.0f}, {64.0f, 64.0f});
+            auto scroll = std::make_unique<ui::ScrollView>();
+            scroll->setRect({12.0f, 12.0f}, {20.0f, 10.0f});  // 世界 (-20,-20)..(0,-10)
+            scroll->setContentHeight(50.0f);
+            auto item = std::make_unique<ui::Button>();
+            item->setFont(&font).setText("Item").setRect({0.0f, 30.0f}, {20.0f, 8.0f});
+            ui::ScrollView* scroll_ptr = scroll.get();
+            ui::Button* item_ptr = item.get();
+            scroll->add(std::move(item));
+            root.add(std::move(scroll));
+
+            check(scroll_ptr->maxScroll() == 40.0f, "滚动范围 = 内容高度 - 视口");
+            check(root.hitTest({-10.0f, -15.0f}) != item_ptr,
+                  "滚动前子元素在容器外不命中");
+            scroll_ptr->setScrollOffset(30.0f);
+            check(root.hitTest({-10.0f, -15.0f}) == item_ptr,
+                  "滚动后子元素进入容器命中");
+            check(root.hitTest({30.0f, 30.0f}) == nullptr, "容器外不命中");
+
+            ui::Pointer wheel;
+            wheel.position_ = {-10.0f, -15.0f};
+            wheel.wheel_ = -10.0f;  // 向下滚
+            check(root.update(wheel), "滚轮被 ScrollView 消费");
+            check(std::abs(scroll_ptr->scrollOffset() - 40.0f) < 1e-5f,
+                  "向下滚到最大偏移");
+            wheel.wheel_ = 100.0f;  // 向上滚
+            root.update(wheel);
+            check(scroll_ptr->scrollOffset() == 0.0f, "向上滚回到顶部");
+            wheel.position_ = {30.0f, 30.0f};
+            wheel.wheel_ = -1.0f;
+            check(!root.update(wheel), "容器外滚轮不消费");
+        }
+
         // 文本输入框：焦点、UTF-8 输入、退格、光标与预编辑
         {
             ui::UiRoot root;

@@ -56,7 +56,10 @@ Element& Element::setRect(const glm::vec2& position, const glm::vec2& size) noex
 }
 
 glm::vec2 Element::worldPosition() const noexcept {
-    return parent_ != nullptr ? parent_->worldPosition() + position_ : position_;
+    if (parent_ != nullptr) {
+        return parent_->worldPosition() + parent_->childScrollOffset() + position_;
+    }
+    return position_;
 }
 
 bool Element::contains(const glm::vec2& point) const noexcept {
@@ -273,6 +276,62 @@ void Slider::draw(gfx::SpriteBatch& batch) const {
     drawChildren(batch);
 }
 
+ScrollView& ScrollView::setContentHeight(float height) noexcept {
+    content_height_ = std::max(height, 0.0f);
+    scroll_offset_ = std::clamp(scroll_offset_, 0.0f, maxScroll());
+    return *this;
+}
+
+ScrollView& ScrollView::setScrollOffset(float offset) noexcept {
+    scroll_offset_ = std::clamp(offset, 0.0f, maxScroll());
+    return *this;
+}
+
+float ScrollView::maxScroll() const noexcept {
+    return std::max(content_height_ - size_.y, 0.0f);
+}
+
+bool ScrollView::onScroll(float delta) {
+    if (!enabled_ || delta == 0.0f || maxScroll() <= 0.0f) {
+        return false;
+    }
+    // 滚轮向上为正：内容向下回滚（offset 减小）；向下滚动看到后面的内容
+    const float next = std::clamp(scroll_offset_ - delta * scroll_step_, 0.0f,
+                                  maxScroll());
+    if (next == scroll_offset_) {
+        return false;
+    }
+    scroll_offset_ = next;
+    return true;
+}
+
+void ScrollView::draw(gfx::SpriteBatch& batch) const {
+    if (!visible_) {
+        return;
+    }
+    drawRect(batch, worldCenter(), size_, glm::vec4(0.10f, 0.11f, 0.14f, 0.9f));
+    // 裁剪：内层 ScrollView 直接覆盖外层裁剪（SpriteBatch 只有单个裁剪矩形）
+    const glm::vec4 saved_clip = batch.clipRect();
+    const glm::vec2 origin = worldPosition();
+    batch.setClipRect({origin.x, origin.y, size_.x, size_.y});
+    drawChildren(batch);
+    batch.setClipRect(saved_clip);
+
+    const float max_offset = maxScroll();
+    if (max_offset > 0.0f) {
+        const float track_x = origin.x + size_.x - 2.0f;
+        drawRect(batch, {track_x, origin.y + size_.y * 0.5f}, {2.0f, size_.y},
+                 glm::vec4(0.2f, 0.21f, 0.25f, 1.0f));
+        const float thumb_height =
+            std::max(size_.y * (size_.y / content_height_), 6.0f);
+        const float t = scroll_offset_ / max_offset;
+        const float thumb_y = origin.y + size_.y - thumb_height * 0.5f -
+                              t * (size_.y - thumb_height);
+        drawRect(batch, {track_x, thumb_y}, {2.0f, thumb_height},
+                 glm::vec4(0.55f, 0.58f, 0.66f, 1.0f));
+    }
+}
+
 TextField& TextField::setText(std::string text) {
     text_ = std::move(text);
     cursor_ = text_.size();
@@ -402,6 +461,15 @@ bool UiRoot::update(const Pointer& pointer) {
             captured_ = nullptr;
         }
         consumed = true;
+    }
+    // 滚轮从指针命中元素向上冒泡，最近的 ScrollView 消费
+    if (pointer.wheel_ != 0.0f && target != nullptr) {
+        for (Element* element = target; element != nullptr; element = element->parent_) {
+            if (element->onScroll(pointer.wheel_)) {
+                consumed = true;
+                break;
+            }
+        }
     }
     return consumed;
 }

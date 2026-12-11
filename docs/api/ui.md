@@ -83,11 +83,14 @@ batch.end();
 | `Button` | 悬停/按压变色，抬起时仍在按钮内才触发回调 |
 | `Slider` | 水平拖动，`setOnChange` 报告值变化 |
 | `TextField` | 单行文本输入，焦点时接收系统输入法文本，回车提交 |
+| `ScrollView` | 内容超过视口时滚轮滚动，子元素按偏移绘制并裁剪 |
 | `UiRoot` | 事件路由、捕获与悬停状态；根节点本身不作为命中结果 |
 
 元素位置相对父元素，`worldPosition()` 累加父链。绘制顺序即添加顺序，后添加的在上；
 命中测试反向遍历。按下命中元素后由 `UiRoot` 捕获指针，直到抬起（拖出按钮不会误触）。
-`update` 返回 `true` 表示指针在 UI 上或正在拖拽，应用应据此阻止相机/角色输入。
+`update` 返回 `true` 表示指针在 UI 上或正在拖拽，应用应据此阻止相机/角色输入。滚轮放在 `Pointer::wheel_`（向上为正），由指针下方最近的 `ScrollView` 消费；滚到两端时返回未消费。
+
+`ScrollView` 用 `setContentHeight` 声明内容高度，`setScrollOffset` 直接定位，`childScrollOffset` 让子元素随滚动偏移参与绘制与命中。子元素绘制裁剪到容器矩形；SpriteBatch 只有单个裁剪矩形，嵌套 ScrollView 的内层会覆盖外层裁剪。
 
 键盘焦点：按钮与滑杆默认可聚焦，容器不可聚焦。应用把按键映射成语义动作后交给根节点：
 
