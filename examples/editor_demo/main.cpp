@@ -34,6 +34,8 @@
 
 #include <algorithm>
 #include <chrono>
+#include <cmath>
+#include <cstddef>
 #include <cstdio>
 #include <cstdlib>
 #include <exception>
@@ -58,6 +60,7 @@ struct Options {
     int frames = 0;
     bool validation = true;
     bool self_test = false;
+    bool self_test_import = false;
 };
 
 Options parseOptions(int argc, char** argv) {
@@ -70,9 +73,11 @@ Options parseOptions(int argc, char** argv) {
             options.validation = false;
         } else if (arg == "--self-test") {
             options.self_test = true;
+        } else if (arg == "--self-test-import") {
+            options.self_test_import = true;
         } else if (arg == "--help") {
             std::printf(
-                "用法：ow_editor_demo [--self-test] [--frames N] [--no-validation]\n");
+                "用法：ow_editor_demo [--self-test] [--self-test-import] [--frames N] [--no-validation]\n");
             std::exit(0);
         }
     }
@@ -397,9 +402,17 @@ int main(int argc, char** argv) {
     };
     // 运行时导入：把外部模型（OBJ/GLTF/GLB/FBX）的每个子网格注册为资产并实例化。
     // 每次导入按模型 AABB 宽度推进落点，同一模型的子网格共享位置（保持相对布局）。
+    struct ImportedModel {
+        std::string path;
+        float x = 0.0f;
+        std::vector<ow::life::Handle<ow::scene::Entity>> entities;
+    };
+    std::vector<ImportedModel> imported_models;
     std::size_t import_serial = 0;
     float next_import_x = 0.0f;
-    const auto import_model = [&](const std::string& path) -> std::size_t {
+    const auto import_model = [&](const std::string& path,
+                                  std::optional<float> fixed_x = std::nullopt)
+        -> ImportedModel {
         const std::vector<ow::gfx::SubMeshData> parts = ow::gfx::loadModelParts(path);
         if (parts.empty()) {
             throw std::runtime_error("模型没有可渲染的子网格");
@@ -416,8 +429,10 @@ int main(int argc, char** argv) {
         const bool finite_bounds = std::isfinite(min_x) && std::isfinite(max_x);
         const float local_min = finite_bounds ? min_x : -1.0f;
         const float local_max = finite_bounds ? max_x : 1.0f;
-        const float import_x = next_import_x - local_min;
-        next_import_x = import_x + local_max + 1.0f;
+        const float import_x = fixed_x.value_or(next_import_x - local_min);
+        if (!fixed_x.has_value()) {
+            next_import_x = import_x + local_max + 1.0f;
+        }
         const std::string base = std::filesystem::path(path).stem().string();
         // 同一次导入内共享贴图：多 primitive 引用同一图像只上传一份
         std::map<std::pair<const ow::gfx::ModelImage*, bool>,
@@ -434,7 +449,9 @@ int main(int argc, char** argv) {
             }
             return cached;
         };
-        std::size_t added = 0;
+        ImportedModel imported;
+        imported.path = path;
+        imported.x = import_x;
         for (const ow::gfx::SubMeshData& part : parts) {
             const std::size_t slot = import_serial++;
             const std::string mesh_name = std::format("{}_import{}_mesh", base, slot);
@@ -478,10 +495,60 @@ int main(int argc, char** argv) {
             entity->transform().position_ = glm::vec3(import_x, 0.5f, 0.0f);
             entity->add<ow::gfx::MeshComponent>(mesh, material, mesh_name, material_name);
             select_only(handle);
-            ++added;
+            imported.entities.push_back(handle);
         }
-        return added;
+        return imported;
     };
+
+    // 重导入：销毁旧实体后在同一落点重新加载，保持位置与子网格数量
+    const auto reimport_model = [&](std::size_t index) -> std::string {
+        if (index >= imported_models.size()) {
+            return "没有可重导入的模型";
+        }
+        ImportedModel previous = std::move(imported_models[index]);
+        imported_models.erase(imported_models.begin() +
+                              static_cast<std::ptrdiff_t>(index));
+        for (const ow::life::Handle<ow::scene::Entity>& handle : previous.entities) {
+            scene.destroyEntity(handle);
+        }
+        scene.collect();
+        ImportedModel refreshed = import_model(previous.path, previous.x);
+        imported_models.insert(imported_models.begin() +
+                                   static_cast<std::ptrdiff_t>(index),
+                               std::move(refreshed));
+        return std::format("已重导入 {}（{} 个网格块）", previous.path,
+                           imported_models[index].entities.size());
+    };
+
+    if (options.self_test_import) {
+        bool ok = false;
+        try {
+            imported_models.push_back(
+                import_model(std::string(OW_ASSET_DIR) + "/models/Box.glb"));
+            const ImportedModel& first = imported_models.front();
+            const ow::life::Handle<ow::scene::Entity> old_handle = first.entities.front();
+            const std::size_t old_count = first.entities.size();
+            const glm::vec3 old_position =
+                scene.getEntity(old_handle)->transform().position_;
+            reimport_model(0);
+            const ImportedModel& refreshed = imported_models.front();
+            const glm::vec3 new_position =
+                scene.getEntity(refreshed.entities.front())->transform().position_;
+            ok = imported_models.size() == 1 &&
+                 refreshed.entities.size() == old_count &&
+                 scene.getEntity(old_handle) == nullptr &&
+                 glm::distance(new_position, old_position) < 1e-5f;
+        } catch (const std::exception& error) {
+            std::printf("[FAIL] 重导入自检异常：%s\n", error.what());
+            return 1;
+        }
+        if (ok) {
+            std::printf("[OK] 重导入自检：实体数量、位置保持，旧句柄失效\n");
+            return 0;
+        }
+        std::printf("[FAIL] 重导入自检失败\n");
+        return 1;
+    }
     // 启动时选中第一个网格实体，便于直接看到轴手柄
     scene.forEachEntity([&](ow::life::Handle<ow::scene::Entity> handle,
                             ow::scene::Entity& entity) {
@@ -764,10 +831,21 @@ int main(int argc, char** argv) {
             ImGui::SameLine();
             if (ImGui::Button("导入")) {
                 try {
-                    const std::size_t count = import_model(import_path);
-                    status = std::format("已导入 {} 个网格块", count);
+                    ImportedModel model = import_model(import_path);
+                    status = std::format("已导入 {} 个网格块", model.entities.size());
+                    imported_models.push_back(std::move(model));
                 } catch (const std::exception& error) {
                     status = std::string("导入失败：") + error.what();
+                }
+            }
+            if (!imported_models.empty()) {
+                ImGui::SameLine();
+                if (ImGui::Button("重导入最近导入")) {
+                    try {
+                        status = reimport_model(imported_models.size() - 1);
+                    } catch (const std::exception& error) {
+                        status = std::string("重导入失败：") + error.what();
+                    }
                 }
             }
             ImGui::End();
