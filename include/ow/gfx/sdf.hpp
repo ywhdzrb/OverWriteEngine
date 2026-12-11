@@ -77,7 +77,8 @@ struct SdfMeshInstance {
     // 自发辐射亮度（HDR，线性）。GI 在命中处累加；0 = 不自发光。
     glm::vec3 emission_{0.0f};
     // 材质 albedo 纹理层索引（0 = 无纹理，用 albedo_ 单色；i+1 = 第 i 层）。
-    // 2D 纹理数组由 Renderer::setSdfAlbedoArray 绑定，最多 8 层。
+    // 2D 纹理数组由 Renderer::setSdfReflectionTextures 绑定；体素索引为 uint8，
+    // 层数上限 255，实际数组层数由创建方与 GPU 决定。
     std::uint32_t albedo_layer_ = 0;
 };
 

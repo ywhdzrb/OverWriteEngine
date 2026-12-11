@@ -1489,6 +1489,11 @@ if(BUILD_TESTING)
     target_compile_options(test_gi_world_fill PRIVATE ${OW_WARNINGS})
     ow_test(test_gi_world_fill test_gi_world_fill)
 
+    add_executable(test_sdf_many_layers tests/test_sdf_many_layers.cpp)
+    target_link_libraries(test_sdf_many_layers PRIVATE ow_engine)
+    target_compile_options(test_sdf_many_layers PRIVATE ${OW_WARNINGS})
+    ow_test(test_sdf_many_layers test_sdf_many_layers)
+
     add_executable(test_sdf_textured_reflection tests/test_sdf_textured_reflection.cpp)
     target_link_libraries(test_sdf_textured_reflection PRIVATE ow_engine)
     target_compile_options(test_sdf_textured_reflection PRIVATE ${OW_WARNINGS})
