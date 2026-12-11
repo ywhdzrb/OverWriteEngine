@@ -122,7 +122,7 @@ tools/             开发脚本（示例资产生成、LOD 生成、CPU 基准�
 - 地形 splat：R/G 权重混合 layer1/layer2，Lambert 路径。
 - 风摆：顶点着色器按高度加权 + 相位正弦，强度经 `params2.w`，Lambert/PBR/Toon 共用；PBR 探针捕获把 w 覆盖为 -1 跳过风摆。
 - 后处理：亮部提取 → 双向模糊 Bloom → 曝光 → 白平衡 → ACES → 暗角；场景颜色可走 `Rgba16Float`。
-- 局部光：帧 UBO 携带最多 8 盏点光/聚光灯，PBR 与 Lambert 逐光源计算；`cast_shadow_` 用场景 SDF 沿光线短步进做软阴影（alpha 卡片不在 SDF 内）。
+- 局部光：帧 UBO 携带最多 16 盏点光/聚光灯，PBR 与 Lambert 逐光源计算；`cast_shadow_` 用场景 SDF 沿光线短步进做软阴影（alpha 卡片不在 SDF 内）。
 - GI：`SceneSdfClipmap` 后台构建场景 SDF；`GiPass` 用深度重建表面，在 SDF 里软光追 1-4 次反弹，再重投影历史做时间累积。材质通过 set13 读 SDF 做 AO，set15 读屏幕 GI 累积结果。
 - 世界 GI 缓存：`GiPass::render` 末尾把屏幕累积 GI 写进固定世界包围盒（128×64×128m、64³）的 3D 纹理，两段 compute 完成深度→体素索引和体素写入；材质 set16 采样，只在屏幕 GI 接近 0（屏外）时回退使用，强度减半。纹理按帧槽独立，写入与旧值混合 0.12 抑制闪烁。
 - 动态 SDF：实例移动/增删走 `buildSceneSdfWithDeltaReuse` 局部重算；需要并行摊开时用 `updateSdfBricks` 把砖块（如 8³）分给 `TaskScheduler::parallelFor`，砖块互不重叠，结果与全量重建逐位一致。

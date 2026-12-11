@@ -25,7 +25,7 @@ layout(set = 0, binding = 0) uniform FrameUniforms {
     vec4 point_light_count;
     // 每灯：[位置 xyz, 半径] [颜色 rgb, 强度] [聚光方向 xyz, cos 外锥]
     // [SDF 阴影开关, 0,0,0]
-    vec4 point_lights[32];
+    vec4 point_lights[64];
 } frame;
 
 layout(set = 1, binding = 0) uniform sampler2D albedo_texture;
@@ -275,7 +275,7 @@ void main() {
     float ndotl = max(dot(normal, light_dir), 0.0);
     vec3 diffuse = albedo * frame.sun_color.rgb * frame.sun_direction.w * ndotl;
     // 点光（Lambert 漫反射，无阴影）
-    for (int index = 0; index < 8; ++index) {
+    for (int index = 0; index < 16; ++index) {
         if (index >= int(frame.point_light_count.x)) {
             break;
         }

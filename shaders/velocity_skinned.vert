@@ -20,7 +20,7 @@ layout(set = 0, binding = 0) uniform FrameUniforms {
     vec4 world_gi_bounds_min;
     vec4 world_gi_bounds_size;
     vec4 point_light_count;
-    vec4 point_lights[32];
+    vec4 point_lights[64];
     vec4 environment_params;
     vec4 fog_color;
     vec4 fog_params;

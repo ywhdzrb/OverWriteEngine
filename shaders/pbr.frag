@@ -27,7 +27,7 @@ layout(set = 0, binding = 0) uniform FrameUniforms {
     vec4 point_light_count;
     // 每灯：[位置 xyz, 半径] [颜色 rgb, 强度] [聚光方向 xyz, cos 外锥]
     // [SDF 阴影开关, 0,0,0]
-    vec4 point_lights[32];
+    vec4 point_lights[64];
     vec4 environment_params;  // x = 是否存在 GGX 预过滤环境
     vec4 fog_color;           // rgb = 雾色（线性）
     vec4 fog_params;          // x = 密度, y = 基准高度, z = 高度衰减, w = 起始距离
@@ -412,7 +412,7 @@ void main() {
     direct *= shadowFactor(in_world_position, normal);
 
     // 点光：与方向光同一套 GGX 项，按到灯距离做平方衰减（无阴影）
-    for (int index = 0; index < 8; ++index) {
+    for (int index = 0; index < 16; ++index) {
         if (index >= int(frame.point_light_count.x)) {
             break;
         }

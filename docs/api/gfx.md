@@ -473,7 +473,7 @@ renderer.setSunColor({1.0f, 0.96f, 0.9f}, 3.0f);
 renderer.setEnvironment(env->radiance(), env->irradiance(), env->prefiltered());
 renderer.setShadowResolution(2048);              // 4096 可把纹素减半（显存 4x）
 renderer.setShadowDistance(60.0f);
-// 点光（最多 8 盏，无阴影）
+// 点光（最多 16 盏，无阴影）
 const ow::gfx::Renderer::PointLight lamp{
     .position_ = {0.0f, 2.0f, 0.0f}, .radius_ = 8.0f,
     .color_ = {1.0f, 0.85f, 0.65f}, .intensity_ = 4.0f,
@@ -500,7 +500,7 @@ cmd.endPass();
 | `setShadowResolution(uint32_t)` | 单级联分辨率，默认 2048；4096 显存 4x、纹素减半 |
 | `cascadeSplits()` | 最近一帧的级联末端距离 |
 | `setSunDirection/SunColor/Ambient` | 定向光与环境光 |
-| `setPointLights(span<PointLight>)` | 最多 8 盏点光/聚光，PBR/Lambert 生效；`cast_shadow_` 开启 SDF 软阴影 |
+| `setPointLights(span<PointLight>)` | 最多 16 盏点光/聚光，PBR/Lambert 生效；`cast_shadow_` 开启 SDF 软阴影 |
 | `setEnvironment(radiance, irradiance, prefiltered=null)` | IBL；prefiltered 为 GGX 反射图集 |
 | `addEnvironmentProbe/clearEnvironmentProbes` | 半径内最近的探针覆盖全局环境 |
 | `captureEnvironmentProbe(...)` | 渲染 6 个 cube 面，再用 GPU GGX prefilter 生成完整 mip 链 |

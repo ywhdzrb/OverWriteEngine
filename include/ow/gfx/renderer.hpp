@@ -282,7 +282,7 @@ private:
         glm::vec4 sdf_params_{0.0f};
     };
 
-    // 帧级 uniform（std140 布局，1136 字节）
+    // 帧级 uniform（std140 布局，1648 字节）
     struct FrameUniforms {
         glm::mat4 view_projection_;
         glm::vec4 camera_position_;  // xyz = 世界坐标，w 未用
@@ -300,7 +300,7 @@ private:
         glm::vec4 point_light_count_;    // x = 有效点光数量
         // 每盏灯四个 vec4：[位置 xyz, 半径]，[颜色 rgb, 强度]，
         // [聚光方向 xyz, cos 外锥角]（w < 0 = 点光），[SDF 阴影开关, 0,0,0]
-        std::array<glm::vec4, 32> point_lights_{};
+        std::array<glm::vec4, 64> point_lights_{};
         glm::vec4 environment_params_;  // x = 是否存在 GGX 预过滤环境
         // 距离雾：rgb = 雾色（线性），params = {密度, 基准高度, 高度衰减, 起始距离}
         glm::vec4 fog_color_;
@@ -308,7 +308,7 @@ private:
         // 上一帧视图投影（速度缓冲/TAA 运动矢量用）
         glm::mat4 previous_view_projection_{1.0f};
     };
-    static_assert(sizeof(FrameUniforms) == 1136, "帧 uniform 必须按 std140 对齐");
+    static_assert(sizeof(FrameUniforms) == 1648, "帧 uniform 必须按 std140 对齐");
 
     // 每实体推送常量（112 字节，低于 Vulkan 保底 128）
     // 不同着色模型复用同一布局：
@@ -586,7 +586,7 @@ private:
     std::array<glm::mat4, kCascadeCount> cascade_matrices_{};
     glm::vec4 cascade_splits_{0.0f};
     float shadow_distance_ = 80.0f;
-    static constexpr std::size_t kMaxPointLights = 8;
+    static constexpr std::size_t kMaxPointLights = 16;
     std::array<PointLight, kMaxPointLights> point_lights_{};
     std::size_t point_light_count_ = 0;
     float time_seconds_ = 0.0f;

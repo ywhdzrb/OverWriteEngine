@@ -1119,21 +1119,28 @@ int main() {
                 return static_cast<int>(image[index]);
             };
             const int unlit = render_light();
-            const ow::gfx::Renderer::PointLight point_light{
+            // 16 盏容量：只让最后一盏有效，验证第 9 盏以后不再被截断
+            std::array<ow::gfx::Renderer::PointLight, 16> point_lights{};
+            for (ow::gfx::Renderer::PointLight& light : point_lights) {
+                light.position_ = {0.0f, 0.0f, -100.0f};
+                light.radius_ = 0.1f;
+                light.intensity_ = 0.0f;
+            }
+            point_lights.back() = ow::gfx::Renderer::PointLight{
                 .position_ = {0.0f, 0.0f, 2.0f},
                 .radius_ = 6.0f,
                 .color_ = {1.0f, 0.95f, 0.9f},
                 .intensity_ = 4.0f,
             };
-            renderer.setPointLights(std::span(&point_light, 1));
+            renderer.setPointLights(point_lights);
             const int lit = render_light();
             renderer.clearPointLights();
             renderer.setSunColor(saved_sun_color, saved_sun_intensity);
             renderer.setAmbient(saved_ambient);
             // 默认环境 IBL 仍在，因此无直接光不是纯黑；点光必须显著提高亮度
             check(unlit < 160, "无直接光时 PBR 物体不应过亮");
-            check(lit > unlit + 40, "点光应显著照亮 PBR 物体");
-            std::printf("[OK] render_smoke 点光：无光=%d 点光=%d\n", unlit, lit);
+            check(lit > unlit + 40, "第 16 盏点光应显著照亮 PBR 物体");
+            std::printf("[OK] render_smoke 点光：无光=%d 第16盏=%d\n", unlit, lit);
         }
 
         // 环境光遮蔽：occlusion 贴图上半 1、下半 0.2，PBR 物体下半应更暗
