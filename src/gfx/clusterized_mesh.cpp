@@ -8,11 +8,15 @@
 #include <stdexcept>
 #include <string>
 
+#include <meshoptimizer.h>
+
 namespace ow::gfx {
 
 std::vector<MeshCluster> buildMeshClusters(std::span<const Vertex> vertices,
                                            std::span<const std::uint32_t> indices,
-                                           std::uint32_t max_triangles_per_cluster) {
+                                           std::uint32_t max_triangles_per_cluster,
+                                           std::vector<std::uint32_t>* lod_indices,
+                                           float lod_ratio) {
     if (max_triangles_per_cluster == 0) {
         throw std::invalid_argument("cluster 至少包含 1 个三角形");
     }
@@ -47,9 +51,27 @@ std::vector<MeshCluster> buildMeshClusters(std::span<const Vertex> vertices,
             radius = std::max(radius, glm::length(vertices[indices[i]].position_ - center));
         }
 
-        clusters.push_back(MeshCluster{
-            static_cast<std::uint32_t>(start), static_cast<std::uint32_t>(count), center,
-            radius});
+        MeshCluster cluster{static_cast<std::uint32_t>(start),
+                            static_cast<std::uint32_t>(count), center, radius, 0, 0};
+        // cluster LOD：meshoptimizer 简化到原三角形数的 lod_ratio（至少 1 个三角）
+        if (lod_indices != nullptr && count >= 6) {
+            const float ratio = std::clamp(lod_ratio, 0.05f, 0.95f);
+            const std::size_t target = std::max<std::size_t>(
+                3, static_cast<std::size_t>(count / 3 * ratio) * 3);
+            std::vector<std::uint32_t> simplified(count);
+            const std::size_t result = meshopt_simplify(
+                simplified.data(), indices.data() + start, count,
+                &vertices[0].position_.x, vertices.size(), sizeof(Vertex), target,
+                /*target_error=*/0.05f, /*options=*/0);
+            if (result >= 3 && result < count) {
+                cluster.lod_first_index_ =
+                    static_cast<std::uint32_t>(lod_indices->size());
+                cluster.lod_index_count_ = static_cast<std::uint32_t>(result);
+                lod_indices->insert(lod_indices->end(), simplified.begin(),
+                                    simplified.begin() + static_cast<std::ptrdiff_t>(result));
+            }
+        }
+        clusters.push_back(cluster);
     }
     return clusters;
 }

@@ -212,6 +212,7 @@ auto& comp = entity->add<ow::gfx::MeshComponent>(mesh, material, "hero", "hero_m
 | `submeshes_` | 按 primitive 拆分，非空时优先于 `mesh_`，渲染和 SDF 按子网格展开 |
 | `lod_meshes_` / `lod_max_distances_` / `lod_asset_names_` | LOD 链，距离严格递增 |
 | `clusters_` | 虚拟几何 cluster，与 LOD 互斥，优先级更高 |
+| `cluster_lod_indices_` | cluster 简化索引（全局顶点索引，各簇拼接；配合 `setClusterLodDistance` 使用） |
 | `impostor_texture_` / `impostor_asset_name_` | 远景 billboard 贴图与序列化名 |
 | `impostor_size_` / `impostor_distance_` | billboard 本地宽/高与切换距离 |
 | `asset_name_` / `material_name_` | 序列化用的资产名 |
@@ -590,6 +591,7 @@ cmd.endPass();
 | `setWorldGi(tex, bounds_min, bounds_size)` | 世界空间 GI 缓存（sampler3D），屏外像素的回退光源 |
 | `setInstancingEnabled(bool)` | 关闭后逐物体绘制，用于 draw call 对比 |
 | `setGpuClusterCulling(bool)` | false = CPU 逐簇剔除，true = GPU compute |
+| `setClusterLodDistance(float)` | 相机距离超过该值时 CPU 逐簇路径切到簇的简化索引，0 关闭；GPU compute 路径不使用 |
 | `setTransparentSorter(sorter)` | 替换透明单元排序；默认 CPU 稳定排序 |
 | `debugClusterVisibleCount(handle, submesh = ...)` | 读回 GPU 剔除结果，需先 `waitIdle` |
 | `renderShadow(cmd, scene, camera)` | 4 级 CSM；在场景 pass 之前调用 |
@@ -643,7 +645,7 @@ post.composite(cmd, *scene_color);      // 交换链 pass 内
 - `Frustum::fromMatrix(vp)` 提取 6 个平面；`intersectsSphere(center, radius)` 做剔除。平面顺序 left/right/bottom/top/near/far，深度 0..1。
 - `computeCascadeSplits(near, far, count, lambda)` 返回级联分割距离；`computeFrustumCorners` 构造 8 个世界角点；`makeLightOrthoSnapped` 生成纹素对齐的光源正交矩阵。
 - `buildInstanceGroups(keys, min_instances, out)` 按网格+材质地址分组；`selectLod(max_distances, distance)` 选第一个够近的级别。
-- `buildMeshClusters(vertices, indices, max_triangles = 64)` 把索引缓冲切成带包围球的 cluster，越界或索引数不是 3 的倍数时抛 `invalid_argument`。
+- `buildMeshClusters(vertices, indices, max_triangles = 64, lod_indices = nullptr, lod_ratio = 0.5)` 把索引缓冲切成带包围球的 cluster，越界或索引数不是 3 的倍数时抛 `invalid_argument`。传入 `lod_indices` 时用 meshoptimizer 为每个簇生成 `lod_ratio` 比例的简化索引（追加到该数组，`MeshCluster::lod_first_index_/lod_index_count_` 定位）；简化失败或未变小的簇保持 `lod_index_count_ == 0`，渲染时回退原索引。
 
 ## SDF 与全局光照
 

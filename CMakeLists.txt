@@ -1185,6 +1185,11 @@ if(BUILD_TESTING)
             ${CMAKE_CURRENT_SOURCE_DIR}/tools/sprite_atlas.py --self-test)
     endif()
 
+    add_executable(test_cluster_lod tests/test_cluster_lod.cpp)
+    target_link_libraries(test_cluster_lod PRIVATE ow_engine)
+    target_compile_options(test_cluster_lod PRIVATE ${OW_WARNINGS})
+    ow_test(test_cluster_lod test_cluster_lod)
+
     add_executable(test_cluster_mesh tests/test_cluster_mesh.cpp)
     target_link_libraries(test_cluster_mesh PRIVATE ow_engine)
     target_compile_options(test_cluster_mesh PRIVATE ${OW_WARNINGS})

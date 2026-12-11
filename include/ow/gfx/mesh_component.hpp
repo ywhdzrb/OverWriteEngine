@@ -43,6 +43,9 @@ struct MeshComponent final : scene::Component {
         std::vector<std::string> lod_asset_names_;
         // 子网格级虚拟几何（非空 = 该子网格走 cluster 间接绘制）
         std::vector<MeshCluster> clusters_;
+        // cluster 简化 LOD 索引（全局顶点索引，所有簇拼接；clusters_ 的
+        // lod_first_index_/lod_index_count_ 指向这里）
+        std::vector<std::uint32_t> cluster_lod_indices_;
     };
     std::vector<SubMesh> submeshes_;
     std::shared_ptr<Mesh> mesh_;
@@ -54,6 +57,8 @@ struct MeshComponent final : scene::Component {
     // 非空 = 虚拟几何（cluster 层级）路径：渲染器逐 cluster 视锥剔除 + 间接绘制。
     // 与 lod_meshes_ 互斥（clusters_ 优先）；阶段 1 仅支持不透明材质。
     std::vector<MeshCluster> clusters_;
+    // cluster 简化 LOD 索引（全局顶点索引，所有簇拼接）
+    std::vector<std::uint32_t> cluster_lod_indices_;
     // 远景 impostor：距离超过 impostor_distance_ 时改画相机朝向的 billboard。
     // impostor_size_ 是本地空间的宽/高（会乘实体缩放）；纹理由美术工具/离线流程生成。
     std::shared_ptr<Texture> impostor_texture_;

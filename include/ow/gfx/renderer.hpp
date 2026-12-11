@@ -214,6 +214,11 @@ public:
 
     // 虚拟几何剔除路径：false = CPU 逐簇剔除（默认），true = GPU compute 剔除
     void setGpuClusterCulling(bool enabled) noexcept { gpu_cluster_culling_ = enabled; }
+    // cluster LOD：相机距离超过该值时切换到簇的简化索引（lod_index_count>0 时）；
+    // 0 = 关闭。仅 CPU 逐簇路径生效（GPU compute 剔除路径仍用原簇索引）。
+    void setClusterLodDistance(float distance) noexcept {
+        cluster_lod_distance_ = std::max(distance, 0.0f);
+    }
 
     // 调试：读回某实体最近一次 GPU 剔除的可见 cluster 数（需 waitIdle 后调用）
     [[nodiscard]] std::uint32_t debugClusterVisibleCount(life::Handle<scene::Entity> handle);
@@ -471,6 +476,10 @@ private:
     };
     struct ClusterGpuResources {
         std::unique_ptr<rhi::Buffer> clusters_;
+        // cluster LOD 索引（全局顶点索引）；CPU 路径按距离切换
+        std::unique_ptr<rhi::Buffer> lod_indices_;
+        std::size_t lod_index_count_ = 0;
+        const void* lod_source_ = nullptr;
         // 命令/计数按帧槽独立：GPU 写入与主机清零不能跨在途帧共享
         std::vector<std::unique_ptr<rhi::Buffer>> commands_;
         std::vector<std::unique_ptr<rhi::Buffer>> count_;
@@ -491,7 +500,10 @@ private:
     };
     [[nodiscard]] ClusterGpuResources& ensureClusterResources(
         const ClusterResourceKey& key, const Mesh* mesh,
-        std::span<const MeshCluster> clusters);
+        std::span<const MeshCluster> clusters,
+        std::span<const std::uint32_t> lod_indices = {});
+    [[nodiscard]] std::span<const std::uint32_t> clusterLodListOf(
+        const DrawItem& item) const;
     void eraseClusterResources(life::Handle<scene::Entity> handle);
     [[nodiscard]] static ClusterResourceKey clusterKey(const DrawItem& item);
     [[nodiscard]] static const std::vector<MeshCluster>& clusterListOf(const DrawItem& item);
@@ -501,6 +513,8 @@ private:
     static constexpr std::uint32_t kClusterHzbSize = 32;
     // 默认走 GPU 逐簇剔除；未在 pass 前调用 prepareClusterCulling 时自动回退 CPU
     bool gpu_cluster_culling_ = true;
+    float cluster_lod_distance_ = 0.0f;
+    glm::vec3 camera_position_{0.0f};
     bool clusters_prepared_ = false;
     // 上一帧 GPU 剔除的可见 cluster 总数（count 缓冲主机回读，滞后一帧）
     std::uint32_t last_gpu_cluster_visible_ = 0;

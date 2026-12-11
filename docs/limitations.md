@@ -23,7 +23,9 @@
   增长，超大网格建议拆分）；透明实例化组/蒙皮仍按整体顺序，粒子在透明之后单独
   绘制（自身按距离排序）。
   虚拟几何阶段 1：
-  CPU/GPU 逐簇视锥剔除 + HZB 遮挡 + 间接绘制，没有 cluster 简化（LOD 链解决远景），
+  CPU/GPU 逐簇视锥剔除 + HZB 遮挡 + 间接绘制；CPU 逐簇路径支持按距离切换到
+  meshoptimizer 生成的簇级简化索引（`setClusterLodDistance`，默认关闭），
+  GPU compute 剔除路径仍用原始索引；远处整体简化的替代方案是 LOD 链；
   遮挡剔除的读写同步依赖单队列。反射来自全局 IBL 环境、手动捕获的 cube 探针，
   或 PBR 光滑/金属表面的 SDF 反射（屏幕外也能命中，命中点用梯度法线接收阳光；
   支持材质 albedo 纹理数组三平面采样（`albedo_layer_` + `setSdfReflectionTextures`）；

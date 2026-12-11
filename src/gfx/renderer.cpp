@@ -2748,6 +2748,7 @@ void Renderer::drawClusterItems(rhi::CommandList& commands, const Frustum& view_
                       glm::length(glm::vec3(item.model_[1])),
                       glm::length(glm::vec3(item.model_[2]))});
         cluster_commands_.clear();
+        std::vector<ClusterIndirectCommand> lod_commands;
         for (const MeshCluster& cluster : clusters) {
             ++stats.cluster_total_;
             const glm::vec3 center =
@@ -2755,11 +2756,21 @@ void Renderer::drawClusterItems(rhi::CommandList& commands, const Frustum& view_
             if (!view_frustum.intersectsSphere(center, cluster.bounds_radius_ * world_scale)) {
                 continue;
             }
-            cluster_commands_.push_back(ClusterIndirectCommand{
-                cluster.index_count_, 1U, cluster.first_index_, 0, 0});
+            const bool use_lod = cluster_lod_distance_ > 0.0f &&
+                                 cluster.lod_index_count_ > 0 &&
+                                 glm::length(center - camera_position_) >
+                                     cluster_lod_distance_;
+            if (use_lod) {
+                lod_commands.push_back(ClusterIndirectCommand{
+                    cluster.lod_index_count_, 1U, cluster.lod_first_index_, 0, 0});
+            } else {
+                cluster_commands_.push_back(ClusterIndirectCommand{
+                    cluster.index_count_, 1U, cluster.first_index_, 0, 0});
+            }
         }
-        stats.cluster_visible_ += static_cast<std::uint32_t>(cluster_commands_.size());
-        if (cluster_commands_.empty()) {
+        stats.cluster_visible_ += static_cast<std::uint32_t>(
+            cluster_commands_.size() + lod_commands.size());
+        if (cluster_commands_.empty() && lod_commands.empty()) {
             continue;
         }
         // 材质状态切换（与逐物体路径一致）：按着色模型 + 单/双面
@@ -2795,17 +2806,34 @@ void Renderer::drawClusterItems(rhi::CommandList& commands, const Frustum& view_
         }
         // 每个 cluster 项独立的间接命令缓冲：CPU 录制下一项时不能覆盖
         // 仍在同一 command buffer 中待执行的上一项命令（否则 GPU 读到同一份数据）
-        ClusterGpuResources& resources =
-            ensureClusterResources(clusterKey(item), clusterMeshOf(item), clusters);
+        ClusterGpuResources& resources = ensureClusterResources(
+            clusterKey(item), clusterMeshOf(item), clusters, clusterLodListOf(item));
         rhi::Buffer& resource_commands = *resources.commands_[frame_slot];
-        resource_commands.updateRange(std::as_bytes(std::span(cluster_commands_)), 0);
         commands.bindVertexBuffer(item.mesh_->vertexBuffer());
-        commands.bindIndexBuffer(item.mesh_->indexBuffer());
-        commands.drawIndexedIndirect(
-            resource_commands, 0, static_cast<std::uint32_t>(cluster_commands_.size()),
-            static_cast<std::uint32_t>(sizeof(ClusterIndirectCommand)));
-        ++stats.draw_calls_;
-        ++stats.opaque_;
+        if (!cluster_commands_.empty()) {
+            resource_commands.updateRange(std::as_bytes(std::span(cluster_commands_)), 0);
+            commands.bindIndexBuffer(item.mesh_->indexBuffer());
+            commands.drawIndexedIndirect(
+                resource_commands, 0,
+                static_cast<std::uint32_t>(cluster_commands_.size()),
+                static_cast<std::uint32_t>(sizeof(ClusterIndirectCommand)));
+            ++stats.draw_calls_;
+            ++stats.opaque_;
+        }
+        if (!lod_commands.empty() && resources.lod_indices_ != nullptr) {
+            const std::uint32_t lod_offset =
+                static_cast<std::uint32_t>(cluster_commands_.size() *
+                                           sizeof(ClusterIndirectCommand));
+            resource_commands.updateRange(std::as_bytes(std::span(lod_commands)),
+                                          lod_offset);
+            commands.bindIndexBuffer(*resources.lod_indices_);
+            commands.drawIndexedIndirect(
+                resource_commands, lod_offset,
+                static_cast<std::uint32_t>(lod_commands.size()),
+                static_cast<std::uint32_t>(sizeof(ClusterIndirectCommand)));
+            ++stats.draw_calls_;
+            ++stats.opaque_;
+        }
     }
 }
 
@@ -2842,11 +2870,13 @@ void Renderer::eraseClusterResources(life::Handle<scene::Entity> handle) {
 
 Renderer::ClusterGpuResources& Renderer::ensureClusterResources(
     const ClusterResourceKey& key, const Mesh* mesh,
-    std::span<const MeshCluster> clusters) {
+    std::span<const MeshCluster> clusters,
+    std::span<const std::uint32_t> lod_indices) {
     ClusterGpuResources& resources = cluster_resources_[key];
     const std::size_t cluster_count = clusters.size();
     if (resources.clusters_ != nullptr && resources.cluster_count_ == cluster_count &&
-        resources.mesh_ == mesh) {
+        resources.mesh_ == mesh &&
+        resources.lod_index_count_ == lod_indices.size()) {
         return resources;
     }
     std::vector<GpuCluster> gpu_clusters;
@@ -2861,7 +2891,8 @@ Renderer::ClusterGpuResources& Renderer::ensureClusterResources(
     cluster_desc.data_ = std::as_bytes(std::span(gpu_clusters));
     resources.clusters_ = device_.createBuffer(cluster_desc);
 
-    std::vector<std::uint32_t> commands(cluster_count * 5, 0);
+    // 命令缓冲两段：原索引命令 + LOD 命令
+    std::vector<std::uint32_t> commands(cluster_count * 2 * 5, 0);
     rhi::BufferDesc command_desc{};
     command_desc.usage_ = rhi::BufferUsage::StorageIndirect;
     command_desc.data_ = std::as_bytes(std::span(commands));
@@ -2881,9 +2912,29 @@ Renderer::ClusterGpuResources& Renderer::ensureClusterResources(
         resources.count_[frame_slot] = device_.createBuffer(count_desc);
     }
 
+    // cluster LOD 索引缓冲（全局顶点索引；CPU 路径按距离切换）
+    if (!lod_indices.empty()) {
+        rhi::BufferDesc lod_desc{};
+        lod_desc.usage_ = rhi::BufferUsage::Index;
+        lod_desc.data_ = std::as_bytes(lod_indices);
+        resources.lod_indices_ = device_.createBuffer(lod_desc);
+    } else {
+        resources.lod_indices_.reset();
+    }
+    resources.lod_index_count_ = lod_indices.size();
     resources.cluster_count_ = cluster_count;
     resources.mesh_ = mesh;
     return resources;
+}
+
+std::span<const std::uint32_t> Renderer::clusterLodListOf(const DrawItem& item) const {
+    if (item.cluster_submesh_ != nullptr) {
+        return item.cluster_submesh_->cluster_lod_indices_;
+    }
+    if (item.cluster_component_ != nullptr) {
+        return item.cluster_component_->cluster_lod_indices_;
+    }
+    return {};
 }
 
 std::uint32_t Renderer::debugClusterVisibleCount(life::Handle<scene::Entity> handle) {
@@ -2960,11 +3011,15 @@ void Renderer::prepareClusterCulling(rhi::CommandList& commands, const scene::Sc
         }
         const glm::mat4 model = scene.worldMatrix(handle);
         const auto dispatch = [&](const ClusterResourceKey& key, const Mesh* mesh,
-                                  const std::vector<MeshCluster>& clusters) {
+                                  const std::vector<MeshCluster>& clusters,
+                                  const std::vector<std::uint32_t>& lod_indices) {
             if (clusters.empty() || mesh == nullptr || slot >= kMaxGpuClusterEntities) {
                 return;
             }
-            ClusterGpuResources& resources = ensureClusterResources(key, mesh, clusters);
+            // 与 CPU 路径传同一组 LOD 索引：否则两条路径交替时缓存键不匹配，
+            // 每帧重建命令/索引缓冲
+            ClusterGpuResources& resources =
+                ensureClusterResources(key, mesh, clusters, lod_indices);
             const std::size_t frame_slot = device_.frameSlot();
             // 读该帧槽上一次使用的可见计数，再清零给本帧 compute 使用
             std::uint32_t previous_visible = 0;
@@ -3002,12 +3057,14 @@ void Renderer::prepareClusterCulling(rhi::CommandList& commands, const scene::Sc
                 ClusterResourceKey key;
                 key.handle_ = handle;
                 key.submesh_ = static_cast<std::uint32_t>(i);
-                dispatch(key, submesh.mesh_.get(), submesh.clusters_);
+                dispatch(key, submesh.mesh_.get(), submesh.clusters_,
+                         submesh.cluster_lod_indices_);
             }
         } else if (!component->clusters_.empty()) {
             ClusterResourceKey key;
             key.handle_ = handle;
-            dispatch(key, component->mesh_.get(), component->clusters_);
+            dispatch(key, component->mesh_.get(), component->clusters_,
+                     component->cluster_lod_indices_);
         }
     });
     commands.computeBarrier();
