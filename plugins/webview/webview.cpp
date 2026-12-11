@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <atomic>
 #include <chrono>
+#include <cmath>
 #include <condition_variable>
 #include <cstring>
 #include <mutex>
@@ -128,7 +129,7 @@ gboolean onLoadFailed(WebKitWebView* view, WebKitLoadEvent /*event*/, const gcha
     return FALSE;
 }
 
-void onScriptFinished(GObject* object, GAsyncResult* result, gpointer /*data*/) {
+void onScriptFinished(GObject* object, GAsyncResult* result, gpointer data) {
     GError* error = nullptr;
     JSCValue* value = webkit_web_view_evaluate_javascript_finish(
         WEBKIT_WEB_VIEW(object), result, &error);
@@ -136,8 +137,10 @@ void onScriptFinished(GObject* object, GAsyncResult* result, gpointer /*data*/) 
         g_object_unref(value);
     }
     if (error != nullptr) {
+        OW_LOG_WARN("[webview] JS 执行失败：{}", error->message);
         g_error_free(error);
     }
+    (void)data;
 }
 
 struct SnapshotRequest {
@@ -383,7 +386,7 @@ void Runtime::tick() {
             for (const std::string& script : state->pending_scripts_) {
                 webkit_web_view_evaluate_javascript(state->view_, script.c_str(), -1, nullptr,
                                                     nullptr, nullptr, onScriptFinished,
-                                                    nullptr);
+                                                    state.get());
             }
             state->pending_scripts_.clear();
             if (state->loaded_ && !state->snapshot_pending_ &&
@@ -509,6 +512,23 @@ void WebView::sendKey(std::string_view key, std::string_view code, bool pressed)
         (pressed ? "keydown" : "keyup") + "', {key: '" + std::string(key) +
         "', code: '" + std::string(code) +
         "', bubbles: true, cancelable: true}))";
+    std::lock_guard<std::mutex> lock(runtime().mutex_);
+    impl_->state_->pending_scripts_.push_back(script);
+}
+
+void WebView::scroll(float delta_x, float delta_y) {
+    if (!std::isfinite(delta_x) || !std::isfinite(delta_y) ||
+        std::abs(delta_x) > 1.0e6f || std::abs(delta_y) > 1.0e6f) {
+        std::lock_guard<std::mutex> lock(runtime().mutex_);
+        impl_->state_->error_ = "scroll：增量必须是有限值且在 ±1e6 内";
+        return;
+    }
+    const std::string script =
+        "(() => { const dx = " + std::to_string(delta_x) + ", dy = " +
+        std::to_string(delta_y) +
+        "; window.dispatchEvent(new WheelEvent('wheel', {deltaX: dx, deltaY: dy,"
+        "bubbles: true, cancelable: true}));"
+        "window.scrollBy(dx, dy); })()";
     std::lock_guard<std::mutex> lock(runtime().mutex_);
     impl_->state_->pending_scripts_.push_back(script);
 }

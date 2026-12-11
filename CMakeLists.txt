@@ -1388,6 +1388,12 @@ if(BUILD_TESTING)
             ow_engine ow_plugin_webview PkgConfig::WEBKIT2GTK)
         target_compile_options(test_webview_keyboard PRIVATE ${OW_WARNINGS})
         ow_test(test_webview_keyboard test_webview_keyboard)
+
+        add_executable(test_webview_scroll tests/test_webview_scroll.cpp)
+        target_link_libraries(test_webview_scroll PRIVATE
+            ow_engine ow_plugin_webview PkgConfig::WEBKIT2GTK)
+        target_compile_options(test_webview_scroll PRIVATE ${OW_WARNINGS})
+        ow_test(test_webview_scroll test_webview_scroll)
     endif()
 
     add_executable(test_physics_buoyancy tests/test_physics_buoyancy.cpp)

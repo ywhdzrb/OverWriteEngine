@@ -3,7 +3,7 @@
 //
 // 线程模型：构造时启动共享 GTK 线程，WebKit 全部操作在该线程；
 // update() 在主线程把最新快照上传到 RHI 纹理。多个 WebView 共享同一 GTK 线程。
-// 限制：默认 10fps 快照刷新；提供点击与键盘按下/抬起注入，IME/滚动/拖拽未接入。
+// 限制：默认 10fps 快照刷新；提供点击、键盘按下/抬起与滚轮注入，IME/拖拽未接入。
 
 #pragma once
 
@@ -42,6 +42,8 @@ public:
     // 注入键盘按下/抬起：key 如 "a"/"W"/" "，code 如 "KeyA"/"Space"。
     // 只接受 ASCII 字母数字与 -_+ 空格，拒绝其他字符。
     void sendKey(std::string_view key, std::string_view code, bool pressed);
+    // 注入滚轮事件并对页面执行 window.scrollBy(dx, dy)
+    void scroll(float delta_x, float delta_y);
 
     // 快照刷新间隔（毫秒，默认 100）
     void setRefreshInterval(std::uint32_t milliseconds);
