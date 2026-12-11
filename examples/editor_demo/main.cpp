@@ -61,6 +61,7 @@ struct Options {
     bool validation = true;
     bool self_test = false;
     bool self_test_import = false;
+    bool self_test_hierarchy = false;
 };
 
 Options parseOptions(int argc, char** argv) {
@@ -75,9 +76,11 @@ Options parseOptions(int argc, char** argv) {
             options.self_test = true;
         } else if (arg == "--self-test-import") {
             options.self_test_import = true;
+        } else if (arg == "--self-test-hierarchy") {
+            options.self_test_hierarchy = true;
         } else if (arg == "--help") {
             std::printf(
-                "用法：ow_editor_demo [--self-test] [--self-test-import] [--frames N] [--no-validation]\n");
+                "用法：ow_editor_demo [--self-test] [--self-test-import] [--self-test-hierarchy] [--frames N] [--no-validation]\n");
             std::exit(0);
         }
     }
@@ -560,6 +563,55 @@ int main(int argc, char** argv) {
         }
     });
     ow::editor::UndoStack undo_stack;
+    // 设置/清除父级并记录撤销：拖拽与下拉框共用
+    const auto set_parent_with_undo = [&](ow::life::Handle<ow::scene::Entity> child,
+                                          std::optional<ow::life::Handle<ow::scene::Entity>>
+                                              parent) {
+        const auto previous = scene.parentOf(child);
+        if (parent.has_value()) {
+            if (!scene.setParent(child, *parent)) {
+                return false;
+            }
+        } else {
+            if (!previous.has_value()) {
+                return false;
+            }
+            scene.clearParent(child);
+        }
+        undo_stack.push(
+            "设置父级",
+            [&scene, child, previous] {
+                if (previous.has_value()) {
+                    scene.setParent(child, *previous);
+                } else {
+                    scene.clearParent(child);
+                }
+            },
+            [&scene, child, parent] {
+                if (parent.has_value()) {
+                    scene.setParent(child, *parent);
+                } else {
+                    scene.clearParent(child);
+                }
+            });
+        return true;
+    };
+
+    if (options.self_test_hierarchy) {
+        const auto parent = scene.createEntity();
+        const auto child = scene.createEntity();
+        bool ok = set_parent_with_undo(child, parent) && scene.parentOf(child) == parent;
+        undo_stack.undo();
+        ok = ok && !scene.parentOf(child).has_value();
+        undo_stack.redo();
+        ok = ok && scene.parentOf(child) == parent;
+        if (ok) {
+            std::printf("[OK] 层级撤销自检：设置父级可撤销/重做\n");
+            return 0;
+        }
+        std::printf("[FAIL] 层级撤销自检失败\n");
+        return 1;
+    }
     bool gizmo_dragging = false;
     int gizmo_drag_axis = -1;
     glm::vec3 gizmo_start_position_{0.0f};
@@ -667,7 +719,7 @@ int main(int argc, char** argv) {
                         const auto dragged =
                             *static_cast<const ow::life::Handle<ow::scene::Entity>*>(
                                 payload->Data);
-                        if (scene.setParent(dragged, handle)) {
+                        if (set_parent_with_undo(dragged, handle)) {
                             status = std::format("实体 #{} 的父级设为 #{}", dragged.index,
                                                  handle.index);
                         } else {
@@ -697,7 +749,7 @@ int main(int argc, char** argv) {
                             : "无";
                     if (ImGui::BeginCombo("父级", parent_label.c_str())) {
                         if (ImGui::Selectable("无", !current_parent.has_value())) {
-                            scene.clearParent(*selection.primary());
+                            set_parent_with_undo(*selection.primary(), std::nullopt);
                         }
                         scene.forEachEntity([&](ow::life::Handle<ow::scene::Entity> handle,
                                                 const ow::scene::Entity&) {
@@ -709,7 +761,7 @@ int main(int argc, char** argv) {
                             char label[64];
                             std::snprintf(label, sizeof(label), "#%u", handle.index);
                             if (ImGui::Selectable(label, current)) {
-                                scene.setParent(*selection.primary(), handle);
+                                set_parent_with_undo(*selection.primary(), handle);
                             }
                         });
                         ImGui::EndCombo();
