@@ -39,8 +39,9 @@
   GPU compute 剔除路径都按相机距离切换，GPU 路径使用 mesh 索引 + LOD 索引
   的组合索引缓冲）。
 - 渲染：SDF 反射法线贴图数组（`setSdfReflectionTextures` 第三个参数，
-  三平面切线斜率扰动命中法线，set24）；切线基改为每实例参考切线
-  （`SdfMeshInstance::tangent_`，写入体素并编码进层纹理 B/A，旧体积回退任意基）。
+  三平面切线斜率扰动命中法线，set24）；切线基逐三角形从顶点 UV 推导
+  （`SdfTriangle::tangent_`，编码进层纹理 B/A；UV 退化三角形回退
+  `SdfMeshInstance::tangent_`，旧体积回退任意基）。
 
 - 渲染：SDF 反射每实例 UV 缩放（`SdfMeshInstance::uv_scale_`，编码进层纹理
   G 通道，默认 0.25 = 4m 平铺）。

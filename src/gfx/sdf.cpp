@@ -93,6 +93,23 @@ glm::vec3 transformTangent(const glm::mat4& transform, const glm::vec3& tangent)
     return length > 1e-6f ? world / length : glm::vec3(1.0f, 0.0f, 0.0f);
 }
 
+// 从三角形位置与顶点 UV 推导局部空间切线（经典 UV 梯度法）。
+// UV 退化（面积≈0）或结果退化时返回零向量，由调用方回退实例参考切线。
+glm::vec3 triangleTangent(const glm::vec3& a, const glm::vec3& b, const glm::vec3& c,
+                          const glm::vec2& uv0, const glm::vec2& uv1,
+                          const glm::vec2& uv2) {
+    const glm::vec2 duv1 = uv1 - uv0;
+    const glm::vec2 duv2 = uv2 - uv0;
+    const float determinant = duv1.x * duv2.y - duv2.x * duv1.y;
+    if (std::abs(determinant) < 1e-8f) {
+        return glm::vec3(0.0f);
+    }
+    const float inverse = 1.0f / determinant;
+    const glm::vec3 tangent = ((b - a) * duv2.y - (c - a) * duv1.y) * inverse;
+    const float length = glm::length(tangent);
+    return length > 1e-6f ? tangent / length : glm::vec3(0.0f);
+}
+
 // 写一个体素的切线编码（含并行数组缺失时的安全检查）
 void writeTangentOct(std::vector<std::uint8_t>& tangent, std::size_t voxel,
                      const glm::vec3& direction) {
@@ -134,6 +151,7 @@ std::vector<PreparedInstance> prepareSceneInstances(std::span<const SdfMeshInsta
             std::uint32_t indices[3] = {instance.indices_[i], instance.indices_[i + 1],
                                         instance.indices_[i + 2]};
             glm::vec3 positions[3];
+            glm::vec2 uvs[3];
             for (int k = 0; k < 3; ++k) {
                 if (indices[k] >= instance.vertices_.size()) {
                     throw std::invalid_argument("SDF 索引越界：" +
@@ -142,10 +160,21 @@ std::vector<PreparedInstance> prepareSceneInstances(std::span<const SdfMeshInsta
                 const glm::vec4 world = instance.transform_ *
                                         glm::vec4(instance.vertices_[indices[k]].position_, 1.0f);
                 positions[k] = glm::vec3(world);
+                uvs[k] = instance.vertices_[indices[k]].uv_;
             }
+            // 逐三角形切线：UV 梯度法推导后转到世界空间；
+            // UV 退化时用实例参考切线回退
+            glm::vec3 tangent = triangleTangent(
+                instance.vertices_[indices[0]].position_,
+                instance.vertices_[indices[1]].position_,
+                instance.vertices_[indices[2]].position_, uvs[0], uvs[1], uvs[2]);
+            tangent = glm::dot(tangent, tangent) > 1e-8f
+                          ? transformTangent(instance.transform_, tangent)
+                          : result.tangent_;
             Triangle triangle{positions[0], positions[1], positions[2],
                               glm::min(positions[0], glm::min(positions[1], positions[2])),
-                              glm::max(positions[0], glm::max(positions[1], positions[2]))};
+                              glm::max(positions[0], glm::max(positions[1], positions[2])),
+                              tangent};
             result.min_ = glm::min(result.min_, triangle.min_);
             result.max_ = glm::max(result.max_, triangle.max_);
             result.triangles_.push_back(triangle);
@@ -201,7 +230,7 @@ VoxelSample sampleSceneVoxel(const Container& prepared, const glm::vec3& p,
                 sample.emission_ = candidate.emission_;
                 sample.layer_ = candidate.albedo_layer_;
                 sample.uv_scale_ = candidate.uv_scale_;
-                sample.tangent_ = candidate.tangent_;
+                sample.tangent_ = triangle.tangent_;
                 sample.instance_ = instance;
             }
         }
@@ -283,17 +312,23 @@ struct SdfInstanceCache::Impl {
             std::uint32_t indices[3] = {instance.indices_[i], instance.indices_[i + 1],
                                         instance.indices_[i + 2]};
             glm::vec3 positions[3];
+            glm::vec2 uvs[3];
             for (int k = 0; k < 3; ++k) {
                 if (indices[k] >= instance.vertices_.size()) {
                     throw std::invalid_argument("SDF 索引越界：" +
                                                 std::to_string(indices[k]));
                 }
                 positions[k] = instance.vertices_[indices[k]].position_;
+                uvs[k] = instance.vertices_[indices[k]].uv_;
             }
+            // 零切线表示 UV 退化；几何缓存跨实例共享，实例回退值在
+            // transformGeometry 中补充
             local->triangles_.push_back(
                 SdfTriangle{positions[0], positions[1], positions[2],
                             glm::min(positions[0], glm::min(positions[1], positions[2])),
-                            glm::max(positions[0], glm::max(positions[1], positions[2]))});
+                            glm::max(positions[0], glm::max(positions[1], positions[2])),
+                            triangleTangent(positions[0], positions[1], positions[2],
+                                            uvs[0], uvs[1], uvs[2])});
         }
         geometry_[key] = local;
         ++stats.geometry_builds_;
@@ -319,9 +354,11 @@ struct SdfInstanceCache::Impl {
             const glm::vec3 a = glm::vec3(transform * glm::vec4(triangle.a_, 1.0f));
             const glm::vec3 b = glm::vec3(transform * glm::vec4(triangle.b_, 1.0f));
             const glm::vec3 c = glm::vec3(transform * glm::vec4(triangle.c_, 1.0f));
-            const SdfTriangle world{a, b, c,
-                                    glm::min(a, glm::min(b, c)),
-                                    glm::max(a, glm::max(b, c))};
+            const SdfTriangle world{
+                a, b, c, glm::min(a, glm::min(b, c)), glm::max(a, glm::max(b, c)),
+                glm::dot(triangle.tangent_, triangle.tangent_) > 1e-8f
+                    ? transformTangent(transform, triangle.tangent_)
+                    : tangent};
             prepared->min_ = glm::min(prepared->min_, world.min_);
             prepared->max_ = glm::max(prepared->max_, world.max_);
             prepared->triangles_.push_back(world);

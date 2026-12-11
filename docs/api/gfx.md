@@ -361,7 +361,7 @@ ssr.setCurrentView(camera);  // 记录本帧 VP，供下一帧 SSR 使用
 ```
 
 限制：反射来自上一帧，相机移动时有轻微错位；只有屏幕内命中的数据，
-miss 时 alpha=0 回退 IBL/SDF 反射；仅 PBR 材质采样；显式 cube 探针优先。SDF 反射支持纹理化：`SdfMeshInstance::albedo_layer_` 指定材质 albedo 数组层（体素索引为 uint8，上限 255；16 层已测试），`createSdfLayerTexture` 把体素层索引上传为 3D 纹理，`Renderer::setSdfReflectionTextures(layer, albedo_array, normal_array)` 绑定后反射命中点按梯度法线做三平面采样；法线数组与 albedo 共用层索引，命中点用三平面切线斜率扰动光照法线；切线基取自 `SdfMeshInstance::tangent_`（局部空间参考切线，默认 +X，构建时旋转到世界空间并投影到命中法线平面，编码进层纹理 B/A 的八面体 2 字节；旧体积无编码时回退任意基）；`SdfMeshInstance::uv_scale_` 控制世界平铺缩放（默认 0.25 = 4m，范围 0..2.55，编码进层纹理 G 通道）；层 0/默认纹理回退单色 albedo。
+miss 时 alpha=0 回退 IBL/SDF 反射；仅 PBR 材质采样；显式 cube 探针优先。SDF 反射支持纹理化：`SdfMeshInstance::albedo_layer_` 指定材质 albedo 数组层（体素索引为 uint8，上限 255；16 层已测试），`createSdfLayerTexture` 把体素层索引上传为 3D 纹理，`Renderer::setSdfReflectionTextures(layer, albedo_array, normal_array)` 绑定后反射命中点按梯度法线做三平面采样；法线数组与 albedo 共用层索引，命中点用三平面切线斜率扰动光照法线；切线基逐三角形从顶点 UV 推导并旋转到世界空间（编码进层纹理 B/A 的八面体 2 字节，投影到命中法线平面），UV 退化的三角形回退 `SdfMeshInstance::tangent_`（局部空间参考切线，默认 +X）；旧体积无编码时回退任意基；`SdfMeshInstance::uv_scale_` 控制世界平铺缩放（默认 0.25 = 4m，范围 0..2.55，编码进层纹理 G 通道）；层 0/默认纹理回退单色 albedo。
 `resolve()` 用上一帧 VP 采样上一帧颜色/深度，之后必须用本帧相机调用
 `setCurrentView()` 记录下一帧 VP。offscreen_demo 已接入。
 

@@ -1505,6 +1505,11 @@ if(BUILD_TESTING)
     target_compile_options(test_gpu_grass PRIVATE ${OW_WARNINGS})
     ow_test(test_gpu_grass test_gpu_grass)
 
+    add_executable(test_sdf_triangle_tangent tests/test_sdf_triangle_tangent.cpp)
+    target_link_libraries(test_sdf_triangle_tangent PRIVATE ow_engine)
+    target_compile_options(test_sdf_triangle_tangent PRIVATE ${OW_WARNINGS})
+    ow_test(test_sdf_triangle_tangent test_sdf_triangle_tangent)
+
     add_executable(test_sdf_tangent_basis tests/test_sdf_tangent_basis.cpp)
     target_link_libraries(test_sdf_tangent_basis PRIVATE ow_engine)
     target_compile_options(test_sdf_tangent_basis PRIVATE ${OW_WARNINGS})
