@@ -472,12 +472,18 @@ private:
     // 每实体的 GPU 剔除资源（cluster 数据 / 间接命令 / 可见计数）
     struct GpuCluster {
         glm::vec4 sphere_;  // xyz = 局部球心，w = 半径
-        glm::uvec4 range_;  // x = first_index，y = index_count
+        // x = first_index，y = index_count，
+        // z = LOD first_index（组合索引缓冲内已含 mesh 索引偏移），
+        // w = LOD index_count（0 = 无简化版本）
+        glm::uvec4 range_;
     };
     struct ClusterGpuResources {
         std::unique_ptr<rhi::Buffer> clusters_;
         // cluster LOD 索引（全局顶点索引）；CPU 路径按距离切换
         std::unique_ptr<rhi::Buffer> lod_indices_;
+        // GPU 剔除路径的组合索引缓冲 = mesh 索引 + LOD 索引，
+        // 命令里的 first_index 直接切段；无 LOD 或无 CPU 索引时为空
+        std::unique_ptr<rhi::Buffer> combined_indices_;
         std::size_t lod_index_count_ = 0;
         const void* lod_source_ = nullptr;
         // 命令/计数按帧槽独立：GPU 写入与主机清零不能跨在途帧共享

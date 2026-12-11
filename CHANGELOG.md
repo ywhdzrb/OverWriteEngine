@@ -34,8 +34,9 @@
 - 植被：`GpuGrass` 实例化草渲染（交叉草叶、顶点风摆、高度渐变、视距/哈希
   密度剔除、单面低模 LOD、草叶贴图 alpha cutout，单 draw）。
 - 渲染：虚拟几何簇级简化索引（`buildMeshClusters` 可选 `lod_indices`，
-  meshoptimizer 逐簇生成；`Renderer::setClusterLodDistance` 在 CPU 逐簇
-  路径按相机距离切换，GPU compute 剔除路径仍用原始索引）。
+  meshoptimizer 逐簇生成；`Renderer::setClusterLodDistance` 在 CPU 逐簇与
+  GPU compute 剔除路径都按相机距离切换，GPU 路径使用 mesh 索引 + LOD 索引
+  的组合索引缓冲）。
 - 渲染：SDF 反射法线贴图数组（`setSdfReflectionTextures` 第三个参数，
   三平面切线斜率扰动命中法线，set24）；切线基改为每实例参考切线
   （`SdfMeshInstance::tangent_`，写入体素并编码进层纹理 B/A，旧体积回退任意基）。

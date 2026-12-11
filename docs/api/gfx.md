@@ -591,7 +591,7 @@ cmd.endPass();
 | `setWorldGi(tex, bounds_min, bounds_size)` | 世界空间 GI 缓存（sampler3D），屏外像素的回退光源 |
 | `setInstancingEnabled(bool)` | 关闭后逐物体绘制，用于 draw call 对比 |
 | `setGpuClusterCulling(bool)` | false = CPU 逐簇剔除，true = GPU compute |
-| `setClusterLodDistance(float)` | 相机距离超过该值时 CPU 逐簇路径切到簇的简化索引，0 关闭；GPU compute 路径不使用 |
+| `setClusterLodDistance(float)` | 相机距簇心超过该值时 CPU 逐簇与 GPU compute 剔除都切到簇的简化索引，0 关闭 |
 | `setTransparentSorter(sorter)` | 替换透明单元排序；默认 CPU 稳定排序 |
 | `debugClusterVisibleCount(handle, submesh = ...)` | 读回 GPU 剔除结果，需先 `waitIdle` |
 | `renderShadow(cmd, scene, camera)` | 4 级 CSM；在场景 pass 之前调用 |

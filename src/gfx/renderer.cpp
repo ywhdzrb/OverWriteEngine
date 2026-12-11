@@ -2879,12 +2879,22 @@ Renderer::ClusterGpuResources& Renderer::ensureClusterResources(
         resources.lod_index_count_ == lod_indices.size()) {
         return resources;
     }
+    // 组合索引缓冲：mesh 索引 + cluster LOD 索引。GPU 剔除命令在同一个
+    // 索引缓冲内用 first_index 切段，LOD 偏移 = mesh 索引数。
+    const std::span<const std::uint32_t> mesh_indices =
+        mesh != nullptr ? mesh->cpuIndices() : std::span<const std::uint32_t>{};
+    const bool gpu_lod = !lod_indices.empty() && mesh != nullptr &&
+                         mesh_indices.size() == mesh->indexCount();
+    const std::uint32_t lod_base =
+        gpu_lod ? static_cast<std::uint32_t>(mesh_indices.size()) : 0U;
     std::vector<GpuCluster> gpu_clusters;
     gpu_clusters.reserve(cluster_count);
     for (const MeshCluster& cluster : clusters) {
         gpu_clusters.push_back(GpuCluster{
             glm::vec4(cluster.bounds_center_, cluster.bounds_radius_),
-            glm::uvec4(cluster.first_index_, cluster.index_count_, 0, 0)});
+            glm::uvec4(cluster.first_index_, cluster.index_count_,
+                       gpu_lod ? lod_base + cluster.lod_first_index_ : 0U,
+                       gpu_lod ? cluster.lod_index_count_ : 0U)});
     }
     rhi::BufferDesc cluster_desc{};
     cluster_desc.usage_ = rhi::BufferUsage::Storage;
@@ -2920,6 +2930,17 @@ Renderer::ClusterGpuResources& Renderer::ensureClusterResources(
         resources.lod_indices_ = device_.createBuffer(lod_desc);
     } else {
         resources.lod_indices_.reset();
+    }
+    // GPU 剔除路径的组合索引缓冲（mesh 索引 + LOD 索引）
+    if (gpu_lod) {
+        std::vector<std::uint32_t> combined(mesh_indices.begin(), mesh_indices.end());
+        combined.insert(combined.end(), lod_indices.begin(), lod_indices.end());
+        rhi::BufferDesc combined_desc{};
+        combined_desc.usage_ = rhi::BufferUsage::Index;
+        combined_desc.data_ = std::as_bytes(std::span(combined));
+        resources.combined_indices_ = device_.createBuffer(combined_desc);
+    } else {
+        resources.combined_indices_.reset();
     }
     resources.lod_index_count_ = lod_indices.size();
     resources.cluster_count_ = cluster_count;
@@ -2997,6 +3018,8 @@ void Renderer::prepareClusterCulling(rhi::CommandList& commands, const scene::Sc
     plane_data[6] = glm::vec4(std::abs(projection[0][0]), std::abs(projection[1][1]),
                               projection[3][2] / projection[2][2],
                               cluster_hzb_ready_ ? 1.0f : 0.0f);
+    // [7]：xyz = 相机世界位置，w = cluster LOD 切换距离（0 = 关闭）
+    plane_data[7] = glm::vec4(camera.position(), cluster_lod_distance_);
     planes.updateRange(std::as_bytes(std::span(plane_data)), 0);
 
     commands.bindComputePipeline(*cluster_cull_pipeline_);
@@ -3135,7 +3158,9 @@ void Renderer::drawClusterItemsGpu(rhi::CommandList& commands, const Frustum& vi
             }
         }
         commands.bindVertexBuffer(item->mesh_->vertexBuffer());
-        commands.bindIndexBuffer(item->mesh_->indexBuffer());
+        commands.bindIndexBuffer(resources.combined_indices_ != nullptr
+                                     ? *resources.combined_indices_
+                                     : item->mesh_->indexBuffer());
         commands.drawIndexedIndirectCount(
             *resources.commands_[frame_slot], 0, *resources.count_[frame_slot], 0,
             static_cast<std::uint32_t>(resources.cluster_count_),
