@@ -139,9 +139,9 @@ int main() {
     for (int i = 0; i < 40; ++i) {
         gfx::VegetationPlacement placement;
         placement.position_ = {-3.0f + static_cast<float>(i % 8) * 0.8f, 0.0f,
-                               -18.0f - static_cast<float>(i / 8) * 4.0f};
+                               -8.0f - static_cast<float>(i / 8) * 1.5f};
         placement.yaw_ = static_cast<float>(i) * 0.5f;
-        placement.scale_ = 1.0f;
+        placement.scale_ = 3.0f;  // 远处草放大，单面/交叉面的覆盖差异明显
         distant.push_back(placement);
     }
     grass.setPlacements(distant);
@@ -157,6 +157,27 @@ int main() {
     grass.setCulling(0.0f);
     const std::vector<std::byte> restored = render_frame(0.0f);
     check(greenPixels(restored) == unculled_green, "关闭剔除恢复全部草叶");
+
+    // 草叶 LOD：近处不受影响，远处只画单面（覆盖减少）
+    grass.setPlacements(placements);
+    const std::vector<std::byte> near_full = render_frame(0.0f);
+    grass.setLeafLod(10.0f);
+    const std::vector<std::byte> near_lod = render_frame(0.0f);
+    check(differingPixels(near_full, near_lod) == 0, "近处草叶不受 LOD 影响");
+
+    grass.setPlacements(distant);
+    grass.setLeafLod(0.0f);
+    const std::vector<std::byte> far_full = render_frame(0.0f);
+    grass.setLeafLod(10.0f);
+    const std::vector<std::byte> far_lod = render_frame(0.0f);
+    std::printf("[INFO] 草叶 LOD：%zu -> %zu 绿色像素，差异 %zu\n",
+                greenPixels(far_full), greenPixels(far_lod),
+                differingPixels(far_full, far_lod));
+    // 交叉草叶的两片投影大量重叠，单面化主要减少边缘覆盖；断言不增加且确实变化
+    check(greenPixels(far_lod) <= greenPixels(far_full),
+          "远处草叶 LOD 不增加覆盖");
+    check(differingPixels(far_full, far_lod) > 0, "远处草叶 LOD 改变渲染");
+    grass.setLeafLod(0.0f);
 
     grass.clear();
     const std::vector<std::byte> empty = render_frame(0.0f);

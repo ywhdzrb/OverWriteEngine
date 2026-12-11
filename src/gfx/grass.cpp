@@ -175,7 +175,8 @@ void GpuGrass::draw(rhi::CommandList& commands, const Camera& camera,
     push.time_wind_ = glm::vec4(time_seconds, wind_strength,
                                 sun_intensity * sun_luminance, ambient_luminance);
     push.camera_cull_ = glm::vec4(camera.position(), cull_distance_);
-    push.cull_misc_ = glm::vec4(cull_fade_start_, cull_min_density_, 0.0f, 0.0f);
+    push.cull_misc_ =
+        glm::vec4(cull_fade_start_, cull_min_density_, leaf_lod_distance_, 0.0f);
     commands.bindPipeline(*pipeline_);
     commands.bindVertexBuffer(*vertex_buffer_);
     commands.bindInstanceBuffer(*instance_buffer_);

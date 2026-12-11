@@ -52,6 +52,11 @@ public:
         cull_fade_start_ = std::max(fade_start, 0.0f);
         cull_min_density_ = std::clamp(min_density, 0.0f, 1.0f);
     }
+    // 草叶 LOD：距离超过该值只绘制第一片 quad（单面低模），减少远处
+    // 顶点/填充开销；0 关闭（始终双面交叉）。近处草叶不受影响。
+    void setLeafLod(float distance) noexcept {
+        leaf_lod_distance_ = std::max(distance, 0.0f);
+    }
 
     // 在已开启的 pass 内绘制（一次实例化 draw）。
     void draw(rhi::CommandList& commands, const Camera& camera, float time_seconds,
@@ -84,6 +89,7 @@ private:
     float cull_distance_ = 0.0f;
     float cull_fade_start_ = 0.0f;
     float cull_min_density_ = 0.0f;
+    float leaf_lod_distance_ = 0.0f;
 };
 
 } // namespace ow::gfx

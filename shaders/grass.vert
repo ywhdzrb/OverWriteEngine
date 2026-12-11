@@ -15,8 +15,9 @@ layout(push_constant) uniform Push {
 layout(location = 0) out vec3 out_color;
 
 void main() {
+    const float dist = distance(in_position_height.xz, pc.camera_cull.xz);
+    // 视距剔除：超过最大距离的草叶退化到裁剪外
     if (pc.camera_cull.w > 0.0) {
-        const float dist = distance(in_position_height.xz, pc.camera_cull.xz);
         if (dist > pc.camera_cull.w) {
             gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
             out_color = vec3(0.0);
@@ -34,6 +35,12 @@ void main() {
             out_color = vec3(0.0);
             return;
         }
+    }
+    // 草叶 LOD：远处只保留第一片 quad（单面低模）
+    if (pc.cull_misc.z > 0.0 && dist > pc.cull_misc.z && in_normal.x > 0.5) {
+        gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
+        out_color = vec3(0.0);
+        return;
     }
 
     const float yaw = in_color_yaw.w;
