@@ -161,6 +161,13 @@ Texture::Texture(std::unique_ptr<rhi::Texture> texture) : texture_(std::move(tex
     }
 }
 
+Texture::Texture(std::unique_ptr<rhi::Texture> texture, CpuImage cpu_image)
+    : texture_(std::move(texture)), cpu_image_(std::move(cpu_image)) {
+    if (texture_ == nullptr) {
+        throw std::runtime_error("纹理包装不能接收空 RHI 纹理");
+    }
+}
+
 Texture::~Texture() = default;
 
 std::shared_ptr<Texture> Texture::load(rhi::Device& device, std::string_view path, bool srgb,
@@ -300,13 +307,8 @@ std::shared_ptr<Texture> Texture::createSolid(rhi::Device& device, const glm::ve
                                                                 255.0f + 0.5f));
     };
     std::byte pixels[4] = {toByte(color.r), toByte(color.g), toByte(color.b), toByte(color.a)};
-
-    rhi::TextureDesc desc{};
-    desc.size_ = {1, 1};
-    desc.format_ = srgb ? rhi::TextureFormat::Rgba8Srgb : rhi::TextureFormat::Rgba8Unorm;
-    desc.pixels_ = pixels;
-    desc.generateMipmaps_ = false;
-    return std::make_shared<Texture>(device.createTexture(desc));
+    return create(device, std::span<const std::byte>(pixels, 4), 1, 1, srgb, 1.0f,
+                  srgb ? rhi::TextureFormat::Rgba8Srgb : rhi::TextureFormat::Rgba8Unorm);
 }
 
 std::shared_ptr<Texture> Texture::create(rhi::Device& device, std::span<const std::byte> pixels,
@@ -346,7 +348,13 @@ std::shared_ptr<Texture> Texture::create(rhi::Device& device, std::span<const st
     desc.pixels_ = source;
     desc.generateMipmaps_ = true;
     desc.anisotropy_ = std::max(1.0f, anisotropy);
-    return std::make_shared<Texture>(device.createTexture(desc));
+    CpuImage cpu_image;
+    cpu_image.width_ = target_width;
+    cpu_image.height_ = target_height;
+    cpu_image.srgb_ = srgb;
+    cpu_image.format_ = desc.format_;
+    cpu_image.pixels_.assign(source.begin(), source.end());
+    return std::make_shared<Texture>(device.createTexture(desc), std::move(cpu_image));
 }
 
 std::shared_ptr<Texture> Texture::createCompressed(rhi::Device& device,

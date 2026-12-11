@@ -15,4 +15,7 @@ bool decodeDataUri(std::string_view uri, std::vector<std::byte>& out);
 // 解码 base64（允许换行与空白，忽略结尾填充）；失败返回 false。
 bool decodeBase64(std::string_view input, std::vector<std::byte>& out);
 
+// 编码 base64（标准字母表，带 = 填充）。
+std::string encodeBase64(std::span<const std::byte> input);
+
 } // namespace ow::gfx::detail

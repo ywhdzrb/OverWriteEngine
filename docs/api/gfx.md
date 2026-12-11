@@ -195,7 +195,7 @@ auto& comp = entity->add<ow::gfx::MeshComponent>(mesh, material, "hero", "hero_m
 | `impostor_size_` / `impostor_distance_` | billboard 本地宽/高与切换距离 |
 | `asset_name_` / `material_name_` | 序列化用的资产名 |
 
-`resolveSceneAssets(scene, assets)` 与 `resolveEntityAssets(entity, assets)` 按资产名填指针，缺失时保留空指针并记警告。匿名基础网格/材质、子网格与 LOD 链在存档中内嵌几何与常用材质参数，使用带 Device 的重载 `resolveSceneAssets(scene, assets, device)` 重建；纹理不内嵌。
+`resolveSceneAssets(scene, assets)` 与 `resolveEntityAssets(entity, assets)` 按资产名填指针，缺失时保留空指针并记警告。匿名基础网格/材质、子网格、LOD 链与 `Texture::create/createSolid` 纹理在存档中内嵌数据，使用带 Device 的重载 `resolveSceneAssets(scene, assets, device)` 重建；`Texture::load`/KTX2/BC7 纹理仍需资产名。
 
 ## 模型导入
 

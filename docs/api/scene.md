@@ -95,4 +95,4 @@ ow::gfx::resolveSceneAssets(scene, assets);   // 全场景
 ow::gfx::resolveEntityAssets(entity, assets); // 单个（流送挂载用）
 ```
 
-组件不可序列化时 `saveScene` 直接抛异常，不会静默丢字段。匿名网格支持基础几何、子网格与 LOD 链的几何及常用材质参数；纹理仍需资产名。命名 LOD 链要求运行时挂指针时同时填 `lod_asset_names_`，匿名 LOD 链直接填 `lod_meshes_` 与距离。
+组件不可序列化时 `saveScene` 直接抛异常，不会静默丢字段。匿名网格支持基础几何、子网格、LOD 链及常用材质参数；`Texture::create/createSolid` 创建的匿名纹理内嵌 CPU 像素，`Texture::load`/KTX2/BC7 纹理没有 CPU 像素，仍需资产名。命名 LOD 链要求运行时挂指针时同时填 `lod_asset_names_`，匿名 LOD 链直接填 `lod_meshes_` 与距离。

@@ -7,6 +7,8 @@
 #include <span>
 #include <string>
 
+#include "data_uri.hpp"
+
 #include "ow/asset/asset_manager.hpp"
 #include "ow/gfx/mesh.hpp"
 #include "ow/log.hpp"
@@ -14,6 +16,67 @@
 
 namespace ow::gfx {
 namespace {
+
+struct TextureSlotDesc {
+    const char* name_;
+    std::shared_ptr<Texture> Material::* member_;
+};
+
+constexpr TextureSlotDesc kTextureSlots[] = {
+    {"albedo", &Material::albedo_},
+    {"normal", &Material::normal_},
+    {"metallic_roughness", &Material::metallic_roughness_},
+    {"occlusion", &Material::occlusion_},
+    {"emissive", &Material::emissive_},
+    {"layer1", &Material::layer1_},
+    {"layer2", &Material::layer2_},
+    {"splat_map", &Material::splat_map_},
+};
+
+std::size_t textureBytesPerPixel(rhi::TextureFormat format) {
+    switch (format) {
+        case rhi::TextureFormat::Rgba16Float:
+            return 8;
+        case rhi::TextureFormat::Rgba32Float:
+            return 16;
+        case rhi::TextureFormat::Rgba8Unorm:
+        case rhi::TextureFormat::Rgba8Srgb:
+        case rhi::TextureFormat::Bgra8Srgb:
+            return 4;
+        default:
+            return 0;
+    }
+}
+
+scene::Json textureToJson(const Texture::CpuImage& image) {
+    scene::Json json;
+    json["width"] = image.width_;
+    json["height"] = image.height_;
+    json["srgb"] = image.srgb_;
+    json["format"] = static_cast<int>(image.format_);
+    json["pixels"] = detail::encodeBase64(image.pixels_);
+    return json;
+}
+
+MeshComponent::EmbeddedTexture textureFromJson(const scene::Json& json) {
+    MeshComponent::EmbeddedTexture texture;
+    texture.width_ = json.value("width", 0U);
+    texture.height_ = json.value("height", 0U);
+    texture.srgb_ = json.value("srgb", true);
+    texture.format_ = static_cast<rhi::TextureFormat>(json.value("format", 0));
+    std::vector<std::byte> pixels;
+    if (!detail::decodeBase64(json.value("pixels", std::string{}), pixels)) {
+        throw std::runtime_error("内嵌纹理像素 base64 非法");
+    }
+    const std::size_t bytes_per_pixel = textureBytesPerPixel(texture.format_);
+    if (texture.width_ == 0 || texture.height_ == 0 || bytes_per_pixel == 0 ||
+        pixels.size() != static_cast<std::size_t>(texture.width_) * texture.height_ *
+                               bytes_per_pixel) {
+        throw std::runtime_error("内嵌纹理尺寸或格式非法");
+    }
+    texture.pixels_ = std::move(pixels);
+    return texture;
+}
 
 scene::Json materialToJson(const Material& material) {
     scene::Json json;
@@ -36,10 +99,27 @@ scene::Json materialToJson(const Material& material) {
     json["wind_strength"] = material.wind_strength_;
     json["rim"] = material.rim_;
     json["toon_steps"] = material.toon_steps_;
+    scene::Json textures = scene::Json::object();
+    for (const TextureSlotDesc& slot : kTextureSlots) {
+        const std::shared_ptr<Texture>& texture = material.*(slot.member_);
+        if (texture == nullptr) {
+            continue;
+        }
+        const Texture::CpuImage* image = texture->cpuImage();
+        if (image == nullptr) {
+            continue;  // load/压缩纹理没有 CPU 像素，需资产名
+        }
+        textures[slot.name_] = textureToJson(*image);
+    }
+    if (!textures.empty()) {
+        json["textures"] = std::move(textures);
+    }
     return json;
 }
 
-void materialFromJson(Material& material, const scene::Json& json) {
+void materialFromJson(Material& material, const scene::Json& json,
+                      std::vector<std::pair<std::string, MeshComponent::EmbeddedTexture>>*
+                          textures) {
     const auto read_vec2 = [&](const char* key, glm::vec2& out) {
         if (json.contains(key) && json.at(key).size() >= 2) {
             out = {json.at(key)[0].get<float>(), json.at(key)[1].get<float>()};
@@ -71,6 +151,11 @@ void materialFromJson(Material& material, const scene::Json& json) {
     material.wind_strength_ = json.value("wind_strength", material.wind_strength_);
     material.rim_ = json.value("rim", material.rim_);
     material.toon_steps_ = json.value("toon_steps", material.toon_steps_);
+    if (textures != nullptr && json.contains("textures")) {
+        for (auto it = json.at("textures").begin(); it != json.at("textures").end(); ++it) {
+            textures->emplace_back(it.key(), textureFromJson(it.value()));
+        }
+    }
 }
 
 scene::Json meshToJson(std::span<const Vertex> vertices,
@@ -113,6 +198,34 @@ MeshComponent::EmbeddedSurface surfaceFromJson(const scene::Json& mesh_json) {
     }
     surface.indices_ = mesh_json.at("indices").get<std::vector<std::uint32_t>>();
     return surface;
+}
+
+void applyEmbeddedTextures(
+    Material& material,
+    const std::vector<std::pair<std::string, MeshComponent::EmbeddedTexture>>& textures,
+    rhi::Device& device) {
+    for (const auto& [name, embedded] : textures) {
+        std::shared_ptr<Texture> texture = Texture::create(
+            device, embedded.pixels_, embedded.width_, embedded.height_, embedded.srgb_,
+            1.0f, embedded.format_);
+        if (name == "albedo") {
+            material.albedo_ = texture;
+        } else if (name == "normal") {
+            material.normal_ = texture;
+        } else if (name == "metallic_roughness") {
+            material.metallic_roughness_ = texture;
+        } else if (name == "occlusion") {
+            material.occlusion_ = texture;
+        } else if (name == "emissive") {
+            material.emissive_ = texture;
+        } else if (name == "layer1") {
+            material.layer1_ = texture;
+        } else if (name == "layer2") {
+            material.layer2_ = texture;
+        } else if (name == "splat_map") {
+            material.splat_map_ = texture;
+        }
+    }
 }
 
 } // namespace
@@ -280,7 +393,8 @@ void fromJson(MeshComponent& component, const scene::Json& json) {
             }
             if (item.contains("inline_material")) {
                 embedded_sub.has_material_ = true;
-                materialFromJson(embedded_sub.material_, item.at("inline_material"));
+                materialFromJson(embedded_sub.material_, item.at("inline_material"),
+                                 &embedded_sub.textures_);
                 item_has_inline = true;
             }
             if (item.contains("inline_lods")) {
@@ -332,7 +446,8 @@ void fromJson(MeshComponent& component, const scene::Json& json) {
             component.embedded_.emplace();
         }
         component.embedded_->has_material_ = true;
-        materialFromJson(component.embedded_->material_, json.at("inline_material"));
+        materialFromJson(component.embedded_->material_, json.at("inline_material"),
+                         &component.embedded_->textures_);
     }
 }
 
@@ -421,6 +536,9 @@ void resolveEntityAssets(scene::Entity& entity, const asset::AssetManager& asset
     if (component->material_ == nullptr && embedded.has_material_) {
         component->material_ = std::make_shared<Material>(embedded.material_);
     }
+    if (component->material_ != nullptr && !embedded.textures_.empty()) {
+        applyEmbeddedTextures(*component->material_, embedded.textures_, device);
+    }
     for (std::size_t index = 0; index < component->submeshes_.size(); ++index) {
         if (index >= embedded.submeshes_.size()) {
             break;
@@ -434,6 +552,9 @@ void resolveEntityAssets(scene::Entity& entity, const asset::AssetManager& asset
         }
         if (submesh.material_ == nullptr && embedded_sub.has_material_) {
             submesh.material_ = std::make_shared<Material>(embedded_sub.material_);
+        }
+        if (submesh.material_ != nullptr && !embedded_sub.textures_.empty()) {
+            applyEmbeddedTextures(*submesh.material_, embedded_sub.textures_, device);
         }
         if (submesh.lod_meshes_.empty() && !embedded_sub.lods_.empty()) {
             submesh.lod_meshes_.reserve(embedded_sub.lods_.size());

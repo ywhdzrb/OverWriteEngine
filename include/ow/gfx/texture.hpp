@@ -7,8 +7,10 @@
 
 #include <cstdint>
 #include <memory>
+#include <optional>
 #include <span>
 #include <string_view>
+#include <vector>
 
 #include <glm/glm.hpp>
 
@@ -18,7 +20,17 @@ namespace ow::gfx {
 
 class Texture {
 public:
+    // 内嵌序列化用的 CPU 图像（仅 create/createSolid 保留；load/压缩纹理不回读）
+    struct CpuImage {
+        std::uint32_t width_ = 0;
+        std::uint32_t height_ = 0;
+        bool srgb_ = true;
+        rhi::TextureFormat format_ = rhi::TextureFormat::Rgba8Unorm;
+        std::vector<std::byte> pixels_;
+    };
+
     explicit Texture(std::unique_ptr<rhi::Texture> texture);
+    Texture(std::unique_ptr<rhi::Texture> texture, CpuImage cpu_image);
     ~Texture();
     Texture(const Texture&) = delete;
     Texture& operator=(const Texture&) = delete;
@@ -66,9 +78,14 @@ public:
     [[nodiscard]] rhi::Texture& rhiTexture() noexcept;
     [[nodiscard]] const rhi::Texture& rhiTexture() const noexcept;
     [[nodiscard]] rhi::Extent2D size() const noexcept;
+    // 创建时保留的 CPU 图像；load/压缩纹理返回 nullptr
+    [[nodiscard]] const CpuImage* cpuImage() const noexcept {
+        return cpu_image_.has_value() ? &*cpu_image_ : nullptr;
+    }
 
 private:
     std::unique_ptr<rhi::Texture> texture_;
+    std::optional<CpuImage> cpu_image_;
 };
 
 } // namespace ow::gfx

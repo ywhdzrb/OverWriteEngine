@@ -2,7 +2,8 @@
 // 所有权：共享指针——网格/材质生命周期独立于实体，同一资源可被任意多个实体复用。
 // 序列化：优先保存资产名（asset_name_/material_name_）；没有资产名的匿名网格/材质
 //         内嵌几何与常用材质参数，加载后由带 Device 的 resolveSceneAssets 重建。
-//         纹理仍需资产名；基础网格、材质、子网格与 LOD 链可内嵌几何/常用材质参数。
+//         基础网格、材质、子网格、LOD 链与 create/createSolid 纹理可内嵌；
+//         load/KTX2/BC7 纹理没有 CPU 像素，仍需资产名。
 
 #pragma once
 
@@ -70,16 +71,25 @@ struct MeshComponent final : scene::Component {
         std::vector<Vertex> vertices_;
         std::vector<std::uint32_t> indices_;
     };
+    struct EmbeddedTexture {
+        std::uint32_t width_ = 0;
+        std::uint32_t height_ = 0;
+        bool srgb_ = true;
+        rhi::TextureFormat format_ = rhi::TextureFormat::Rgba8Unorm;
+        std::vector<std::byte> pixels_;
+    };
     struct EmbeddedSubmesh {
         EmbeddedSurface base_;
         bool has_material_ = false;
         Material material_;
+        std::vector<std::pair<std::string, EmbeddedTexture>> textures_;
         std::vector<EmbeddedSurface> lods_;
     };
     struct EmbeddedMesh {
         EmbeddedSurface base_;
         bool has_material_ = false;
         Material material_;
+        std::vector<std::pair<std::string, EmbeddedTexture>> textures_;
         std::vector<EmbeddedSubmesh> submeshes_;
         std::vector<EmbeddedSurface> lods_;
     };

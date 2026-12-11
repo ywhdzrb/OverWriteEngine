@@ -3,6 +3,7 @@
 #include "data_uri.hpp"
 
 #include <cstdint>
+#include <string>
 
 namespace ow::gfx::detail {
 namespace {
@@ -101,6 +102,42 @@ bool decodeDataUri(std::string_view uri, std::vector<std::byte>& out) {
         out.push_back(static_cast<std::byte>(static_cast<unsigned char>(c)));
     }
     return true;
+}
+
+std::string encodeBase64(std::span<const std::byte> input) {
+    static constexpr char kAlphabet[] =
+        "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    std::string out;
+    out.reserve((input.size() + 2) / 3 * 4);
+    std::size_t i = 0;
+    while (i + 3 <= input.size()) {
+        const std::uint32_t block =
+            (static_cast<std::uint32_t>(std::to_integer<std::uint8_t>(input[i])) << 16U) |
+            (static_cast<std::uint32_t>(std::to_integer<std::uint8_t>(input[i + 1])) << 8U) |
+            static_cast<std::uint32_t>(std::to_integer<std::uint8_t>(input[i + 2]));
+        out.push_back(kAlphabet[(block >> 18U) & 0x3FU]);
+        out.push_back(kAlphabet[(block >> 12U) & 0x3FU]);
+        out.push_back(kAlphabet[(block >> 6U) & 0x3FU]);
+        out.push_back(kAlphabet[block & 0x3FU]);
+        i += 3;
+    }
+    const std::size_t remaining = input.size() - i;
+    if (remaining == 1) {
+        const std::uint32_t block =
+            static_cast<std::uint32_t>(std::to_integer<std::uint8_t>(input[i])) << 16U;
+        out.push_back(kAlphabet[(block >> 18U) & 0x3FU]);
+        out.push_back(kAlphabet[(block >> 12U) & 0x3FU]);
+        out += "==";
+    } else if (remaining == 2) {
+        const std::uint32_t block =
+            (static_cast<std::uint32_t>(std::to_integer<std::uint8_t>(input[i])) << 16U) |
+            (static_cast<std::uint32_t>(std::to_integer<std::uint8_t>(input[i + 1])) << 8U);
+        out.push_back(kAlphabet[(block >> 18U) & 0x3FU]);
+        out.push_back(kAlphabet[(block >> 12U) & 0x3FU]);
+        out.push_back(kAlphabet[(block >> 6U) & 0x3FU]);
+        out.push_back('=');
+    }
+    return out;
 }
 
 } // namespace ow::gfx::detail

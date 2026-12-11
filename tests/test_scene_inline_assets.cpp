@@ -3,6 +3,7 @@
 
 #include <ow/asset/asset_manager.hpp>
 #include <ow/gfx/mesh_component.hpp>
+#include <ow/gfx/texture.hpp>
 #include <ow/gfx/platform.hpp>
 #include <ow/gfx/window.hpp>
 #include <ow/rhi/rhi.hpp>
@@ -67,6 +68,8 @@ int main() {
         material->double_sided_ = true;
         material->emission_ = {1.0f, 2.0f, 3.0f};
         material->shading_ = gfx::ShadingModel::Pbr;
+        material->albedo_ =
+            gfx::Texture::createSolid(*device, {0.25f, 0.5f, 0.75f, 1.0f}, false);
 
         scene::Scene scene;
         const auto entity = scene.createEntity();
@@ -75,6 +78,9 @@ int main() {
         const std::string json = scene::saveScene(scene);
         check(json.find("inline_mesh") != std::string::npos, "保存内嵌网格");
         check(json.find("inline_material") != std::string::npos, "保存内嵌材质");
+        check(json.find("\"textures\"") != std::string::npos &&
+                  json.find("\"pixels\"") != std::string::npos,
+              "保存内嵌纹理像素");
 
         scene::Scene loaded;
         scene::loadScene(loaded, json);
@@ -107,7 +113,14 @@ int main() {
                       std::abs(component->material_->alpha_ - 0.8f) < 1e-5f &&
                       component->material_->double_sided_ &&
                       std::abs(component->material_->emission_.y - 2.0f) < 1e-5f &&
-                      component->material_->shading_ == gfx::ShadingModel::Pbr;
+                      component->material_->shading_ == gfx::ShadingModel::Pbr &&
+                      component->material_->albedo_ != nullptr &&
+                      component->material_->albedo_->cpuImage() != nullptr &&
+                      component->material_->albedo_->cpuImage()->width_ == 1 &&
+                      std::to_integer<int>(
+                          component->material_->albedo_->cpuImage()->pixels_[0]) == 64 &&
+                      std::to_integer<int>(
+                          component->material_->albedo_->cpuImage()->pixels_[1]) == 128;
         });
         check(rebuilt, "带 Device 的 resolve 重建匿名网格/材质");
 
@@ -128,6 +141,8 @@ int main() {
         auto sub_material = std::make_shared<gfx::Material>();
         sub_material->base_color_ = {0.9f, 0.1f, 0.1f};
         sub_material->roughness_ = 0.5f;
+        sub_material->albedo_ =
+            gfx::Texture::createSolid(*device, {0.1f, 0.8f, 0.2f, 1.0f}, false);
 
         scene::Scene sub_scene;
         const auto sub_entity = sub_scene.createEntity();
@@ -172,7 +187,12 @@ int main() {
                 component->submeshes_.front().lod_meshes_[0] != nullptr &&
                 component->submeshes_.front().lod_max_distances_.size() == 2 &&
                 component->lod_meshes_[1] != nullptr &&
-                component->lod_max_distances_.size() == 2;
+                component->lod_max_distances_.size() == 2 &&
+                component->submeshes_.front().material_->albedo_ != nullptr &&
+                component->submeshes_.front().material_->albedo_->cpuImage() != nullptr &&
+                std::to_integer<int>(component->submeshes_.front()
+                                         .material_->albedo_->cpuImage()
+                                         ->pixels_[0]) == 26;
         });
         check(sub_rebuilt, "匿名子网格与 LOD 链重建");
         check(device->validationErrorCount() == 0, "无 Vulkan 验证错误");
