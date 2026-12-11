@@ -69,8 +69,10 @@ scripts.getNumber("score", value);
 关闭 hook，否则可绕过预算），同时保留 `setmetatable(t, nil)` 移除元表和
 `__metatable` 保护语义。`setMemoryBudget()` 可限制 Lua 堆字节数（默认 0 = 不限制）；
 超限时分配失败、脚本以内存错误中止，`memoryBudgetExceeded()` 记录最近一次执行，
-Lua 状态仍可继续使用。内存预算只覆盖 Lua 堆，不含宿主绑定内部的 C++ 分配；指令预算
-只限制 VM 指令，`string.rep` 等 Lua 堆分配只受内存预算约束。内存错误即使被 `pcall`
+Lua 状态仍可继续使用。`setMaxAllocationSize()` 限制单次分配（默认 64MiB，0 = 关闭），
+在分配器层拒绝大块增长，`string.rep` 等单次大分配受它和内存预算共同约束。
+内存预算只覆盖 Lua 堆，不含宿主绑定内部的 C++ 分配；指令预算
+只限制 VM 指令，`string.rep` 等 Lua 堆分配只受内存约束。内存错误即使被 `pcall`
 捕获也会被宿主判失败（与指令预算一致），`update` 的失败标记按整帧累积；
-`setMemoryBudget()` 会清除当前失败标记。count hook 会让纯 Lua 紧循环约 2 倍开销，
+`setMemoryBudget()`/`setMaxAllocationSize()` 会清除当前失败标记。count hook 会让纯 Lua 紧循环约 2 倍开销，
 可信脚本可显式设预算 0。脚本创建的实体归场景所有。

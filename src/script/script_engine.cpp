@@ -120,6 +120,7 @@ struct ScriptEngine::Impl {
     // Lua 自定义分配器的统计与预算；必须声明在 lua 之前（构造时传入指针）
     struct MemoryAllocator {
         std::size_t budget = 0;  // 0 = 不限制
+        std::size_t max_single = 64U << 20U;  // 单次分配上限，0 = 不限制
         std::size_t used = 0;
         std::size_t peak = 0;
         bool failed = false;
@@ -165,6 +166,12 @@ struct ScriptEngine::Impl {
         const std::size_t previous = pointer != nullptr ? old_size : 0U;
         const std::size_t base =
             allocator->used >= previous ? allocator->used - previous : 0U;
+        // 单次分配上限：只拒绝增长，避免单条 C 指令一次吃掉宿主内存
+        if (allocator->max_single != 0U && new_size > previous &&
+            new_size > allocator->max_single) {
+            allocator->failed = true;
+            return nullptr;
+        }
         // 只拒绝增长；收缩即使当前已超预算也允许，便于 GC/降预算后恢复
         if (allocator->budget != 0U && new_size > previous &&
             (base > allocator->budget || new_size > allocator->budget - base)) {
@@ -610,6 +617,15 @@ void ScriptEngine::setMemoryBudget(std::size_t bytes) noexcept {
 
 std::size_t ScriptEngine::memoryBudget() const noexcept {
     return impl_->memory.budget;
+}
+
+void ScriptEngine::setMaxAllocationSize(std::size_t bytes) noexcept {
+    impl_->memory.max_single = bytes;
+    impl_->memory.failed = false;
+}
+
+std::size_t ScriptEngine::maxAllocationSize() const noexcept {
+    return impl_->memory.max_single;
 }
 
 std::size_t ScriptEngine::memoryUsage() const noexcept {

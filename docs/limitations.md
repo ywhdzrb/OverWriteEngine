@@ -88,8 +88,9 @@
   脚本旧回调，失败不回滚全局状态）；沙箱禁用
   io/os/debug/package/coroutine/dofile/loadfile/require/load/print/warn/
   collectgarbage/string.dump，并拒绝 __gc 终结器；单次执行指令预算默认 100 万，
-  pcall 捕获预算错误也会被宿主判失败；指令预算只限制 VM 指令，单次 C 函数大分配
-  不受其约束；另有可选 Lua 堆内存预算（默认不限，只覆盖 Lua 堆，不含宿主 C++ 分配），
+  pcall 捕获预算错误也会被宿主判失败；指令预算只限制 VM 指令，Lua 分配器另有
+  单次分配上限（默认 64MiB，`setMaxAllocationSize` 可调/0 关闭）与可选堆内存预算
+  （默认不限，只覆盖 Lua 堆，不含宿主 C++ 分配），
   count hook 对纯 Lua 紧循环约 2 倍开销
 - 编辑器只做单场景编辑：支持父子层级（父级下拉、实体列表拖拽设置父级、世界矩阵
   叠加、序列化保存），父级变更可撤销/重做；实体列表支持树形缩进与折叠，右键可选中

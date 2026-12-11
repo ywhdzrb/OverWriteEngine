@@ -1363,6 +1363,11 @@ if(BUILD_TESTING)
     target_compile_options(test_script PRIVATE ${OW_WARNINGS})
     ow_test(test_script test_script)
 
+    add_executable(test_script_allocation tests/test_script_allocation.cpp)
+    target_link_libraries(test_script_allocation PRIVATE ow_engine)
+    target_compile_options(test_script_allocation PRIVATE ${OW_WARNINGS})
+    ow_test(test_script_allocation test_script_allocation)
+
     add_executable(test_audio tests/test_audio.cpp)
     target_link_libraries(test_audio PRIVATE ow_engine)
     target_compile_options(test_audio PRIVATE ${OW_WARNINGS})
