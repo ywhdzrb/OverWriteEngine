@@ -68,6 +68,16 @@ inline const char* vkResultName(VkResult result) noexcept {
 }
 
 // Vulkan 上下文：实例、调试信使、物理/逻辑设备、队列
+// VK_KHR_acceleration_structure / ray_query 函数入口（仅后端内部使用）
+struct RayTracingApi {
+    PFN_vkCreateAccelerationStructureKHR create_acceleration_structure = nullptr;
+    PFN_vkDestroyAccelerationStructureKHR destroy_acceleration_structure = nullptr;
+    PFN_vkGetAccelerationStructureBuildSizesKHR get_build_sizes = nullptr;
+    PFN_vkCmdBuildAccelerationStructuresKHR cmd_build = nullptr;
+    PFN_vkGetAccelerationStructureDeviceAddressKHR get_device_address = nullptr;
+    PFN_vkGetBufferDeviceAddressKHR get_buffer_address = nullptr;
+};
+
 class Context {
 public:
     // native_window：SDL_Window*；requested_sample_count：0 = 默认 4x，1 = 关闭
@@ -96,6 +106,12 @@ public:
     }
     [[nodiscard]] float maxSamplerAnisotropy() const noexcept {
         return max_sampler_anisotropy_;
+    }
+    [[nodiscard]] bool rayTracingSupported() const noexcept {
+        return ray_tracing_supported_;
+    }
+    [[nodiscard]] const RayTracingApi& rayTracing() const noexcept {
+        return ray_tracing_api_;
     }
 
     // 查找满足类型位掩码与属性要求的内存类型；失败抛异常
@@ -126,6 +142,8 @@ private:
     VkSampleCountFlagBits sample_count_ = VK_SAMPLE_COUNT_1_BIT;
     bool sampler_anisotropy_supported_ = false;
     float max_sampler_anisotropy_ = 1.0f;
+    bool ray_tracing_supported_ = false;
+    RayTracingApi ray_tracing_api_{};
 
     std::atomic<std::uint32_t> validation_errors_{0};
     std::atomic<std::uint64_t> allocated_memory_bytes_{0};

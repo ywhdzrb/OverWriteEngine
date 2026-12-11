@@ -314,16 +314,56 @@ Context::Context(void* native_window, bool enable_validation,
         ++queue_count;
     }
 
+    // 硬件光追：扩展 + 特性齐全才启用；缺失时引擎其余功能不受影响
+    bool rt_supported =
+        supportsDeviceExtension(physical_device_, VK_KHR_ACCELERATION_STRUCTURE_EXTENSION_NAME) &&
+        supportsDeviceExtension(physical_device_, VK_KHR_RAY_QUERY_EXTENSION_NAME) &&
+        supportsDeviceExtension(physical_device_, VK_KHR_BUFFER_DEVICE_ADDRESS_EXTENSION_NAME) &&
+        supportsDeviceExtension(physical_device_,
+                                VK_KHR_DEFERRED_HOST_OPERATIONS_EXTENSION_NAME);
+    VkPhysicalDeviceAccelerationStructureFeaturesKHR as_features{};
+    as_features.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ACCELERATION_STRUCTURE_FEATURES_KHR;
+    VkPhysicalDeviceRayQueryFeaturesKHR ray_query_features{};
+    ray_query_features.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_RAY_QUERY_FEATURES_KHR;
+    as_features.pNext = &ray_query_features;
+    VkPhysicalDeviceVulkan12Features query_features12{};
+    query_features12.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES;
+    query_features12.pNext = &as_features;
+    VkPhysicalDeviceFeatures2 query_features{};
+    query_features.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2;
+    query_features.pNext = &query_features12;
+    vkGetPhysicalDeviceFeatures2(physical_device_, &query_features);
+    rt_supported = rt_supported && as_features.accelerationStructure == VK_TRUE &&
+                   ray_query_features.rayQuery == VK_TRUE &&
+                   query_features12.bufferDeviceAddress == VK_TRUE;
+
     VkPhysicalDeviceVulkan12Features enabled_features12{};
     enabled_features12.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES;
     enabled_features12.drawIndirectCount = VK_TRUE;
+    enabled_features12.bufferDeviceAddress = rt_supported ? VK_TRUE : VK_FALSE;
+    VkPhysicalDeviceAccelerationStructureFeaturesKHR enabled_as_features{};
+    enabled_as_features.sType =
+        VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ACCELERATION_STRUCTURE_FEATURES_KHR;
+    enabled_as_features.accelerationStructure = rt_supported ? VK_TRUE : VK_FALSE;
+    VkPhysicalDeviceRayQueryFeaturesKHR enabled_ray_query_features{};
+    enabled_ray_query_features.sType =
+        VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_RAY_QUERY_FEATURES_KHR;
+    enabled_ray_query_features.rayQuery = rt_supported ? VK_TRUE : VK_FALSE;
+    enabled_features12.pNext = rt_supported ? &enabled_as_features : nullptr;
+    enabled_as_features.pNext = rt_supported ? &enabled_ray_query_features : nullptr;
 
     VkPhysicalDeviceVulkan13Features enabled_features{};
     enabled_features.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES;
     enabled_features.pNext = &enabled_features12;
     enabled_features.dynamicRendering = VK_TRUE;
 
-    const char* device_extensions[] = {VK_KHR_SWAPCHAIN_EXTENSION_NAME};
+    std::vector<const char*> device_extensions = {VK_KHR_SWAPCHAIN_EXTENSION_NAME};
+    if (rt_supported) {
+        device_extensions.push_back(VK_KHR_ACCELERATION_STRUCTURE_EXTENSION_NAME);
+        device_extensions.push_back(VK_KHR_RAY_QUERY_EXTENSION_NAME);
+        device_extensions.push_back(VK_KHR_BUFFER_DEVICE_ADDRESS_EXTENSION_NAME);
+        device_extensions.push_back(VK_KHR_DEFERRED_HOST_OPERATIONS_EXTENSION_NAME);
+    }
 
     VkPhysicalDeviceFeatures enabled_features10{};
     enabled_features10.multiDrawIndirect = VK_TRUE;
@@ -336,8 +376,8 @@ Context::Context(void* native_window, bool enable_validation,
     device_info.pEnabledFeatures = &enabled_features10;
     device_info.queueCreateInfoCount = queue_count;
     device_info.pQueueCreateInfos = queue_create_infos;
-    device_info.enabledExtensionCount = 1;
-    device_info.ppEnabledExtensionNames = device_extensions;
+    device_info.enabledExtensionCount = static_cast<std::uint32_t>(device_extensions.size());
+    device_info.ppEnabledExtensionNames = device_extensions.data();
 
     result = vkCreateDevice(physical_device_, &device_info, nullptr, &device_);
     if (result != VK_SUCCESS) {
@@ -346,6 +386,34 @@ Context::Context(void* native_window, bool enable_validation,
 
     vkGetDeviceQueue(device_, graphics_family_, 0, &graphics_queue_);
     vkGetDeviceQueue(device_, present_family_, 0, &present_queue_);
+
+    if (rt_supported) {
+        ray_tracing_api_.create_acceleration_structure =
+            reinterpret_cast<PFN_vkCreateAccelerationStructureKHR>(
+                vkGetDeviceProcAddr(device_, "vkCreateAccelerationStructureKHR"));
+        ray_tracing_api_.destroy_acceleration_structure =
+            reinterpret_cast<PFN_vkDestroyAccelerationStructureKHR>(
+                vkGetDeviceProcAddr(device_, "vkDestroyAccelerationStructureKHR"));
+        ray_tracing_api_.get_build_sizes =
+            reinterpret_cast<PFN_vkGetAccelerationStructureBuildSizesKHR>(
+                vkGetDeviceProcAddr(device_, "vkGetAccelerationStructureBuildSizesKHR"));
+        ray_tracing_api_.cmd_build =
+            reinterpret_cast<PFN_vkCmdBuildAccelerationStructuresKHR>(
+                vkGetDeviceProcAddr(device_, "vkCmdBuildAccelerationStructuresKHR"));
+        ray_tracing_api_.get_device_address =
+            reinterpret_cast<PFN_vkGetAccelerationStructureDeviceAddressKHR>(
+                vkGetDeviceProcAddr(device_, "vkGetAccelerationStructureDeviceAddressKHR"));
+        ray_tracing_api_.get_buffer_address =
+            reinterpret_cast<PFN_vkGetBufferDeviceAddressKHR>(
+                vkGetDeviceProcAddr(device_, "vkGetBufferDeviceAddressKHR"));
+        ray_tracing_supported_ =
+            ray_tracing_api_.create_acceleration_structure != nullptr &&
+            ray_tracing_api_.destroy_acceleration_structure != nullptr &&
+            ray_tracing_api_.get_build_sizes != nullptr &&
+            ray_tracing_api_.cmd_build != nullptr &&
+            ray_tracing_api_.get_device_address != nullptr &&
+            ray_tracing_api_.get_buffer_address != nullptr;
+    }
 
     OW_LOG_INFO("Vulkan 后端就绪：{}（{}，Vulkan {}.{}.{}，验证层{}，MSAA {}x）",
                 best_properties.deviceName, deviceTypeName(best_properties.deviceType),

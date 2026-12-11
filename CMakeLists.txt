@@ -271,13 +271,18 @@ foreach(shader_file shaders/object.vert shaders/object.frag shaders/skinned.vert
         shaders/prefilter_cube.frag shaders/bc7_preview.frag shaders/billboard.vert
         shaders/particle.vert shaders/particle.frag shaders/taa.frag shaders/ssr.frag
         shaders/velocity.vert shaders/velocity.frag shaders/velocity_skinned.vert
-        shaders/gpu_sort.comp)
+        shaders/gpu_sort.comp shaders/ray_query_test.comp)
     get_filename_component(shader_name ${shader_file} NAME)
     set(spirv_file ${OW_SHADER_DIR}/${shader_name}.spv)
+    set(shader_extra_flags "")
+    if(shader_name STREQUAL "ray_query_test.comp")
+        # 光追查询需要 Vulkan 1.2 目标环境（SPIR-V 1.5）
+        set(shader_extra_flags --target-env=vulkan1.2)
+    endif()
     add_custom_command(
         OUTPUT ${spirv_file}
         COMMAND ${CMAKE_COMMAND} -E make_directory ${OW_SHADER_DIR}
-        COMMAND ${GLSLC_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/${shader_file} -o ${spirv_file}
+        COMMAND ${GLSLC_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/${shader_file} -o ${spirv_file} ${shader_extra_flags}
         DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/${shader_file}
         COMMENT "编译着色器 ${shader_name}"
         VERBATIM
@@ -970,6 +975,14 @@ if(BUILD_TESTING)
         OW_SHADER_DIR="${OW_SHADER_DIR}"
     )
     ow_test(test_compute test_compute)
+
+    add_executable(test_ray_tracing tests/test_ray_tracing.cpp)
+    target_link_libraries(test_ray_tracing PRIVATE ow_engine)
+    target_compile_options(test_ray_tracing PRIVATE ${OW_WARNINGS})
+    target_compile_definitions(test_ray_tracing PRIVATE
+        OW_SHADER_DIR="${OW_SHADER_DIR}"
+    )
+    ow_test(test_ray_tracing test_ray_tracing)
 
     add_executable(test_cluster_mesh tests/test_cluster_mesh.cpp)
     target_link_libraries(test_cluster_mesh PRIVATE ow_engine)

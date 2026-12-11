@@ -65,6 +65,13 @@ RawBuffer createRawBuffer(Context& context, VkDeviceSize size, VkBufferUsageFlag
     allocate_info.allocationSize = requirements.size;
     allocate_info.memoryTypeIndex =
         context.findMemoryType(requirements.memoryTypeBits, memory_properties);
+    // 带设备地址用途的缓冲必须声明 DEVICE_ADDRESS 分配标志（VUID-vkBindBufferMemory-bufferDeviceAddress-03339）
+    VkMemoryAllocateFlagsInfo allocate_flags{};
+    allocate_flags.sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_FLAGS_INFO;
+    allocate_flags.flags = VK_MEMORY_ALLOCATE_DEVICE_ADDRESS_BIT;
+    if ((usage & VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT) != 0) {
+        allocate_info.pNext = &allocate_flags;
+    }
 
     try {
         requireSuccess(vkAllocateMemory(context.device(), &allocate_info, nullptr, &raw.memory_),
@@ -1575,6 +1582,336 @@ private:
     VkShaderStageFlags push_stage_flags_ = VK_SHADER_STAGE_VERTEX_BIT;
 };
 
+// ===== 硬件光追 =====
+
+// 查询缓冲的 GPU 设备地址（TLAS 实例数据与 BLAS 构建输入必需）
+VkDeviceAddress bufferDeviceAddress(Context& context, VkBuffer buffer) {
+    VkBufferDeviceAddressInfo info{};
+    info.sType = VK_STRUCTURE_TYPE_BUFFER_DEVICE_ADDRESS_INFO;
+    info.buffer = buffer;
+    return context.rayTracing().get_buffer_address(context.device(), &info);
+}
+
+// 主机可见且带设备地址的缓冲：一次性构建数据直接写入，省去暂存拷贝
+RawBuffer createAddressBuffer(Context& context, std::span<const std::byte> bytes,
+                              VkBufferUsageFlags usage) {
+    RawBuffer raw = createRawBuffer(
+        context, static_cast<VkDeviceSize>(bytes.size()),
+        usage | VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT,
+        VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT);
+    try {
+        void* mapped = nullptr;
+        requireSuccess(vkMapMemory(context.device(), raw.memory_, 0, VK_WHOLE_SIZE, 0, &mapped),
+                       "光追输入缓冲映射");
+        std::memcpy(mapped, bytes.data(), bytes.size());
+        vkUnmapMemory(context.device(), raw.memory_);
+    } catch (...) {
+        destroyRawBuffer(context, raw);
+        throw;
+    }
+    return raw;
+}
+
+// 构建加速结构后插入全局内存屏障，保证后续 TLAS 构建与光追查询可见
+void accelerationStructureBarrier(VkCommandBuffer commands) {
+    VkMemoryBarrier barrier{};
+    barrier.sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER;
+    barrier.srcAccessMask = VK_ACCESS_ACCELERATION_STRUCTURE_WRITE_BIT_KHR;
+    barrier.dstAccessMask = VK_ACCESS_ACCELERATION_STRUCTURE_READ_BIT_KHR |
+                            VK_ACCESS_SHADER_READ_BIT;
+    vkCmdPipelineBarrier(commands, VK_PIPELINE_STAGE_ACCELERATION_STRUCTURE_BUILD_BIT_KHR,
+                         VK_PIPELINE_STAGE_ACCELERATION_STRUCTURE_BUILD_BIT_KHR |
+                             VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+                         0, 1, &barrier, 0, nullptr, 0, nullptr);
+}
+
+// 底层加速结构：顶点/索引常驻，创建时同步构建 BLAS
+class VulkanRayTracingGeometry final : public RayTracingGeometry {
+public:
+    VulkanRayTracingGeometry(Context& context, const RayTracingGeometryDesc& desc)
+        : context_(context) {
+        if (desc.vertices_.size() < 9 || desc.vertices_.size() % 3 != 0) {
+            throw std::runtime_error("光追几何顶点必须是 xyz 三元组且至少 1 个三角形");
+        }
+        vertex_count_ = static_cast<std::uint32_t>(desc.vertices_.size() / 3);
+        if (desc.indices_.empty()) {
+            if (vertex_count_ % 3 != 0) {
+                throw std::runtime_error("光追几何无索引时顶点数必须是 3 的倍数");
+            }
+            primitive_count_ = vertex_count_ / 3;
+        } else {
+            if (desc.indices_.size() % 3 != 0) {
+                throw std::runtime_error("光追几何索引数必须是 3 的倍数");
+            }
+            primitive_count_ = static_cast<std::uint32_t>(desc.indices_.size() / 3);
+        }
+        if (primitive_count_ == 0) {
+            throw std::runtime_error("光追几何至少需要 1 个三角形");
+        }
+        opaque_ = desc.opaque_;
+        try {
+            vertex_buffer_ = createAddressBuffer(
+                context_, std::as_bytes(desc.vertices_),
+                VK_BUFFER_USAGE_ACCELERATION_STRUCTURE_BUILD_INPUT_READ_ONLY_BIT_KHR);
+            if (!desc.indices_.empty()) {
+                index_buffer_ = createAddressBuffer(
+                    context_, std::as_bytes(desc.indices_),
+                    VK_BUFFER_USAGE_ACCELERATION_STRUCTURE_BUILD_INPUT_READ_ONLY_BIT_KHR);
+            }
+            build();
+        } catch (...) {
+            destroy();
+            throw;
+        }
+    }
+
+    ~VulkanRayTracingGeometry() override { destroy(); }
+
+    VulkanRayTracingGeometry(const VulkanRayTracingGeometry&) = delete;
+    VulkanRayTracingGeometry& operator=(const VulkanRayTracingGeometry&) = delete;
+
+    [[nodiscard]] VkAccelerationStructureKHR handle() const noexcept {
+        return acceleration_structure_;
+    }
+    [[nodiscard]] VkDeviceAddress deviceAddress() const noexcept { return device_address_; }
+
+private:
+    void build() {
+        const RayTracingApi& api = context_.rayTracing();
+        VkAccelerationStructureGeometryTrianglesDataKHR triangles{};
+        triangles.sType =
+            VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_GEOMETRY_TRIANGLES_DATA_KHR;
+        triangles.vertexFormat = VK_FORMAT_R32G32B32_SFLOAT;
+        triangles.vertexData.deviceAddress = bufferDeviceAddress(context_, vertex_buffer_.buffer_);
+        triangles.vertexStride = 3 * sizeof(float);
+        triangles.maxVertex = vertex_count_ - 1;
+        triangles.indexType =
+            index_buffer_.buffer_ != VK_NULL_HANDLE ? VK_INDEX_TYPE_UINT32 : VK_INDEX_TYPE_NONE_KHR;
+        if (index_buffer_.buffer_ != VK_NULL_HANDLE) {
+            triangles.indexData.deviceAddress = bufferDeviceAddress(context_, index_buffer_.buffer_);
+        }
+
+        VkAccelerationStructureGeometryKHR geometry{};
+        geometry.sType = VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_GEOMETRY_KHR;
+        geometry.geometryType = VK_GEOMETRY_TYPE_TRIANGLES_KHR;
+        geometry.flags = opaque_ ? VK_GEOMETRY_OPAQUE_BIT_KHR : 0;
+        geometry.geometry.triangles = triangles;
+
+        VkAccelerationStructureBuildGeometryInfoKHR build_info{};
+        build_info.sType = VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_BUILD_GEOMETRY_INFO_KHR;
+        build_info.type = VK_ACCELERATION_STRUCTURE_TYPE_BOTTOM_LEVEL_KHR;
+        build_info.flags = VK_BUILD_ACCELERATION_STRUCTURE_PREFER_FAST_TRACE_BIT_KHR;
+        build_info.mode = VK_BUILD_ACCELERATION_STRUCTURE_MODE_BUILD_KHR;
+        build_info.geometryCount = 1;
+        build_info.pGeometries = &geometry;
+
+        VkAccelerationStructureBuildSizesInfoKHR sizes{};
+        sizes.sType = VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_BUILD_SIZES_INFO_KHR;
+        api.get_build_sizes(context_.device(), VK_ACCELERATION_STRUCTURE_BUILD_TYPE_DEVICE_KHR,
+                            &build_info, &primitive_count_, &sizes);
+
+        as_buffer_ = createRawBuffer(context_, sizes.accelerationStructureSize,
+                                     VK_BUFFER_USAGE_ACCELERATION_STRUCTURE_STORAGE_BIT_KHR |
+                                         VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT,
+                                     VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
+        VkAccelerationStructureCreateInfoKHR create_info{};
+        create_info.sType = VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_CREATE_INFO_KHR;
+        create_info.type = VK_ACCELERATION_STRUCTURE_TYPE_BOTTOM_LEVEL_KHR;
+        create_info.size = sizes.accelerationStructureSize;
+        create_info.buffer = as_buffer_.buffer_;
+        requireSuccess(api.create_acceleration_structure(context_.device(), &create_info, nullptr,
+                                                         &acceleration_structure_),
+                       "BLAS 创建");
+
+        VkAccelerationStructureDeviceAddressInfoKHR address_info{};
+        address_info.sType =
+            VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_DEVICE_ADDRESS_INFO_KHR;
+        address_info.accelerationStructure = acceleration_structure_;
+        device_address_ = api.get_device_address(context_.device(), &address_info);
+
+        RawBuffer scratch = createRawBuffer(
+            context_, sizes.buildScratchSize,
+            VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT,
+            VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
+        build_info.dstAccelerationStructure = acceleration_structure_;
+        build_info.scratchData.deviceAddress = bufferDeviceAddress(context_, scratch.buffer_);
+
+        VkAccelerationStructureBuildRangeInfoKHR range{};
+        range.primitiveCount = primitive_count_;
+        const VkAccelerationStructureBuildRangeInfoKHR* ranges[] = {&range};
+        try {
+            submitOnce(context_, [&](VkCommandBuffer commands) {
+                api.cmd_build(commands, 1, &build_info, ranges);
+                accelerationStructureBarrier(commands);
+            });
+        } catch (...) {
+            destroyRawBuffer(context_, scratch);
+            throw;
+        }
+        destroyRawBuffer(context_, scratch);
+    }
+
+    void destroy() noexcept {
+        if (context_.device() != VK_NULL_HANDLE) {
+            vkDeviceWaitIdle(context_.device());
+        }
+        if (acceleration_structure_ != VK_NULL_HANDLE) {
+            context_.rayTracing().destroy_acceleration_structure(context_.device(),
+                                                                 acceleration_structure_,
+                                                                 nullptr);
+            acceleration_structure_ = VK_NULL_HANDLE;
+        }
+        destroyRawBuffer(context_, as_buffer_);
+        destroyRawBuffer(context_, index_buffer_);
+        destroyRawBuffer(context_, vertex_buffer_);
+        device_address_ = 0;
+    }
+
+    Context& context_;
+    RawBuffer vertex_buffer_{};
+    RawBuffer index_buffer_{};
+    RawBuffer as_buffer_{};
+    VkAccelerationStructureKHR acceleration_structure_ = VK_NULL_HANDLE;
+    VkDeviceAddress device_address_ = 0;
+    std::uint32_t vertex_count_ = 0;
+    std::uint32_t primitive_count_ = 0;
+    bool opaque_ = true;
+};
+
+// 顶层加速结构：update 时同步重建实例缓冲与 TLAS
+class VulkanRayTracingScene final : public RayTracingScene {
+public:
+    explicit VulkanRayTracingScene(Context& context) : context_(context) {}
+    ~VulkanRayTracingScene() override { destroy(); }
+
+    VulkanRayTracingScene(const VulkanRayTracingScene&) = delete;
+    VulkanRayTracingScene& operator=(const VulkanRayTracingScene&) = delete;
+
+    void update(std::span<const RayTracingInstanceDesc> instances) override {
+        // 重建会替换 TLAS，先等待在途命令结束
+        vkDeviceWaitIdle(context_.device());
+        destroy();
+        if (instances.empty()) {
+            return;
+        }
+        static_assert(sizeof(VkAccelerationStructureInstanceKHR) == 64,
+                      "TLAS 实例描述必须是 64 字节");
+        std::vector<VkAccelerationStructureInstanceKHR> raw(instances.size());
+        for (std::size_t i = 0; i < instances.size(); ++i) {
+            const RayTracingInstanceDesc& source = instances[i];
+            if (source.geometry_ == nullptr) {
+                throw std::runtime_error("光追实例缺少几何");
+            }
+            const auto* geometry = dynamic_cast<const VulkanRayTracingGeometry*>(
+                static_cast<const RayTracingGeometry*>(source.geometry_));
+            if (geometry == nullptr) {
+                throw std::runtime_error("光追实例使用了非 Vulkan 后端的几何");
+            }
+            VkAccelerationStructureInstanceKHR& instance = raw[i];
+            std::memcpy(&instance.transform, source.transform_.data(),
+                        sizeof(VkTransformMatrixKHR));
+            instance.instanceCustomIndex = source.instance_custom_index_ & 0xFFFFFF;
+            instance.mask = static_cast<std::uint8_t>(source.instance_mask_ & 0xFF);
+            instance.instanceShaderBindingTableRecordOffset = 0;
+            instance.flags = VK_GEOMETRY_INSTANCE_TRIANGLE_FACING_CULL_DISABLE_BIT_KHR;
+            instance.accelerationStructureReference = geometry->deviceAddress();
+        }
+        instance_count_ = static_cast<std::uint32_t>(instances.size());
+        instance_buffer_ = createAddressBuffer(
+            context_, std::as_bytes(std::span(raw)),
+            VK_BUFFER_USAGE_ACCELERATION_STRUCTURE_BUILD_INPUT_READ_ONLY_BIT_KHR);
+        build();
+    }
+
+    [[nodiscard]] VkAccelerationStructureKHR handle() const noexcept {
+        return acceleration_structure_;
+    }
+    [[nodiscard]] std::uint32_t instanceCount() const noexcept { return instance_count_; }
+
+private:
+    void build() {
+        const RayTracingApi& api = context_.rayTracing();
+        VkAccelerationStructureGeometryInstancesDataKHR instances_data{};
+        instances_data.sType =
+            VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_GEOMETRY_INSTANCES_DATA_KHR;
+        instances_data.arrayOfPointers = VK_FALSE;
+        instances_data.data.deviceAddress = bufferDeviceAddress(context_, instance_buffer_.buffer_);
+
+        VkAccelerationStructureGeometryKHR geometry{};
+        geometry.sType = VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_GEOMETRY_KHR;
+        geometry.geometryType = VK_GEOMETRY_TYPE_INSTANCES_KHR;
+        geometry.geometry.instances = instances_data;
+
+        VkAccelerationStructureBuildGeometryInfoKHR build_info{};
+        build_info.sType = VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_BUILD_GEOMETRY_INFO_KHR;
+        build_info.type = VK_ACCELERATION_STRUCTURE_TYPE_TOP_LEVEL_KHR;
+        build_info.flags = VK_BUILD_ACCELERATION_STRUCTURE_PREFER_FAST_TRACE_BIT_KHR;
+        build_info.mode = VK_BUILD_ACCELERATION_STRUCTURE_MODE_BUILD_KHR;
+        build_info.geometryCount = 1;
+        build_info.pGeometries = &geometry;
+
+        VkAccelerationStructureBuildSizesInfoKHR sizes{};
+        sizes.sType = VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_BUILD_SIZES_INFO_KHR;
+        api.get_build_sizes(context_.device(), VK_ACCELERATION_STRUCTURE_BUILD_TYPE_DEVICE_KHR,
+                            &build_info, &instance_count_, &sizes);
+
+        as_buffer_ = createRawBuffer(context_, sizes.accelerationStructureSize,
+                                     VK_BUFFER_USAGE_ACCELERATION_STRUCTURE_STORAGE_BIT_KHR |
+                                         VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT,
+                                     VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
+        VkAccelerationStructureCreateInfoKHR create_info{};
+        create_info.sType = VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_CREATE_INFO_KHR;
+        create_info.type = VK_ACCELERATION_STRUCTURE_TYPE_TOP_LEVEL_KHR;
+        create_info.size = sizes.accelerationStructureSize;
+        create_info.buffer = as_buffer_.buffer_;
+        requireSuccess(api.create_acceleration_structure(context_.device(), &create_info, nullptr,
+                                                         &acceleration_structure_),
+                       "TLAS 创建");
+
+        RawBuffer scratch = createRawBuffer(
+            context_, sizes.buildScratchSize,
+            VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT,
+            VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
+        build_info.dstAccelerationStructure = acceleration_structure_;
+        build_info.scratchData.deviceAddress = bufferDeviceAddress(context_, scratch.buffer_);
+
+        VkAccelerationStructureBuildRangeInfoKHR range{};
+        range.primitiveCount = instance_count_;
+        const VkAccelerationStructureBuildRangeInfoKHR* ranges[] = {&range};
+        try {
+            submitOnce(context_, [&](VkCommandBuffer commands) {
+                api.cmd_build(commands, 1, &build_info, ranges);
+                accelerationStructureBarrier(commands);
+            });
+        } catch (...) {
+            destroyRawBuffer(context_, scratch);
+            throw;
+        }
+        destroyRawBuffer(context_, scratch);
+    }
+
+    void destroy() noexcept {
+        if (context_.device() != VK_NULL_HANDLE) {
+            vkDeviceWaitIdle(context_.device());
+        }
+        if (acceleration_structure_ != VK_NULL_HANDLE) {
+            context_.rayTracing().destroy_acceleration_structure(context_.device(),
+                                                                 acceleration_structure_,
+                                                                 nullptr);
+            acceleration_structure_ = VK_NULL_HANDLE;
+        }
+        destroyRawBuffer(context_, as_buffer_);
+        destroyRawBuffer(context_, instance_buffer_);
+        instance_count_ = 0;
+    }
+
+    Context& context_;
+    RawBuffer instance_buffer_{};
+    RawBuffer as_buffer_{};
+    VkAccelerationStructureKHR acceleration_structure_ = VK_NULL_HANDLE;
+    std::uint32_t instance_count_ = 0;
+};
+
 // ===== 计算管线 =====
 
 // 计算管线：set 0 = storage buffer 数组（binding 0..N-1），推送常量可选。
@@ -1584,18 +1921,21 @@ public:
     VulkanComputePipeline(Context& context, VkDescriptorSetLayout texture_layout,
                           const ComputePipelineDesc& desc, std::uint32_t frame_slot_count)
         : context_(context) {
-        if (desc.storage_buffer_count_ == 0 && desc.storage_image_count_ == 0) {
-            throw std::runtime_error("计算管线至少需要 1 个 storage buffer 或 storage image");
+        if (desc.storage_buffer_count_ == 0 && desc.storage_image_count_ == 0 &&
+            !desc.ray_tracing_scene_) {
+            throw std::runtime_error("计算管线至少需要 1 个 storage buffer、storage image 或 TLAS");
         }
         storage_count_ = desc.storage_buffer_count_;
         image_count_ = desc.storage_image_count_;
+        ray_tracing_ = desc.ray_tracing_scene_;
         // 描述符集按帧槽分区：跨帧录制时不会更新到仍处于 pending 状态的集合
         sets_per_frame_ = std::max(desc.max_descriptor_sets_, 1U);
         frame_slot_count_ = std::max(frame_slot_count, 1U);
         set_count_ = sets_per_frame_ * frame_slot_count_;
         VkShaderModule module = createShaderModule(desc.computeShader_);
         try {
-            const std::uint32_t binding_count = storage_count_ + image_count_;
+            const std::uint32_t binding_count =
+                storage_count_ + image_count_ + (ray_tracing_ ? 1U : 0U);
             std::vector<VkDescriptorSetLayoutBinding> bindings(binding_count);
             for (std::uint32_t i = 0; i < storage_count_; ++i) {
                 bindings[i].binding = i;
@@ -1610,6 +1950,14 @@ public:
                 binding.descriptorCount = 1;
                 binding.stageFlags = VK_SHADER_STAGE_COMPUTE_BIT;
             }
+            if (ray_tracing_) {
+                VkDescriptorSetLayoutBinding& binding =
+                    bindings[storage_count_ + image_count_];
+                binding.binding = storage_count_ + image_count_;
+                binding.descriptorType = VK_DESCRIPTOR_TYPE_ACCELERATION_STRUCTURE_KHR;
+                binding.descriptorCount = 1;
+                binding.stageFlags = VK_SHADER_STAGE_COMPUTE_BIT;
+            }
             VkDescriptorSetLayoutCreateInfo set_layout_info{};
             set_layout_info.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO;
             set_layout_info.bindingCount = binding_count;
@@ -1618,7 +1966,7 @@ public:
                                                        &set_layout_),
                            "计算描述符布局创建");
 
-            VkDescriptorPoolSize pool_sizes[2]{};
+            VkDescriptorPoolSize pool_sizes[3]{};
             std::uint32_t pool_size_count = 0;
             if (storage_count_ > 0) {
                 pool_sizes[pool_size_count].type = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
@@ -1628,6 +1976,12 @@ public:
             if (image_count_ > 0) {
                 pool_sizes[pool_size_count].type = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE;
                 pool_sizes[pool_size_count].descriptorCount = image_count_ * set_count_;
+                ++pool_size_count;
+            }
+            if (ray_tracing_) {
+                pool_sizes[pool_size_count].type =
+                    VK_DESCRIPTOR_TYPE_ACCELERATION_STRUCTURE_KHR;
+                pool_sizes[pool_size_count].descriptorCount = set_count_;
                 ++pool_size_count;
             }
             VkDescriptorPoolCreateInfo pool_info{};
@@ -1733,6 +2087,32 @@ public:
         vkUpdateDescriptorSets(context_.device(), 1, &write, 0, nullptr);
     }
 
+    void bindAccelerationStructure(VkAccelerationStructureKHR acceleration_structure,
+                                   std::uint32_t binding, std::uint32_t set_slot) {
+        if (!ray_tracing_ || binding != storage_count_ + image_count_) {
+            throw std::runtime_error("计算 TLAS binding 越界");
+        }
+        if (acceleration_structure == VK_NULL_HANDLE) {
+            throw std::runtime_error("计算 TLAS 句柄为空");
+        }
+        if (set_slot >= sets_.size()) {
+            throw std::runtime_error("计算描述符集槽位越界");
+        }
+        VkWriteDescriptorSetAccelerationStructureKHR as_write{};
+        as_write.sType =
+            VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET_ACCELERATION_STRUCTURE_KHR;
+        as_write.accelerationStructureCount = 1;
+        as_write.pAccelerationStructures = &acceleration_structure;
+        VkWriteDescriptorSet write{};
+        write.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+        write.dstSet = sets_[set_slot];
+        write.dstBinding = binding;
+        write.descriptorCount = 1;
+        write.descriptorType = VK_DESCRIPTOR_TYPE_ACCELERATION_STRUCTURE_KHR;
+        write.pNext = &as_write;
+        vkUpdateDescriptorSets(context_.device(), 1, &write, 0, nullptr);
+    }
+
     [[nodiscard]] VkPipeline handle() const noexcept { return pipeline_; }
     [[nodiscard]] VkPipelineLayout layout() const noexcept { return layout_; }
     [[nodiscard]] std::uint32_t setsPerFrame() const noexcept { return sets_per_frame_; }
@@ -1776,6 +2156,7 @@ private:
     Context& context_;
     std::uint32_t storage_count_ = 0;
     std::uint32_t image_count_ = 0;
+    bool ray_tracing_ = false;
     std::uint32_t set_count_ = 0;
     std::uint32_t sets_per_frame_ = 1;
     std::uint32_t frame_slot_count_ = 1;
@@ -2009,6 +2390,26 @@ public:
                 compute_pipeline_->setsPerFrame() +
             set_slot;
         compute_pipeline_->bindImage(view, binding, absolute_slot);
+        const VkDescriptorSet set = compute_pipeline_->descriptorSet(absolute_slot);
+        vkCmdBindDescriptorSets(command_buffer_, VK_PIPELINE_BIND_POINT_COMPUTE,
+                                compute_pipeline_->layout(), 0, 1, &set, 0, nullptr);
+    }
+
+    void bindComputeRayTracingScene(RayTracingScene& scene, std::uint32_t binding,
+                                    std::uint32_t set_slot) override {
+        if (compute_pipeline_ == nullptr) {
+            throw std::runtime_error("绑定计算 TLAS 前必须先绑定计算管线");
+        }
+        auto* vulkan_scene = dynamic_cast<VulkanRayTracingScene*>(&scene);
+        if (vulkan_scene == nullptr) {
+            throw std::runtime_error("未知光追场景类型（非 Vulkan 后端资源）");
+        }
+        const std::uint32_t absolute_slot =
+            (frame_slot_ % compute_pipeline_->frameSlotCount()) *
+                compute_pipeline_->setsPerFrame() +
+            set_slot;
+        compute_pipeline_->bindAccelerationStructure(vulkan_scene->handle(), binding,
+                                                     absolute_slot);
         const VkDescriptorSet set = compute_pipeline_->descriptorSet(absolute_slot);
         vkCmdBindDescriptorSets(command_buffer_, VK_PIPELINE_BIND_POINT_COMPUTE,
                                 compute_pipeline_->layout(), 0, 1, &set, 0, nullptr);
@@ -2404,6 +2805,25 @@ public:
         const ComputePipelineDesc& desc) override {
         return std::make_unique<VulkanComputePipeline>(context_, texture_layout_, desc,
                                                        std::max(frameSlotCount(), 1U));
+    }
+
+    [[nodiscard]] bool rayTracingSupported() const noexcept override {
+        return context_.rayTracingSupported();
+    }
+
+    [[nodiscard]] std::unique_ptr<RayTracingGeometry> createRayTracingGeometry(
+        const RayTracingGeometryDesc& desc) override {
+        if (!context_.rayTracingSupported()) {
+            throw std::runtime_error("设备不支持硬件光追");
+        }
+        return std::make_unique<VulkanRayTracingGeometry>(context_, desc);
+    }
+
+    [[nodiscard]] std::unique_ptr<RayTracingScene> createRayTracingScene() override {
+        if (!context_.rayTracingSupported()) {
+            throw std::runtime_error("设备不支持硬件光追");
+        }
+        return std::make_unique<VulkanRayTracingScene>(context_);
     }
 
     [[nodiscard]] std::unique_ptr<Texture> createTexture(const TextureDesc& desc) override {

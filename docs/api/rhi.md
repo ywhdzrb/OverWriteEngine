@@ -69,7 +69,7 @@ struct RenderPassDesc {
 | `color_attachment_count_` | 1 | MRT 最多 2 个附件 |
 | `color_format_` | 空 | 覆盖输出格式；画 HDR 目标时必须与附件一致 |
 
-`ComputePipelineDesc`：set 0 为 storage buffer 数组（binding 0..N-1），可追加 storage image；`sampled_texture_ = true` 时 set 1 提供一张采样纹理；`max_descriptor_sets_` 用于同帧多次 dispatch 时避免描述符互相覆盖。
+`ComputePipelineDesc`：set 0 为 storage buffer 数组（binding 0..N-1），可追加 storage image；`sampled_texture_ = true` 时 set 1 提供一张采样纹理；`ray_tracing_scene_ = true` 时在 set 0 末尾追加一个 TLAS；`max_descriptor_sets_` 用于同帧多次 dispatch 时避免描述符互相覆盖。
 
 ## 资源对象
 
@@ -118,6 +118,9 @@ struct RenderPassDesc {
 | `frameSlot()` / `frameSlotCount()` | 当前帧槽与槽数（等于交换链图像数） |
 | `createBuffer/createTexture/createRenderTarget/createPipeline` | 资源工厂 |
 | `createComputePipeline(desc)` | 计算管线 |
+| `rayTracingSupported()` | 硬件光追扩展与特性是否可用 |
+| `createRayTracingGeometry(desc)` | 创建并同步构建 BLAS；不支持时抛异常 |
+| `createRayTracingScene()` | 创建 TLAS，实例通过 `update` 设置 |
 | `createPassUniformSet(Buffer&)` | 创建 set14 描述符集，内容不可变 |
 | `createCubeRenderTargetFace(Texture&, face)` | cube 单面渲染附件 |
 | `uploadBufferRange(...)` | 同步区间上传 |
@@ -167,9 +170,44 @@ cmd.drawIndexed(mesh.indexCount());
 | `bindComputePipeline/bindComputeStorageBuffer` | 计算管线与 storage buffer |
 | `bindComputeTexture(Texture&, set)` | 计算阶段采样纹理 |
 | `bindComputeStorageImage(Texture&, binding, set)` | storage image 写入绑定 |
+| `bindComputeRayTracingScene(Scene&, binding, set)` | TLAS 绑定，binding 须与 shader 一致 |
 | `dispatch(x, y, z)` | 计算 dispatch |
 | `computeBarrier()` | 计算写入到后续顶点/间接读取的屏障 |
 | `beginPass(RenderPassDesc)` / `endPass()` | 离屏 pass；结束后附件自动转采样布局 |
+
+## 硬件光追
+
+`VK_KHR_acceleration_structure` + `VK_KHR_ray_query` 的最小封装，公共头不出现 Vulkan 类型。设备不支持时 `rayTracingSupported()` 返回 false，资源工厂抛异常。
+
+```cpp
+std::vector<float> vertices = {/* 连续 xyz */};
+std::vector<std::uint32_t> indices = {/* 可省略，省略时每 3 顶点一个三角形 */};
+ow::rhi::RayTracingGeometryDesc geometry_desc{};
+geometry_desc.vertices_ = vertices;
+geometry_desc.indices_ = indices;
+geometry_desc.opaque_ = true;
+auto geometry = device->createRayTracingGeometry(geometry_desc);
+
+auto scene = device->createRayTracingScene();
+std::vector<ow::rhi::RayTracingInstanceDesc> instances(1);
+instances[0].geometry_ = geometry.get();
+instances[0].transform_ = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0}; // 3x4 行主序
+instances[0].instance_custom_index_ = 7;
+instances[0].instance_mask_ = 0xFF;
+scene->update(instances);
+
+ow::rhi::ComputePipelineDesc desc{};
+desc.computeShader_ = spirv;
+desc.storage_buffer_count_ = 1;   // binding 0
+desc.ray_tracing_scene_ = true;   // binding 1，storage image 之后
+auto pipeline = device->createComputePipeline(desc);
+```
+
+shader 侧用 `#extension GL_EXT_ray_query : require`，声明 `layout(binding = N) uniform accelerationStructureEXT scene;`，N 等于 `storage_buffer_count_ + storage_image_count_`。GLSL 需用 `glslc --target-env=vulkan1.2` 编译。录制时先 `bindComputePipeline`，再 `bindComputeRayTracingScene(*scene, N)`，然后 dispatch。
+
+`RayTracingInstanceDesc::geometry_` 是非所有权指针：几何必须存活到引用它的 `RayTracingScene` 销毁或下一次 `update` 之后。销毁几何前先更新 TLAS 移除该实例，否则 GPU 会访问已释放的加速结构。
+
+`RayTracingScene::update` 会等待 GPU 空闲并同步重建 TLAS，适合测试与低频更新。几何只支持静态三角形列表；蒙皮、alpha 卡片、粒子需要调用方自行生成对应几何。实例统一禁用背面剔除，变换为 3x4 行主序。
 
 ## RHI 的坑
 

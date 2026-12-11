@@ -15,6 +15,7 @@
 
 #pragma once
 
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <stdexcept>
@@ -193,6 +194,36 @@ struct PipelineDesc {
     std::optional<RenderTargetFormat> color_format_{};
 };
 
+// 硬件光追（VK_KHR_acceleration_structure + VK_KHR_ray_query）最小接口。
+// 顶点为连续 xyz 三元组；索引为空时按三角形列表处理。
+struct RayTracingGeometryDesc {
+    std::span<const float> vertices_{};
+    std::span<const std::uint32_t> indices_{};
+    bool opaque_ = true;
+};
+
+struct RayTracingInstanceDesc {
+    const class RayTracingGeometry* geometry_ = nullptr;
+    // 3x4 行主序变换（VkTransformMatrixKHR）
+    std::array<float, 12> transform_{1.0f, 0.0f, 0.0f, 0.0f,
+                                     0.0f, 1.0f, 0.0f, 0.0f,
+                                     0.0f, 0.0f, 1.0f, 0.0f};
+    std::uint32_t instance_mask_ = 0xFF;
+    std::uint32_t instance_custom_index_ = 0;
+};
+
+class RayTracingGeometry {
+public:
+    virtual ~RayTracingGeometry() = default;
+};
+
+class RayTracingScene {
+public:
+    virtual ~RayTracingScene() = default;
+    // 同步重建 TLAS（内部等待 GPU 空闲）；实例可引用已创建的几何。
+    virtual void update(std::span<const RayTracingInstanceDesc> instances) = 0;
+};
+
 // 计算管线描述：set 0 = storage buffer 数组（binding 0..N-1，仅计算阶段可见）
 struct ComputePipelineDesc {
     std::span<const std::byte> computeShader_{};
@@ -206,6 +237,8 @@ struct ComputePipelineDesc {
     // set 0 中 storage buffer 之后追加的 storage image 数量
     // （binding = storage_buffer_count_ + i）
     std::uint32_t storage_image_count_ = 0;
+    // set 0 末尾追加 TLAS（binding = storage_buffer_count_ + storage_image_count_）
+    bool ray_tracing_scene_ = false;
 };
 
 // GPU 缓冲（顶点/索引/uniform 共用；用途在创建时确定）
@@ -347,6 +380,13 @@ public:
                                          std::uint32_t set_slot = 0) = 0;
     virtual void dispatch(std::uint32_t group_x, std::uint32_t group_y,
                           std::uint32_t group_z) = 0;
+    // 绑定 TLAS 到计算管线 set0（binding 必须与 shader 布局一致）
+    virtual void bindComputeRayTracingScene(RayTracingScene& scene, std::uint32_t binding,
+                                            std::uint32_t set_slot = 0) {
+        (void)scene; (void)binding; (void)set_slot;
+        throw std::runtime_error("后端不支持硬件光追");
+    }
+
     // 计算写入 → 后续顶点/绘制/间接读取的内存屏障（全局作用域）
     virtual void computeBarrier() = 0;
 
@@ -450,6 +490,17 @@ public:
     // 资源工厂（所有权归调用方；Device 析构时等待空闲）
     [[nodiscard]] virtual std::unique_ptr<Buffer> createBuffer(const BufferDesc& desc) = 0;
     [[nodiscard]] virtual std::unique_ptr<Pipeline> createPipeline(const PipelineDesc& desc) = 0;
+    // 硬件光追是否可用（扩展与特性均启用）
+    [[nodiscard]] virtual bool rayTracingSupported() const noexcept { return false; }
+    [[nodiscard]] virtual std::unique_ptr<RayTracingGeometry> createRayTracingGeometry(
+        const RayTracingGeometryDesc& desc) {
+        (void)desc;
+        throw std::runtime_error("后端不支持硬件光追");
+    }
+    [[nodiscard]] virtual std::unique_ptr<RayTracingScene> createRayTracingScene() {
+        throw std::runtime_error("后端不支持硬件光追");
+    }
+
     [[nodiscard]] virtual std::unique_ptr<Pipeline> createComputePipeline(
         const ComputePipelineDesc& desc) = 0;
     [[nodiscard]] virtual std::unique_ptr<Texture> createTexture(const TextureDesc& desc) = 0;

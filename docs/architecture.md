@@ -84,6 +84,7 @@ tools/             开发脚本（示例资产生成、CPU 基准）
 - 渲染目标：`RenderTargetDesc` 支持 `Rgba8Unorm/Srgb/Bgra8Unorm/Srgb/Rgba16Float/Depth32Float`。深度目标带 `TRANSFER_SRC`，可以 `readTexture`。
 - 纹理：2D/cube/volume、mip 生成、storage image、逐级 blit 预过滤。
 - 管线：图形管线支持实例布局、push constant（128B）、MRT（最多 2 个颜色附件）；计算管线支持 storage buffer 数组、storage image、采样纹理。
+- 硬件光追：`RayTracingGeometry` / `RayTracingScene` 封装 BLAS/TLAS 构建，计算管线可追加一个 TLAS 描述符供 `ray_query` 使用；设备不支持时工厂抛异常。
 - 命令：离屏 pass、交换链 pass、索引/实例/间接绘制、`drawIndexedIndirectCount`、compute dispatch 与屏障。
 - 上传：同步区间上传（暂存缓冲 + 队列拷贝）与异步暂存环；`uploadBufferRangeAsync` 无空闲槽位返回 false。
 - 读回：`readTexture` 支持 RGBA8、Rgba16Float、Rgba32Float volume，用于像素断言与调试。
