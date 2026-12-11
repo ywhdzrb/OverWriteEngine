@@ -52,12 +52,12 @@ int main() {
         return 0;
     }
 
-    gpu_sort::DepthSorter sorter(*device, 1024);
-    check(sorter.capacity() == 1024, "容量为 1024");
+    gpu_sort::DepthSorter sorter(*device, 2048);
+    check(sorter.capacity() == 2048, "容量为 2048");
 
     std::mt19937 random(12345U);
     std::uniform_real_distribution<float> distribution(0.0f, 100.0f);
-    std::vector<float> depths(1024);
+    std::vector<float> depths(2048);
     for (float& depth : depths) {
         depth = distribution(random);
     }

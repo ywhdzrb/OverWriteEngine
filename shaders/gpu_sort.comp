@@ -1,5 +1,5 @@
 #version 450
-// GPU 深度键排序：单 workgroup 内 bitonic sort（≤1024 元素）。
+// GPU 深度键排序：单 workgroup 内 bitonic sort（≤2048 元素，16KB shared memory）。
 // items.x = 可排序的深度键，items.y = 原始索引。
 
 layout(local_size_x = 256) in;
@@ -13,10 +13,10 @@ layout(push_constant) uniform PushConstants {
     uint descending;  // 0 = near→far（升序），1 = far→near（降序）
 } pc;
 
-shared uvec2 tile[1024];
+shared uvec2 tile[2048];
 
 void main() {
-    const uint n = min(pc.count, 1024u);
+    const uint n = min(pc.count, 2048u);
     for (uint index = gl_LocalInvocationID.x; index < n; index += gl_WorkGroupSize.x) {
         tile[index] = item_buffer.items[index];
     }

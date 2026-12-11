@@ -40,10 +40,10 @@ std::uint32_t sortableKey(float value) {
 DepthSorter::DepthSorter(ow::rhi::Device& device, std::uint32_t capacity)
     : device_(&device) {
     capacity_ = 1;
-    while (capacity_ < std::min(capacity, 1024U)) {
+    while (capacity_ < std::min(capacity, 2048U)) {
         capacity_ <<= 1U;
     }
-    capacity_ = std::min(capacity_, 1024U);
+    capacity_ = std::min(capacity_, 2048U);
 
     ow::rhi::BufferDesc buffer_desc{};
     buffer_desc.usage_ = ow::rhi::BufferUsage::Storage;
