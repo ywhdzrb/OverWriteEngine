@@ -177,6 +177,7 @@ add_library(ow_engine
     src/net/delta.cpp
     src/net/ownership.cpp
     src/net/replication.cpp
+    src/net/fragment.cpp
     src/physics/terrain_collision.cpp
     src/gfx/environment.cpp
     src/gfx/post_process.cpp
@@ -782,6 +783,11 @@ if(BUILD_TESTING)
     target_link_libraries(test_net PRIVATE ow_engine)
     target_compile_options(test_net PRIVATE ${OW_WARNINGS})
     ow_test(test_net test_net)
+
+    add_executable(test_net_fragments tests/test_net_fragments.cpp)
+    target_link_libraries(test_net_fragments PRIVATE ow_engine)
+    target_compile_options(test_net_fragments PRIVATE ${OW_WARNINGS})
+    ow_test(test_net_fragments test_net_fragments)
 
     add_executable(test_prediction tests/test_prediction.cpp)
     target_link_libraries(test_prediction PRIVATE ow_engine)

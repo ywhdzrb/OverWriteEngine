@@ -50,8 +50,9 @@
   可靠通道有 AIMD 拥塞控制（初始/最大窗口、超时减半）与 RTT 估计，无加密/鉴权，
   payload ≤1024B；缺口重试耗尽的失败语义需要重建通道/重新同步；
   sequence 与 tick 均为 32 位不回绕，
-  快照实体上限 1488（一包不超过 IPv4 UDP 65507 字节，且可能触发 MTU 分片，
-  丢一片即整包丢失），Linux/POSIX 实现。
+  快照实体上限 1488（一包不超过 IPv4 UDP 65507 字节）；提供
+  `net::fragmentMessage` / `FragmentReassembler` 做 MTU 分片与乱序重组
+  （重复/冲突/缺片处理，不做自动重传，可靠性由传输层负责），Linux/POSIX 实现。
 - GI：SDF 是场景网格的近似表示，只记录单色 albedo；alpha cutoff/BLEND 材质（树叶、玻璃）
   不进入 SDF，避免树冠被体素化成实心球；软光追是有限步进，不是精确路径追踪；
   clipmap 跟随相机，相机瞬移会导致历史权重快速复位（视觉上短暂变亮）。世界 GI 缓存固定

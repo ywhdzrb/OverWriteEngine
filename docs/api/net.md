@@ -148,6 +148,28 @@ if (auto size = socket.receiveFrom(std::span(storage), from, /*timeout_ms=*/16))
 数据报被截断（返回缓冲区长度），调用方应使用 ≥65507 字节的缓冲。空数据报
 返回 `nullopt`。Linux/POSIX 实现，单线程收发包。
 
+## 分片与重组
+
+超过 MTU 的快照或消息用 `ow/net/fragment.hpp` 切分与重组：
+
+```cpp
+auto datagrams = ow::net::fragmentMessage(payload, message_id, 1200);
+// 每个数据报 <= 1200B（含 12B 分片头），经 UDP 或可靠通道发送
+
+ow::net::FragmentReassembler reassembler;
+std::vector<std::byte> message;
+for (const auto& datagram : received) {
+    if (reassembler.push(datagram, message)) {
+        // 收到完整消息
+    }
+}
+```
+
+分片头 12 字节：`message_id(u32) | index(u16) | count(u16) | payload_bytes(u16)`。
+重组支持乱序；重复且内容一致的分片忽略；索引越界、总片数冲突、负载长度不符整条丢弃。
+单消息上限 1MiB / 4096 片，最多保留 16 条未完成消息（超出淘汰最早一条）。
+本层不做重传与超时，分片可靠性由 `ReliableChannel` 或应用层负责。
+
 ## 可靠消息通道
 
 头文件：`ow/net/reliable.hpp`
@@ -249,7 +271,9 @@ ownership, rule)` 一次生成所有 peer 的裁剪后快照（按注册顺序�
 - 实体所有权是服务器权威的纯数据表（`OwnershipTable`），没有内置的输入/属性复制路由；
   出生/销毁可由 `makeEntityEvents` 生成显式事件，但事件包单包上限 100 条；
   增量编码单包仍受 65507B 限制（1488 个全字段出生需要回退全量/分片）。
-- 实体数上限 1488（一包不超过 IPv4 UDP 65507 字节）；更大的世界需要分片/可靠传输。
+- 实体数上限 1488（一包不超过 IPv4 UDP 65507 字节）；更大的快照可用
+  `fragmentMessage`/`FragmentReassembler` 分片，可靠性由 `ReliableChannel` 负责；
+  分片层不自动接入 `ReplicationRouter`。
 - sequence 与 tick 都是 32 位不回绕；长时间会话需要上层复位/清空快照缓冲。
 - `SnapshotBuffer` 容量小于 2 时按 2 处理；`sample()` 是全量采样路径。
 - 单 World/单线程；网络收包线程与主线程的切换由调用方负责。
