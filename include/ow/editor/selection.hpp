@@ -22,6 +22,9 @@ public:
     // 切换成员：不存在则加入并设为主选中；存在则移出（主选中随之回退）
     void toggle(life::Handle<scene::Entity> handle);
 
+    // 加入成员（已存在则 no-op；不取消）
+    void add(life::Handle<scene::Entity> handle);
+
     // 清空全部
     void clear() noexcept;
 
@@ -45,5 +48,13 @@ private:
     std::vector<life::Handle<scene::Entity>> items_;
     std::optional<life::Handle<scene::Entity>> primary_;
 };
+
+// 屏幕矩形框选：rect 为视口像素坐标（左上原点，min/max 顺序任意），
+// 实体世界原点投影落在矩形内即选中。additive=false 先清空选集，true 追加。
+// 相机后方、深度裁剪外与不可见实体跳过。
+void boxSelect(scene::Scene& scene, const glm::mat4& view_projection,
+               const glm::vec2& rect_min, const glm::vec2& rect_max,
+               const glm::vec2& viewport_size, Selection& selection,
+               bool additive = false);
 
 } // namespace ow::editor

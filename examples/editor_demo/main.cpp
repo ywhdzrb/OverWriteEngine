@@ -66,6 +66,7 @@ struct Options {
     bool self_test_import = false;
     bool self_test_hierarchy = false;
     bool self_test_tree = false;
+    bool self_test_box = false;
 };
 
 Options parseOptions(int argc, char** argv) {
@@ -84,6 +85,8 @@ Options parseOptions(int argc, char** argv) {
             options.self_test_hierarchy = true;
         } else if (arg == "--self-test-tree") {
             options.self_test_tree = true;
+        } else if (arg == "--self-test-box") {
+            options.self_test_box = true;
         } else if (arg == "--help") {
             std::printf(
                 "用法：ow_editor_demo [--self-test] [--self-test-import] [--self-test-hierarchy] [--self-test-tree] [--frames N] [--no-validation]\n");
@@ -207,6 +210,52 @@ int main(int argc, char** argv) {
             return 0;
         }
         std::printf("[FAIL] 层级树自检失败\n");
+        return 1;
+    }
+
+    if (options.self_test_box) {
+        ow::scene::Scene box_scene;
+        const auto left = box_scene.createEntity();
+        box_scene.getEntity(left)->transform().position_ = {-1.0f, 0.0f, 0.0f};
+        const auto center = box_scene.createEntity();
+        box_scene.getEntity(center)->transform().position_ = {0.0f, 0.0f, 0.0f};
+        const auto right = box_scene.createEntity();
+        box_scene.getEntity(right)->transform().position_ = {1.0f, 0.0f, 0.0f};
+        const auto hidden = box_scene.createEntity();
+        box_scene.getEntity(hidden)->transform().position_ = {-1.0f, 0.0f, 0.0f};
+        box_scene.getEntity(hidden)->setVisible(false);
+        const auto behind = box_scene.createEntity();
+        box_scene.getEntity(behind)->transform().position_ = {0.0f, 0.0f, 10.0f};
+
+        ow::gfx::Camera box_camera;
+        box_camera.setPerspective(45.0f, 0.1f, 100.0f);
+        box_camera.setAspectRatio(1.0f);
+        box_camera.setPosition({0.0f, 0.0f, 5.0f});
+        box_camera.setTarget({0.0f, 0.0f, 0.0f});
+        const glm::mat4 view_projection =
+            box_camera.projectionMatrix() * box_camera.viewMatrix();
+        const glm::vec2 viewport{100.0f, 100.0f};
+
+        ow::editor::Selection selection;
+        ow::editor::boxSelect(box_scene, view_projection, {0.0f, 0.0f}, viewport,
+                              viewport, selection);
+        bool ok = selection.size() == 3 && selection.contains(left) &&
+                  selection.contains(center) && selection.contains(right) &&
+                  !selection.contains(hidden) && !selection.contains(behind);
+        ow::editor::boxSelect(box_scene, view_projection, {45.0f, 45.0f}, {55.0f, 55.0f},
+                              viewport, selection);
+        ok = ok && selection.size() == 1 && selection.contains(center);
+        selection.clear();
+        selection.add(left);
+        ow::editor::boxSelect(box_scene, view_projection, {60.0f, 40.0f}, {90.0f, 60.0f},
+                              viewport, selection, /*additive=*/true);
+        ok = ok && selection.size() == 2 && selection.contains(left) &&
+             selection.contains(right);
+        if (ok) {
+            std::printf("[OK] 框选自检：矩形命中、隐藏/相机后方过滤与追加\n");
+            return 0;
+        }
+        std::printf("[FAIL] 框选自检失败\n");
         return 1;
     }
 
@@ -731,6 +780,8 @@ int main(int argc, char** argv) {
     }
     bool gizmo_dragging = false;
     int gizmo_drag_axis = -1;
+    bool box_selecting = false;
+    glm::vec2 box_select_start_{0.0f};
     glm::vec3 gizmo_start_position_{0.0f};
     glm::vec3 gizmo_plane_point_{0.0f};
     glm::vec3 gizmo_plane_normal_{0.0f, 0.0f, 1.0f};
@@ -1060,6 +1111,15 @@ int main(int argc, char** argv) {
         });
         // 变换手柄：按模式绘制（悬停高亮）
         overlay->setHud([&]() {
+            if (box_selecting) {
+                auto* box_draw_list = ImGui::GetBackgroundDrawList();
+                const ImVec2 start(box_select_start_.x, box_select_start_.y);
+                const ImVec2 end(input.mousePosition().x, input.mousePosition().y);
+                const ImVec2 minimum(std::min(start.x, end.x), std::min(start.y, end.y));
+                const ImVec2 maximum(std::max(start.x, end.x), std::max(start.y, end.y));
+                box_draw_list->AddRectFilled(minimum, maximum, IM_COL32(90, 150, 245, 40));
+                box_draw_list->AddRect(minimum, maximum, IM_COL32(90, 150, 245, 220));
+            }
             if (!gizmo_visible || !selection.primary().has_value()) {
                 return;
             }
@@ -1210,6 +1270,13 @@ int main(int argc, char** argv) {
                 }
             }
             if (!overlay->wantsMouse()) {
+                // 左键空白拖拽：矩形框选（gizmo 轴命中时不启动）
+                if (input.mouseButtonPressed(ow::input::MouseButton::Left) &&
+                    !gizmo_dragging &&
+                    !(gizmo_visible && gizmo_hovered_axis >= 0)) {
+                    box_selecting = true;
+                    box_select_start_ = input.mousePosition();
+                }
                 // 鼠标拖拽：靠近轴手柄时沿轴拖拽，否则平面拖拽（法线为相机朝向）
                 if (selection.primary().has_value() &&
                     input.mouseButtonPressed(ow::input::MouseButton::Left)) {
@@ -1339,6 +1406,23 @@ int main(int argc, char** argv) {
                             }
                         }
                     }
+                }
+                if (box_selecting &&
+                    input.mouseButtonReleased(ow::input::MouseButton::Left)) {
+                    box_selecting = false;
+                    if (gizmo_dragging) {
+                        gizmo_dragging = false;  // 同帧 gizmo 拖拽优先
+                    }
+                    const glm::mat4 view_projection =
+                        camera.projectionMatrix() * camera.viewMatrix();
+                    const glm::vec2 viewport(static_cast<float>(window.logicalWidth()),
+                                             static_cast<float>(window.logicalHeight()));
+                    const bool additive =
+                        input.keyDown(ow::input::Key::LeftShift);
+                    ow::editor::boxSelect(scene, view_projection, box_select_start_,
+                                          input.mousePosition(), viewport, selection,
+                                          additive);
+                    status = std::format("框选选中 {} 个实体", selection.size());
                 }
                 if (gizmo_dragging &&
                     input.mouseButtonReleased(ow::input::MouseButton::Left)) {

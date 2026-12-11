@@ -23,6 +23,8 @@
   预编辑/提交、UTF-8 光标与退格、回车提交，多行模式 Enter 换行/上下行移动）；
   `ui::ScrollView` 滚轮滚动、
   裁剪与滚动条；`ui::ListView` 固定项高虚拟化列表（只绘制可见项、点击选择）。
+- 编辑器：框选（`editor::boxSelect` 世界原点投影 + 示例拖拽矩形），隐藏实体与
+  相机后方实体不参与，Shift 追加选择。
 - 光追插件：`linear_output_` 输出 Rgba16Float 线性辐射度，可接
   `Renderer::setGiTexture` 参与主渲染间接光；修复多次累积的双重平均导致亮度低估。
 - 模型：FBX morpher 多 keyframe 通道按 `target_weight` 分段插值
@@ -48,4 +50,4 @@
 - SDK 共享库安装与 `find_package`。
 - `blank`、`first_person`、`2d` 三个模板，支持源码树外构建。
 - 插件 SDK 独立打包。
-- 147 项自动化测试。
+- 149 项自动化测试。
