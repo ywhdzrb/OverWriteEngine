@@ -1,7 +1,9 @@
 // GPU 深度排序插件：计算着色器 bitonic sort（≤2048 元素）。
-// 用途：透明物体/粒子的 GPU 端深度键排序原语；不直接接入 Renderer。
+// 用途：透明物体/粒子的 GPU 端深度键排序原语；GpuTransparentSorter 接入
+// Renderer 的透明单元排序服务。
 // 生命周期：RHI 资源必须早于 Device 销毁；record 后需 waitIdle 再 readback，
-// record/readback 不得并发；sort 内部自行 beginFrame，不能在已录制帧内调用。
+// record/readback 不得并发；sort 内部用 Device::submitCompute 独立提交（不呈现），
+// 可在一帧的录制期间调用，但会同步等待 GPU 完成。
 
 #pragma once
 
@@ -10,6 +12,7 @@
 #include <span>
 #include <vector>
 
+#include <ow/gfx/renderer.hpp>
 #include <ow/rhi/rhi.hpp>
 
 namespace gpu_sort {
@@ -29,7 +32,7 @@ public:
     bool record(ow::rhi::CommandList& commands, std::span<const float> depths,
                 bool descending);
 
-    // 同步排序（内部 beginFrame/endFrame + waitIdle），用于离线/测试。
+    // 同步排序（内部 submitCompute 独立提交并等待完成），用于离线/帧外任务。
     bool sort(std::span<const float> depths, bool descending,
               std::vector<std::uint32_t>& out_indices);
 
@@ -46,6 +49,23 @@ private:
     std::unique_ptr<ow::rhi::Pipeline> pipeline_;
     std::uint32_t capacity_ = 0;
     std::uint32_t last_count_ = 0;
+};
+
+// Renderer 透明单元排序服务实现：同步 GPU 排序，单元数超过容量时返回 false
+// 让 Renderer 回退 CPU 排序。
+class GpuTransparentSorter final : public ow::gfx::Renderer::TransparentSorter {
+public:
+    explicit GpuTransparentSorter(ow::rhi::Device& device,
+                                  std::uint32_t capacity = 2048);
+
+    [[nodiscard]] bool sort(std::span<const float> distances,
+                            std::span<std::uint32_t> order) override;
+
+    [[nodiscard]] std::uint32_t capacity() const noexcept { return sorter_.capacity(); }
+
+private:
+    DepthSorter sorter_;
+    std::vector<std::uint32_t> sorted_;
 };
 
 } // namespace gpu_sort

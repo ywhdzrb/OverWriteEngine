@@ -134,6 +134,7 @@ struct RenderPassDesc {
 | `sampleCount()` | MSAA 采样数 |
 | `setClearColor(ClearColor)` | 交换链 pass 的清屏色 |
 | `waitIdle()` | 等全部在途帧完成 |
+| `submitCompute(record)` | 帧外独立提交计算命令，不获取交换链、不呈现；返回时 GPU 已完成 |
 | `allocatedMemoryBytes()` | 引擎显式 GPU 分配记账，不含驱动缓存 |
 | `validationErrorCount()` | 验证层错误计数 |
 | `nativeVulkanHandles()` | 工具层逃口；业务代码不要用 |

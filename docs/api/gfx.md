@@ -542,6 +542,7 @@ cmd.endPass();
 | `setWorldGi(tex, bounds_min, bounds_size)` | 世界空间 GI 缓存（sampler3D），屏外像素的回退光源 |
 | `setInstancingEnabled(bool)` | 关闭后逐物体绘制，用于 draw call 对比 |
 | `setGpuClusterCulling(bool)` | false = CPU 逐簇剔除，true = GPU compute |
+| `setTransparentSorter(sorter)` | 替换透明单元排序；默认 CPU 稳定排序 |
 | `debugClusterVisibleCount(handle, submesh = ...)` | 读回 GPU 剔除结果，需先 `waitIdle` |
 | `renderShadow(cmd, scene, camera)` | 4 级 CSM；在场景 pass 之前调用 |
 | `generateClusterHzb(cmd, depth, size)` | 生成 32×32 HZB，供遮挡剔除 |
@@ -550,7 +551,7 @@ cmd.endPass();
 | `reloadShaders(shader_dir)` | 重建全部管线，失败恢复旧管线并抛异常 |
 | `invalidateCollectCache()` | 静态标记或场景结构变化后强制重建收集缓存 |
 
-`Renderer::render` 的绘制顺序是不透明全部先于透明；透明按距离降序，普通单物体、透明实例化组与透明蒙皮统一排序后交错绘制（实例化组作为整体，组内近似降序；粒子固定在最后）。普通透明网格额外按三角形中心逐三角排序，用每帧动态索引缓冲绘制（无固定索引上限，成本随三角形数增长）；实例化组/蒙皮不逐三角排序。蒙皮走独立管线和关节槽。开启 LOD 的实体在切换带内各画一份，用 Bayer dither 互补 discard。
+`Renderer::render` 的绘制顺序是不透明全部先于透明；透明按距离降序，普通单物体、透明实例化组与透明蒙皮统一排序后交错绘制（实例化组作为整体，组内近似降序；粒子固定在最后）。透明排序可以用 `setTransparentSorter` 替换：`sorter->sort(distances, order)` 在 `render` 录制期间调用，把远到近的单元下标写入 `order` 并返回 true；返回 false 或顺序不是合法排列时回退 CPU 排序。实现可以调用 `Device::submitCompute` 独立提交 GPU 排序（不呈现），但会同步等待完成。普通透明网格额外按三角形中心逐三角排序，用每帧动态索引缓冲绘制（无固定索引上限，成本随三角形数增长）；实例化组/蒙皮不逐三角排序。蒙皮走独立管线和关节槽。开启 LOD 的实体在切换带内各画一份，用 Bayer dither 互补 discard。
 
 `RendererStats`：`draw_calls_ / opaque_ / transparent_ / culled_ / cluster_visible_ / cluster_total_`。
 

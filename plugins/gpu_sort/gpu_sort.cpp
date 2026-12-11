@@ -104,15 +104,15 @@ bool DepthSorter::record(ow::rhi::CommandList& commands, std::span<const float> 
 
 bool DepthSorter::sort(std::span<const float> depths, bool descending,
                        std::vector<std::uint32_t>& out_indices) {
-    if (device_->beginFrame()) {
-        const bool recorded = record(device_->commandList(), depths, descending);
-        device_->endFrame();
-        if (recorded) {
-            device_->waitIdle();
-            return readback(*device_, out_indices);
-        }
+    if (depths.empty() || depths.size() > capacity_) {
+        return false;
     }
-    return false;
+    bool recorded = false;
+    // 独立提交（不获取交换链图像、不呈现），返回时 GPU 已完成，可立即读回
+    device_->submitCompute([&](ow::rhi::CommandList& commands) {
+        recorded = record(commands, depths, descending);
+    });
+    return recorded && readback(*device_, out_indices);
 }
 
 bool DepthSorter::readback(ow::rhi::Device& device, std::vector<std::uint32_t>& out_indices) const {
@@ -138,6 +138,23 @@ std::uint32_t DepthSorter::capacity() const noexcept {
 
 std::uint32_t DepthSorter::lastCount() const noexcept {
     return last_count_;
+}
+
+GpuTransparentSorter::GpuTransparentSorter(ow::rhi::Device& device,
+                                           std::uint32_t capacity)
+    : sorter_(device, capacity) {}
+
+bool GpuTransparentSorter::sort(std::span<const float> distances,
+                                std::span<std::uint32_t> order) {
+    if (distances.size() != order.size() || distances.size() > sorter_.capacity()) {
+        return false;
+    }
+    if (!sorter_.sort(distances, /*descending=*/true, sorted_) ||
+        sorted_.size() != order.size()) {
+        return false;
+    }
+    std::copy(sorted_.begin(), sorted_.end(), order.begin());
+    return true;
 }
 
 } // namespace gpu_sort

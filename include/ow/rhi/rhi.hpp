@@ -19,6 +19,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <stdexcept>
+#include <functional>
 #include <memory>
 #include <optional>
 #include <vector>
@@ -459,6 +460,11 @@ public:
     virtual void endSwapchainPass() = 0;
     // 等待在途帧完成（退出前/外部同步）
     virtual void waitIdle() = 0;
+
+    // 独立提交一段计算命令：不获取交换链图像、不呈现，返回时 GPU 已完成。
+    // 用于帧外同步任务（GPU 排序、GPU 剔除预计算等）；record 内只能用计算绑定，
+    // 不得开启 pass 或调用图形绑定。可每帧调用，内部复用临时命令池。
+    virtual void submitCompute(const std::function<void(CommandList&)>& record) = 0;
 
     virtual void setClearColor(const ClearColor& color) = 0;
     [[nodiscard]] virtual Extent2D extent() const noexcept = 0;

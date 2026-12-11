@@ -189,6 +189,21 @@ public:
     void setInstancingEnabled(bool enabled) noexcept;
     [[nodiscard]] bool instancingEnabled() const noexcept;
 
+    // 透明单元排序服务（可选）：应用层可挂 GPU 排序实现替换引擎 CPU 排序。
+    // sort 在 render 录制期间调用，distances 是每个透明绘制单元到相机的距离；
+    // 实现把远到近的单元下标写入 order 并返回 true；返回 false 或顺序不是
+    // 合法排列（重复/越界）时回退 CPU 稳定排序。实现可提交独立计算命令
+    // （Device::submitCompute 不呈现），但不得开启 pass 或使用图形绑定。
+    class TransparentSorter {
+    public:
+        virtual ~TransparentSorter() = default;
+        [[nodiscard]] virtual bool sort(std::span<const float> distances,
+                                        std::span<std::uint32_t> order) = 0;
+    };
+    void setTransparentSorter(TransparentSorter* sorter) noexcept {
+        transparent_sorter_ = sorter;
+    }
+
     // 虚拟几何剔除路径：false = CPU 逐簇剔除（默认），true = GPU compute 剔除
     void setGpuClusterCulling(bool enabled) noexcept { gpu_cluster_culling_ = enabled; }
 
@@ -682,6 +697,11 @@ private:
     std::vector<SkinnedDrawItem> skinned_items_;
     std::vector<const SkinnedDrawItem*> transparent_skinned_;
     std::vector<TransparentUnit> transparent_units_;
+    TransparentSorter* transparent_sorter_ = nullptr;
+    std::vector<float> transparent_sort_depths_;
+    std::vector<std::uint32_t> transparent_sort_order_;
+    std::vector<std::uint8_t> transparent_sort_marks_;
+    std::vector<TransparentUnit> transparent_units_reordered_;
     // 当前 collect 使用的场景（仅 render/renderShadow/prepareClusterCulling/renderVelocity 期间有效）
     const scene::Scene* active_scene_ = nullptr;
     // 收集缓存中带父级的实体（不进入空间网格，每帧用世界矩阵单独处理）

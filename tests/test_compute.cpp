@@ -107,6 +107,17 @@ int main() {
         buffer->readRange(std::as_writable_bytes(std::span(result)), 0);
         check(result[0] == 3.0f && result[3] == 6.0f, "重复 dispatch 累加生效");
 
+        // submitCompute：不依赖 beginFrame 的独立提交（GPU 排序等帧外任务）
+        device->submitCompute([&](rhi::CommandList& standalone) {
+            standalone.bindComputePipeline(*pipeline);
+            standalone.bindComputeStorageBuffer(*buffer, 0);
+            standalone.dispatch(1, 1, 1);
+            standalone.computeBarrier();
+        });
+        buffer->readRange(std::as_writable_bytes(std::span(result)), 0);
+        check(result[0] == 4.0f && result[3] == 7.0f,
+              "submitCompute 独立提交累加（返回时已完成）");
+
         if (g_failures == 0) {
             std::printf("[OK] compute 全部用例通过\n");
             return 0;

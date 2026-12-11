@@ -2640,6 +2640,17 @@ public:
         swapchain_.waitIdle();
     }
 
+    void submitCompute(const std::function<void(CommandList&)>& record) override {
+        if (!record) {
+            throw std::runtime_error("submitCompute 需要有效的录制回调");
+        }
+        submitOnce(context_, [&](VkCommandBuffer commands) {
+            VulkanCommandList command_list;
+            command_list.setCommandBuffer(commands, context_.device(), 0);
+            record(command_list);
+        });
+    }
+
     void setClearColor(const ClearColor& color) override {
         clear_color_ = color;
     }

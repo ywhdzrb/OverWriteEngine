@@ -1420,6 +1420,12 @@ if(BUILD_TESTING)
     target_compile_options(test_gpu_sort PRIVATE ${OW_WARNINGS})
     ow_test(test_gpu_sort test_gpu_sort)
 
+    add_executable(test_transparent_sort_service tests/test_transparent_sort_service.cpp)
+    target_link_libraries(test_transparent_sort_service PRIVATE ow_engine ow_plugin_gpu_sort)
+    target_compile_options(test_transparent_sort_service PRIVATE ${OW_WARNINGS})
+    target_include_directories(test_transparent_sort_service PRIVATE plugins/gpu_sort)
+    ow_test(test_transparent_sort_service test_transparent_sort_service)
+
     add_executable(test_raytrace tests/test_raytrace.cpp)
     target_link_libraries(test_raytrace PRIVATE ow_engine ow_plugin_raytrace)
     target_compile_options(test_raytrace PRIVATE ${OW_WARNINGS})

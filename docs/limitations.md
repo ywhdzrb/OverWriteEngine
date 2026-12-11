@@ -108,8 +108,8 @@
   没有 NavMesh 多边形/流式分块；几何变化后仍需重新 `build`；网格尺寸受 `max_nodes_`
   限制
 - GPU 深度排序插件是单 workgroup bitonic sort（≤2048 元素，补零到 2 的幂；16KB shared memory 为 Vulkan 保底下限），
-  同步 `sort` 会 beginFrame + waitIdle，适合离线/测试；`record` 可在帧内异步排序，
-  但结果回读仍需 GPU 完成；未接入 Renderer 的透明/粒子排序路径
+  `GpuTransparentSorter` 通过 `Renderer::setTransparentSorter` 接入透明单元排序；
+  同步提交会等待 GPU，透明单元多于 2048 或非有限距离时回退 CPU；粒子排序不走该接口
 - 光追插件是 CPU 路径追踪（中位数 BVH + 太阳直射阴影 + 余弦半球弹射 + 渐进累积），
   只取网格基础色，不采样贴图/法线/ORM，不处理蒙皮/粒子/透明；几何变化后需手动
   `build` 重建 BVH；输出为离屏纹理，不参与主场景光照。RHI 另提供硬件光追最小接口

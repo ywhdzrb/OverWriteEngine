@@ -9,6 +9,7 @@
 #include <cstddef>
 #include <format>
 #include <limits>
+#include <numeric>
 #include <fstream>
 #include <map>
 #include <tuple>
@@ -1123,10 +1124,46 @@ RendererStats Renderer::render(rhi::CommandList& commands, rhi::Extent2D extent,
             unit.distance_ = transparent_skinned_[skinned_index]->sort_distance_;
             transparent_units_.push_back(unit);
         }
-        std::stable_sort(transparent_units_.begin(), transparent_units_.end(),
-                         [](const TransparentUnit& left, const TransparentUnit& right) {
-                             return left.distance_ > right.distance_;
-                         });
+        bool sorted_by_service = false;
+        if (transparent_sorter_ != nullptr && transparent_units_.size() > 1) {
+            const std::size_t count = transparent_units_.size();
+            transparent_sort_depths_.resize(count);
+            for (std::size_t index = 0; index < count; ++index) {
+                transparent_sort_depths_[index] = transparent_units_[index].distance_;
+            }
+            transparent_sort_order_.resize(count);
+            std::iota(transparent_sort_order_.begin(), transparent_sort_order_.end(),
+                      std::uint32_t{0});
+            if (transparent_sorter_->sort(transparent_sort_depths_,
+                                          transparent_sort_order_)) {
+                // 服务返回的必须是 0..count-1 的排列；非法顺序回退 CPU，避免坏绘制
+                transparent_sort_marks_.assign(count, 0);
+                bool valid = true;
+                for (const std::uint32_t index : transparent_sort_order_) {
+                    if (index >= count || transparent_sort_marks_[index] != 0) {
+                        valid = false;
+                        break;
+                    }
+                    transparent_sort_marks_[index] = 1;
+                }
+                if (valid) {
+                    transparent_units_reordered_.resize(count);
+                    for (std::size_t index = 0; index < count; ++index) {
+                        transparent_units_reordered_[index] =
+                            transparent_units_[transparent_sort_order_[index]];
+                    }
+                    transparent_units_.swap(transparent_units_reordered_);
+                    sorted_by_service = true;
+                }
+            }
+        }
+        if (!sorted_by_service) {
+            std::stable_sort(
+                transparent_units_.begin(), transparent_units_.end(),
+                [](const TransparentUnit& left, const TransparentUnit& right) {
+                    return left.distance_ > right.distance_;
+                });
+        }
         ShadingModel transparent_model = ShadingModel::Lambert;
         bool transparent_double_sided = true;
         bool transparent_bound = false;
