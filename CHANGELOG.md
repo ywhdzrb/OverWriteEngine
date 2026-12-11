@@ -37,7 +37,9 @@
   meshoptimizer 逐簇生成；`Renderer::setClusterLodDistance` 在 CPU 逐簇
   路径按相机距离切换，GPU compute 剔除路径仍用原始索引）。
 - 渲染：SDF 反射法线贴图数组（`setSdfReflectionTextures` 第三个参数，
-  三平面切线斜率扰动命中法线，set24）。
+  三平面切线斜率扰动命中法线，set24）；切线基改为每实例参考切线
+  （`SdfMeshInstance::tangent_`，写入体素并编码进层纹理 B/A，旧体积回退任意基）。
+
 - 渲染：SDF 反射每实例 UV 缩放（`SdfMeshInstance::uv_scale_`，编码进层纹理
   G 通道，默认 0.25 = 4m 平铺）。
 - 渲染：SDF 反射材质层上限从文档的 8 放宽到 uint8 实际范围（16 层数组测试）。

@@ -47,6 +47,11 @@ struct SdfVolume {
     // 每体素材质的三平面 UV 缩放编码（= round(clamp(uv_scale,0,2.55)*100)）。
     // 0 = 未构建（shader 回退默认 0.25），与 layer_ 并行。
     std::vector<std::uint8_t> uv_scale_;
+    // 每体素参考切线的八面体编码（2 字节/体素：低字节 oct.x、高字节 oct.y；
+    // 字节值 = round((分量 + 1) * 127) + 1 ∈ [1,255]，低字节 0 表示未构建）。
+    // 与 nearest_/layer_ 并行，供 SDF 反射法线贴图构造切线基；
+    // 空或低字节 0 时 shader 回退任意切线基。
+    std::vector<std::uint8_t> tangent_;
     // 构建时的实例数量（增量插入/删除用于校验列表长度）
     std::uint32_t instance_count_ = 0;
     // 构建时实际使用的距离钳制上限（体积对角线 = 未钳制）。
@@ -86,6 +91,9 @@ struct SdfMeshInstance {
     // 反射三平面 UV 缩放（世界坐标乘该值；0.25 = 4m 平铺）。
     // 上限 2.55（uint8 / 100），0 回退默认 0.25。
     float uv_scale_ = 0.25f;
+    // 局部空间参考切线（与 UV 的 U 方向平行；反射法线贴图的切线基）。
+    // 构建时按实例变换旋转到世界空间并写入体素；默认 +X。
+    glm::vec3 tangent_{1.0f, 0.0f, 0.0f};
 };
 
 // 预处理后的三角形（局部或世界空间；min/max 为三角形 AABB）
@@ -106,6 +114,8 @@ struct SdfPreparedInstance {
     glm::vec3 emission_{0.0f};
     std::uint32_t albedo_layer_ = 0;
     float uv_scale_ = 0.25f;
+    // 世界空间参考切线（已按实例变换旋转并归一化）
+    glm::vec3 tangent_{1.0f, 0.0f, 0.0f};
 };
 
 // 实例预处理几何缓存（UE Mesh SDF / card 缓存的 CPU 类比）。
@@ -150,8 +160,9 @@ private:
 // GBA 记录最近实例的 albedo，nearest_ 记录实例索引。
 // max_distance > 0 时距离场钳制到该值（远景体素不做三角形测试，供 AO/GI
 // 有限追踪范围使用）；0 = 体积对角线（不钳制）。
-// 把体积的 layer_ 打包为 Rgba8Unorm 3D 纹理（R = 层索引，GBA 未用），
-// 供 Renderer::setSdfLayerTexture 绑定；无 layer_（旧路径）返回 nullptr。
+// 把体积的 layer_ 打包为 Rgba8Unorm 3D 纹理（R = 层索引，G = UV 缩放，
+// B/A = 参考切线八面体编码），供 Renderer::setSdfLayerTexture 绑定；
+// 无 layer_（旧路径）返回 nullptr。
 [[nodiscard]] std::shared_ptr<Texture> createSdfLayerTexture(
     rhi::Device& device, const SdfVolume& volume);
 

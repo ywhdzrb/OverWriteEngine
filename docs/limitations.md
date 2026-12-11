@@ -32,7 +32,9 @@
   `SceneSdfClipmap::setDevice` 后体积与层索引纹理自动上传，手动构建的体积
   仍用 `createSdfLayerTexture`；每实例 UV 缩放（`uv_scale_`，0..2.55）与法线
   贴图数组（`setSdfReflectionTextures` 的 normal_array，三平面斜率扰动）已支持，
-  切线基按世界法线近似（不使用每实例切线空间数据）；体素层索引为 uint8
+  切线基来自每实例参考切线（`SdfMeshInstance::tangent_`，编码进层纹理 B/A）；
+  顶点格式没有切线属性，复杂曲面的参考切线仍是每实例常量而非逐三角形数据；
+  体素层索引为 uint8
   （最多 255 层，实际数组层数由创建方/GPU 决定，16 层已验证）；屏幕内细节
   仍由 SSR 提供；
   粗糙度越高越依赖 IBL）；另有屏幕空间 SSR

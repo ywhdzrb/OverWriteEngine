@@ -173,6 +173,15 @@ vec3 sdfHitNormal(vec3 world_position, vec3 incoming) {
 // SDF 镜面反射：沿反射方向短步进，命中后取表面 albedo，用梯度法线做定向光照。
 // 屏幕外物体也能反射；只在真实场景 SDF 下调用（gi_params.y），
 // 1x1 回退纹理不会进入这里。SDF 只有每实例单色 albedo，没有 UV/纹理细节。
+// 八面体解码：e ∈ [-1,1]² 还原单位方向（与 sdf.cpp 的 encodeTangentOct 对应）
+vec3 sdfOctDecode(vec2 e) {
+    vec3 n = vec3(e.x, e.y, 1.0 - abs(e.x) - abs(e.y));
+    if (n.z < 0.0) {
+        n.xy = (1.0 - abs(n.yx)) * sign(n.xy);
+    }
+    return normalize(n);
+}
+
 bool sdfSpecularReflection(vec3 origin, vec3 direction, out vec3 color) {
     const vec3 extent = frame.sdf_bounds_size.xyz;
     const ivec3 resolution = textureSize(sdf_texture, 0);
@@ -223,10 +232,23 @@ bool sdfSpecularReflection(vec3 origin, vec3 direction, out vec3 color) {
                     const vec2 slope =
                         vec2(nx.x * weights.x + ny.x * weights.y + nz.x * weights.z,
                              nx.y * weights.x + ny.y * weights.y + nz.y * weights.z);
-                    const vec3 tangent =
+                    // 参考切线来自层纹理 B/A 的八面体编码（B = 0 表示旧体积，
+                    // 回退任意基）；投影到命中法线平面得到与材质 UV 对齐的切线基
+                    vec3 base_tangent =
                         normalize(abs(hit_normal.y) < 0.99
                                       ? cross(hit_normal, vec3(0.0, 1.0, 0.0))
                                       : cross(hit_normal, vec3(1.0, 0.0, 0.0)));
+                    if (layer_sample.b > 0.0) {
+                        const vec2 oct =
+                            layer_sample.ba * (255.0 / 127.0) - (128.0 / 127.0);
+                        const vec3 reference = sdfOctDecode(oct);
+                        const vec3 projected =
+                            reference - hit_normal * dot(reference, hit_normal);
+                        if (dot(projected, projected) > 1e-4) {
+                            base_tangent = normalize(projected);
+                        }
+                    }
+                    const vec3 tangent = base_tangent;
                     const vec3 bitangent = cross(hit_normal, tangent);
                     hit_normal = normalize(hit_normal + tangent * slope.x * 0.8 +
                                            bitangent * slope.y * 0.8);

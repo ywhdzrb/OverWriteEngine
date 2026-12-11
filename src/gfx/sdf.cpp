@@ -66,6 +66,44 @@ float pointAabbDistance(const glm::vec3& p, const glm::vec3& min, const glm::vec
     return glm::length(p - closest);
 }
 
+// 八面体编码切线参考方向：子午线投影到 [-1,1]² 后量化到 [1,255]
+// （低字节 0 保留为「未构建」哨兵，shader 据此回退任意切线基）。
+glm::u8vec2 encodeTangentOct(const glm::vec3& direction) {
+    glm::vec3 n = direction;
+    const float length = glm::length(n);
+    n = length > 1e-6f ? n / length : glm::vec3(1.0f, 0.0f, 0.0f);
+    n /= std::abs(n.x) + std::abs(n.y) + std::abs(n.z);
+    if (n.z < 0.0f) {
+        const float x = n.x;
+        const float y = n.y;
+        n.x = (1.0f - std::abs(y)) * (x >= 0.0f ? 1.0f : -1.0f);
+        n.y = (1.0f - std::abs(x)) * (y >= 0.0f ? 1.0f : -1.0f);
+    }
+    const auto quantize = [](float value) {
+        return static_cast<std::uint8_t>(
+            std::clamp(std::lround((value + 1.0f) * 127.0f) + 1L, 1L, 255L));
+    };
+    return {quantize(n.x), quantize(n.y)};
+}
+
+// 参考切线的世界空间方向：只应用变换的旋转/缩放部分并归一化
+glm::vec3 transformTangent(const glm::mat4& transform, const glm::vec3& tangent) {
+    const glm::vec3 world = glm::mat3(transform) * tangent;
+    const float length = glm::length(world);
+    return length > 1e-6f ? world / length : glm::vec3(1.0f, 0.0f, 0.0f);
+}
+
+// 写一个体素的切线编码（含并行数组缺失时的安全检查）
+void writeTangentOct(std::vector<std::uint8_t>& tangent, std::size_t voxel,
+                     const glm::vec3& direction) {
+    if (tangent.size() < (voxel + 1U) * 2U) {
+        return;
+    }
+    const glm::u8vec2 encoded = encodeTangentOct(direction);
+    tangent[voxel * 2U] = encoded.x;
+    tangent[voxel * 2U + 1U] = encoded.y;
+}
+
 using Triangle = SdfTriangle;
 using PreparedInstance = SdfPreparedInstance;
 
@@ -88,6 +126,7 @@ std::vector<PreparedInstance> prepareSceneInstances(std::span<const SdfMeshInsta
         result.emission_ = instance.emission_;
         result.albedo_layer_ = instance.albedo_layer_;
         result.uv_scale_ = instance.uv_scale_;
+        result.tangent_ = transformTangent(instance.transform_, instance.tangent_);
         result.min_ = glm::vec3(std::numeric_limits<float>::max());
         result.max_ = glm::vec3(-std::numeric_limits<float>::max());
         result.triangles_.reserve(instance.indices_.size() / 3);
@@ -125,6 +164,8 @@ struct VoxelSample {
     std::uint32_t layer_ = 0;
     // 最近实例的 UV 缩放（写回时编码为 uint8）
     float uv_scale_ = 0.25f;
+    // 最近实例的世界空间参考切线（写回时编码为八面体 uint8 对）
+    glm::vec3 tangent_{1.0f, 0.0f, 0.0f};
     bool triangle_tested_ = false;         // 是否至少做过一次三角形距离
 };
 
@@ -160,6 +201,7 @@ VoxelSample sampleSceneVoxel(const Container& prepared, const glm::vec3& p,
                 sample.emission_ = candidate.emission_;
                 sample.layer_ = candidate.albedo_layer_;
                 sample.uv_scale_ = candidate.uv_scale_;
+                sample.tangent_ = candidate.tangent_;
                 sample.instance_ = instance;
             }
         }
@@ -217,6 +259,7 @@ struct SdfInstanceCache::Impl {
         std::shared_ptr<const SdfPreparedInstance> world_;
         std::uint32_t albedo_layer_ = 0;
         float uv_scale_ = 0.25f;
+        glm::vec3 tangent_{1.0f, 0.0f, 0.0f};
         std::size_t generation_ = 0;
     };
 
@@ -262,12 +305,13 @@ struct SdfInstanceCache::Impl {
     std::shared_ptr<const SdfPreparedInstance> transformGeometry(
         const LocalGeometry& local, const glm::mat4& transform, const glm::vec3& albedo,
         const glm::vec3& emission, std::uint32_t albedo_layer, float uv_scale,
-        SdfInstanceCache::Stats& stats) {
+        const glm::vec3& tangent, SdfInstanceCache::Stats& stats) {
         auto prepared = std::make_shared<SdfPreparedInstance>();
         prepared->albedo_ = albedo;
         prepared->emission_ = emission;
         prepared->albedo_layer_ = albedo_layer;
         prepared->uv_scale_ = uv_scale;
+        prepared->tangent_ = tangent;
         prepared->min_ = glm::vec3(std::numeric_limits<float>::max());
         prepared->max_ = glm::vec3(-std::numeric_limits<float>::max());
         prepared->triangles_.reserve(local.triangles_.size());
@@ -342,7 +386,8 @@ std::vector<const SdfPreparedInstance*> SdfInstanceCache::prepare(
             // 无稳定 ID：几何可共享，但实例状态无法跨次复用
             impl.untracked_.push_back(impl.transformGeometry(
                 *local, instance.transform_, instance.albedo_, instance.emission_,
-                instance.albedo_layer_, instance.uv_scale_, stats));
+                instance.albedo_layer_, instance.uv_scale_,
+                transformTangent(instance.transform_, instance.tangent_), stats));
             result.push_back(impl.untracked_.back().get());
             ++stats.rebuilt_instances_;
             continue;
@@ -353,17 +398,20 @@ std::vector<const SdfPreparedInstance*> SdfInstanceCache::prepare(
             // 重复 ID：不缓存该实例，避免两个实例互相覆盖同一槽位
             impl.untracked_.push_back(impl.transformGeometry(
                 *local, instance.transform_, instance.albedo_, instance.emission_,
-                instance.albedo_layer_, instance.uv_scale_, stats));
+                instance.albedo_layer_, instance.uv_scale_,
+                transformTangent(instance.transform_, instance.tangent_), stats));
             result.push_back(impl.untracked_.back().get());
             ++stats.rebuilt_instances_;
             continue;
         }
         const bool geometry_same = entry.world_ != nullptr && entry.geometry_ == local;
+        const glm::vec3 world_tangent =
+            transformTangent(instance.transform_, instance.tangent_);
         const bool fully_same =
             geometry_same && Impl::sameTransform(entry.transform_, instance.transform_) &&
             entry.albedo_ == instance.albedo_ && entry.emission_ == instance.emission_ &&
             entry.albedo_layer_ == instance.albedo_layer_ &&
-            entry.uv_scale_ == instance.uv_scale_;
+            entry.uv_scale_ == instance.uv_scale_ && entry.tangent_ == world_tangent;
         entry.generation_ = impl.generation_;
         if (fully_same) {
             ++stats.reused_instances_;
@@ -377,13 +425,14 @@ std::vector<const SdfPreparedInstance*> SdfInstanceCache::prepare(
         }
         entry.world_ = impl.transformGeometry(*local, instance.transform_, instance.albedo_,
                                               instance.emission_, instance.albedo_layer_,
-                                              instance.uv_scale_, stats);
+                                              instance.uv_scale_, world_tangent, stats);
         entry.geometry_ = std::move(local);
         entry.transform_ = instance.transform_;
         entry.albedo_ = instance.albedo_;
         entry.emission_ = instance.emission_;
         entry.albedo_layer_ = instance.albedo_layer_;
         entry.uv_scale_ = instance.uv_scale_;
+        entry.tangent_ = world_tangent;
         result.push_back(entry.world_.get());
     }
 
@@ -439,6 +488,7 @@ SdfVolume buildMeshSdf(std::span<const Vertex> vertices, std::span<const std::ui
     volume.emission_.assign(volume.pixels_.size(), 0.0f);
     volume.layer_.assign(volume.pixels_.size() / 4U, 0U);
     volume.uv_scale_.assign(volume.pixels_.size() / 4U, 0U);
+    volume.tangent_.assign(volume.pixels_.size() / 2U, 0U);
 
     const glm::vec3 extent = bounds_max - bounds_min;
     const float max_distance = glm::length(extent);
@@ -487,6 +537,7 @@ SdfVolume buildSceneSdf(std::span<const SdfMeshInstance> instances,
     volume.nearest_.assign(voxel_count, 0xFFFFU);
     volume.layer_.assign(voxel_count, 0U);
     volume.uv_scale_.assign(voxel_count, 0U);
+    volume.tangent_.assign(voxel_count * 2U, 0U);
     volume.instance_count_ = static_cast<std::uint32_t>(instances.size());
 
     const glm::vec3 extent = bounds_max - bounds_min;
@@ -519,6 +570,7 @@ SdfVolume buildSceneSdf(std::span<const SdfMeshInstance> instances,
                 volume.layer_[voxel] = static_cast<std::uint8_t>(sample.layer_);
                 volume.uv_scale_[voxel] = static_cast<std::uint8_t>(std::clamp(
                     std::lround(sample.uv_scale_ * 100.0f), 0L, 255L));
+                writeTangentOct(volume.tangent_, voxel, sample.tangent_);
             }
         }
     }
@@ -567,6 +619,7 @@ SdfDirtyRegion recomputeDirtyVoxels(SdfVolume& volume,
                 volume.layer_[voxel] = static_cast<std::uint8_t>(sample.layer_);
                 volume.uv_scale_[voxel] = static_cast<std::uint8_t>(std::clamp(
                     std::lround(sample.uv_scale_ * 100.0f), 0L, 255L));
+                writeTangentOct(volume.tangent_, voxel, sample.tangent_);
                 region.valid_ = true;
                 region.min_ = glm::min(region.min_, glm::uvec3(x, y, z));
                 region.max_ = glm::max(region.max_, glm::uvec3(x, y, z));
@@ -750,6 +803,7 @@ SdfVolume buildSceneSdfWithReuse(const SdfVolume& previous,
     volume.nearest_.assign(voxel_count, 0xFFFFU);
     volume.layer_.assign(voxel_count, 0U);
     volume.uv_scale_.assign(voxel_count, 0U);
+    volume.tangent_.assign(voxel_count * 2U, 0U);
     volume.instance_count_ = static_cast<std::uint32_t>(instances.size());
 
     const glm::vec3 grid_origin = bounds_min / voxel;
@@ -788,6 +842,12 @@ SdfVolume buildSceneSdfWithReuse(const SdfVolume& previous,
                         previous.uv_scale_.size() == previous.pixels_.size() / 4U
                             ? previous.uv_scale_[source_index]
                             : 0U;
+                    if (previous.tangent_.size() == previous.pixels_.size() / 2U) {
+                        volume.tangent_[voxel_index * 2U] =
+                            previous.tangent_[source_index * 2U];
+                        volume.tangent_[voxel_index * 2U + 1U] =
+                            previous.tangent_[source_index * 2U + 1U];
+                    }
                     ++reused;
                     continue;
                 }
@@ -805,6 +865,7 @@ SdfVolume buildSceneSdfWithReuse(const SdfVolume& previous,
                     static_cast<std::uint8_t>(sample.layer_);
                 volume.uv_scale_[voxel_index] = static_cast<std::uint8_t>(std::clamp(
                     std::lround(sample.uv_scale_ * 100.0f), 0L, 255L));
+                writeTangentOct(volume.tangent_, voxel_index, sample.tangent_);
                 volume.emission_[voxel_index * 4U] = sample.emission_.x;
                 volume.emission_[voxel_index * 4U + 1U] = sample.emission_.y;
                 volume.emission_[voxel_index * 4U + 2U] = sample.emission_.z;
@@ -1036,6 +1097,7 @@ SdfVolume buildSceneSdfWithDeltaReuse(const SdfVolume& previous,
     volume.nearest_.assign(voxel_count, 0xFFFFU);
     volume.layer_.assign(voxel_count, 0U);
     volume.uv_scale_.assign(voxel_count, 0U);
+    volume.tangent_.assign(voxel_count * 2U, 0U);
     volume.instance_count_ = static_cast<std::uint32_t>(current_instances.size());
     volume.field_limit_ = field_limit;
 
@@ -1164,6 +1226,12 @@ SdfVolume buildSceneSdfWithDeltaReuse(const SdfVolume& previous,
                         previous.uv_scale_.size() == previous.pixels_.size() / 4U
                             ? previous.uv_scale_[source_index]
                             : 0U;
+                    if (previous.tangent_.size() == previous.pixels_.size() / 2U) {
+                        volume.tangent_[voxel_index * 2U] =
+                            previous.tangent_[source_index * 2U];
+                        volume.tangent_[voxel_index * 2U + 1U] =
+                            previous.tangent_[source_index * 2U + 1U];
+                    }
                     ++reused;
                     continue;
                 }
@@ -1181,6 +1249,7 @@ SdfVolume buildSceneSdfWithDeltaReuse(const SdfVolume& previous,
                     static_cast<std::uint8_t>(sample.layer_);
                 volume.uv_scale_[voxel_index] = static_cast<std::uint8_t>(std::clamp(
                     std::lround(sample.uv_scale_ * 100.0f), 0L, 255L));
+                writeTangentOct(volume.tangent_, voxel_index, sample.tangent_);
                 volume.emission_[voxel_index * 4U] = sample.emission_.x;
                 volume.emission_[voxel_index * 4U + 1U] = sample.emission_.y;
                 volume.emission_[voxel_index * 4U + 2U] = sample.emission_.z;
@@ -1257,6 +1326,7 @@ std::size_t updateSdfBricks(SdfVolume& volume,
                     volume.layer_[index] = static_cast<std::uint8_t>(sample.layer_);
                     volume.uv_scale_[index] = static_cast<std::uint8_t>(std::clamp(
                         std::lround(sample.uv_scale_ * 100.0f), 0L, 255L));
+                    writeTangentOct(volume.tangent_, index, sample.tangent_);
                     volume.emission_[index * 4U] = sample.emission_.x;
                     volume.emission_[index * 4U + 1U] = sample.emission_.y;
                     volume.emission_[index * 4U + 2U] = sample.emission_.z;
@@ -1355,14 +1425,21 @@ std::shared_ptr<Texture> createSdfLayerTexture(rhi::Device& device,
     if (volume.layer_.empty() || volume.resolution_ == 0U) {
         return nullptr;
     }
-    // Rgba8Unorm 3D：R = 层索引（0 = 无纹理），GBA 未用
+    // Rgba8Unorm 3D：R = 层索引（0 = 无纹理），G = UV 缩放，
+    // B/A = 参考切线八面体编码（B = 0 表示未构建，A 保持 0xFF 兼容旧路径）
     std::vector<std::byte> pixels(volume.layer_.size() * 4U, std::byte{0});
+    const bool has_tangent = volume.tangent_.size() == volume.layer_.size() * 2U;
     for (std::size_t i = 0; i < volume.layer_.size(); ++i) {
         pixels[i * 4U] = static_cast<std::byte>(volume.layer_[i]);
         if (volume.uv_scale_.size() == volume.layer_.size()) {
             pixels[i * 4U + 1U] = static_cast<std::byte>(volume.uv_scale_[i]);
         }
-        pixels[i * 4U + 3U] = std::byte{0xFF};
+        if (has_tangent) {
+            pixels[i * 4U + 2U] = static_cast<std::byte>(volume.tangent_[i * 2U]);
+            pixels[i * 4U + 3U] = static_cast<std::byte>(volume.tangent_[i * 2U + 1U]);
+        } else {
+            pixels[i * 4U + 3U] = std::byte{0xFF};
+        }
     }
     rhi::TextureDesc desc{};
     desc.size_ = {volume.resolution_, volume.resolution_};
