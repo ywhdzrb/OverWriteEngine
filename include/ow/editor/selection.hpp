@@ -49,6 +49,11 @@ private:
     std::optional<life::Handle<scene::Entity>> primary_;
 };
 
+// 变换根集合：过滤掉「祖先也在选中集合中」的实体，避免父子同时被选中时
+// 批量变换重复应用（父移动已带动子）。保持选中顺序。
+[[nodiscard]] std::vector<life::Handle<scene::Entity>> selectionRoots(
+    const scene::Scene& scene, const Selection& selection);
+
 // 屏幕矩形框选：rect 为视口像素坐标（左上原点，min/max 顺序任意），
 // 实体世界原点投影落在矩形内即选中。additive=false 先清空选集，true 追加。
 // 相机后方、深度裁剪外与不可见实体跳过。

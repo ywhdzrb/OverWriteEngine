@@ -110,6 +110,40 @@ int main() {
                       child_screen + glm::vec2(5.0f), viewport, selection);
     check(selection.contains(child), "框选使用世界矩阵（父级层级）");
 
+    // 变换根集合：父子同时选中时只保留祖先前缀，避免批量变换重复应用
+    {
+        scene::Scene hierarchy;
+        const auto root = hierarchy.createEntity();
+        const auto middle = hierarchy.createEntity();
+        const auto leaf = hierarchy.createEntity();
+        const auto other = hierarchy.createEntity();
+        hierarchy.setParent(middle, root);
+        hierarchy.setParent(leaf, middle);
+        editor::Selection hierarchy_selection;
+        hierarchy_selection.add(root);
+        hierarchy_selection.add(middle);
+        hierarchy_selection.add(leaf);
+        hierarchy_selection.add(other);
+        const auto roots = editor::selectionRoots(hierarchy, hierarchy_selection);
+        check(roots.size() == 2 && roots[0] == root && roots[1] == other,
+              "父子孙同时选中只保留根");
+
+        hierarchy_selection.clear();
+        hierarchy_selection.add(middle);
+        hierarchy_selection.add(leaf);
+        const auto sub_roots = editor::selectionRoots(hierarchy, hierarchy_selection);
+        check(sub_roots.size() == 1 && sub_roots[0] == middle, "子级选中过滤后代");
+
+        hierarchy_selection.clear();
+        hierarchy_selection.add(leaf);
+        const auto leaf_roots = editor::selectionRoots(hierarchy, hierarchy_selection);
+        check(leaf_roots.size() == 1 && leaf_roots[0] == leaf, "单节点保持自身");
+
+        hierarchy_selection.clear();
+        check(editor::selectionRoots(hierarchy, hierarchy_selection).empty(),
+              "空选择返回空");
+    }
+
     if (g_failures == 0) {
         std::printf("[OK] 编辑器框选全部用例通过\n");
         return 0;

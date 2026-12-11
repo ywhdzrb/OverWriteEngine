@@ -24,7 +24,8 @@
   `ui::ScrollView` 滚轮滚动、
   裁剪与滚动条；`ui::ListView` 固定项高虚拟化列表（只绘制可见项、点击选择）；
   嵌套滚动容器裁剪与父级求交。
-- 编辑器：框选（`editor::boxSelect` 世界原点投影 + 示例拖拽矩形），隐藏实体与
+- 编辑器：`editor::selectionRoots` 过滤父子同时选中时的重复批量变换；
+  框选（`editor::boxSelect` 世界原点投影 + 示例拖拽矩形），隐藏实体与
   相机后方实体不参与，Shift 追加选择。
 - 渲染：深度缓冲软粒子 `Renderer::setParticleDepthTexture`（上一帧深度，
   0.5m 线性淡出，set21），消除粒子与不透明几何交界硬边。

@@ -61,6 +61,27 @@ void Selection::prune(const std::function<bool(life::Handle<scene::Entity>)>& al
 
 
 
+std::vector<life::Handle<scene::Entity>> selectionRoots(const scene::Scene& scene,
+                                                        const Selection& selection) {
+    std::vector<life::Handle<scene::Entity>> roots;
+    roots.reserve(selection.items().size());
+    for (const auto handle : selection.items()) {
+        bool has_selected_ancestor = false;
+        std::optional<life::Handle<scene::Entity>> cursor = scene.parentOf(handle);
+        for (std::size_t guard = 0; cursor.has_value() && guard < 4096; ++guard) {
+            if (selection.contains(*cursor)) {
+                has_selected_ancestor = true;
+                break;
+            }
+            cursor = scene.parentOf(*cursor);
+        }
+        if (!has_selected_ancestor) {
+            roots.push_back(handle);
+        }
+    }
+    return roots;
+}
+
 void boxSelect(scene::Scene& scene, const glm::mat4& view_projection,
                const glm::vec2& rect_min, const glm::vec2& rect_max,
                const glm::vec2& viewport_size, Selection& selection, bool additive) {

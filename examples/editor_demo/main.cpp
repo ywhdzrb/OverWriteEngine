@@ -1290,7 +1290,8 @@ int main(int argc, char** argv) {
                             gizmo_start_rotation_ = entity->transform().rotation_;
                             gizmo_start_scale_ = entity->transform().scale_;
                             gizmo_drag_starts_.clear();
-                            for (const auto handle : selection.items()) {
+                            // 父子同时选中时只变换根，避免子级被父级带动后又重复平移
+                            for (const auto handle : ow::editor::selectionRoots(scene, selection)) {
                                 if (ow::scene::Entity* target = scene.getEntity(handle)) {
                                     gizmo_drag_starts_.push_back(GizmoDragStart{
                                         handle, target->transform().position_,
