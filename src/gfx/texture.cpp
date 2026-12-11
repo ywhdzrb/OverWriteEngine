@@ -258,10 +258,22 @@ std::shared_ptr<Texture> Texture::load(rhi::Device& device, std::string_view pat
             }
             desc.generateMipmaps_ = false;
         } else {
-            // 未压缩 KTX2 只取 level 0；mip 链由 GPU 生成（格式不支持 blit 时退回单级）
-            desc.pixels_ = std::span<const std::byte>(image->levels_[0].data_.data(),
-                                                      image->levels_[0].data_.size());
-            desc.generateMipmaps_ = true;
+            if (image->levels_.size() > 1U) {
+                // 未压缩 2D：保留文件 mip 链，不再由 GPU 重新生成
+                desc.mips_.reserve(image->levels_.size());
+                for (const Ktx2Level& level : image->levels_) {
+                    rhi::TextureMipData mip;
+                    mip.size_ = {level.width_, level.height_};
+                    mip.pixels_ = std::span<const std::byte>(level.data_.data(),
+                                                             level.data_.size());
+                    desc.mips_.push_back(mip);
+                }
+                desc.generateMipmaps_ = false;
+            } else {
+                desc.pixels_ = std::span<const std::byte>(image->levels_[0].data_.data(),
+                                                          image->levels_[0].data_.size());
+                desc.generateMipmaps_ = true;
+            }
         }
         OW_LOG_INFO("KTX2 纹理已加载：{}（{}x{}，{} 级{}{}）", path, image->width_,
                     image->height_, image->levels_.size(),

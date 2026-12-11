@@ -13,7 +13,8 @@
 - 渲染：PBR/Toon、CSM、IBL/探针、SSR、TAA、Bloom/ACES、透明逐三角排序、实例化、
   GPU 蒙皮、cluster 剔除与 HZB、SDF GI。
 - 场景与资产：实体层级、JSON 场景、OBJ/glTF/FBX、KTX2/BC7、自动 LOD、异步加载与
-  热重载、分块流送；glTF 支持内嵌 data URI 的 buffer 与贴图。
+  热重载、分块流送；glTF 支持内嵌 data URI 的 buffer 与贴图；KTX2 未压缩 2D 保留
+  文件 mip 链。
 - 物理、动画、音频、Lua 脚本、网络同步、2D SpriteBatch（正交相机、图集、层级、
   旋转与裁剪）。
 - 编辑器示例：gizmo、多选、撤销、资源浏览器、场景存读。
@@ -23,4 +24,4 @@
 - SDK 共享库安装与 `find_package`。
 - `blank`、`first_person`、`2d` 三个模板，支持源码树外构建。
 - 插件 SDK 独立打包。
-- 125 项自动化测试。
+- 126 项自动化测试。

@@ -307,7 +307,8 @@ foreach(shader_file shaders/object.vert shaders/object.frag shaders/skinned.vert
         shaders/prefilter_cube.frag shaders/bc7_preview.frag shaders/billboard.vert
         shaders/particle.vert shaders/particle.frag shaders/taa.frag shaders/ssr.frag
         shaders/velocity.vert shaders/velocity.frag shaders/velocity_skinned.vert
-        shaders/gpu_sort.comp shaders/ray_query_test.comp shaders/sprite.vert shaders/sprite.frag)
+        shaders/gpu_sort.comp shaders/ray_query_test.comp shaders/sprite.vert shaders/sprite.frag
+        shaders/texture_lod.frag)
     get_filename_component(shader_name ${shader_file} NAME)
     set(spirv_file ${OW_SHADER_DIR}/${shader_name}.spv)
     set(shader_extra_flags "")
@@ -833,6 +834,14 @@ if(BUILD_TESTING)
     target_link_libraries(test_ktx2_gpu PRIVATE ow_engine)
     target_compile_options(test_ktx2_gpu PRIVATE ${OW_WARNINGS})
     ow_test(test_ktx2_gpu test_ktx2_gpu)
+
+    add_executable(test_ktx2_mip tests/test_ktx2_mip.cpp)
+    target_link_libraries(test_ktx2_mip PRIVATE ow_engine)
+    target_compile_options(test_ktx2_mip PRIVATE ${OW_WARNINGS})
+    target_compile_definitions(test_ktx2_mip PRIVATE
+        OW_SHADER_DIR="${OW_SHADER_DIR}"
+    )
+    ow_test(test_ktx2_mip test_ktx2_mip)
 
     add_executable(test_terrain_collision tests/test_terrain_collision.cpp)
     target_link_libraries(test_terrain_collision PRIVATE ow_engine)

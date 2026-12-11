@@ -455,7 +455,7 @@ public:
             if (!desc.pixels_.empty() && desc.pixels_.size() < expected) {
                 throw std::runtime_error("纹理像素数据长度不足");
             }
-            if (desc.pixels_.empty() && !cube_) {
+            if (desc.pixels_.empty() && desc.mips_.empty() && !cube_) {
                 throw std::runtime_error("2D 纹理必须提供像素数据（cube 可留空由渲染填充）");
             }
         }
@@ -811,6 +811,14 @@ private:
     // 逐 mip 上传（BC7 块压缩）：每级一块 staging，统一提交一次
     void uploadMips(const std::vector<TextureMipData>& mips) {
         std::vector<RawBuffer> staging(mips.size());
+        const bool compressed = format_ == VK_FORMAT_BC7_UNORM_BLOCK ||
+                                format_ == VK_FORMAT_BC7_SRGB_BLOCK;
+        const auto layerBytes = [&](Extent2D size) -> std::size_t {
+            if (compressed) {
+                return compressedLayerBytes(size);
+            }
+            return static_cast<std::size_t>(size.width_) * size.height_ * pixel_bytes_;
+        };
         try {
             const std::size_t face_count = cube_ ? 6U : 1U;
             for (std::size_t level = 0; level < mips.size(); ++level) {
@@ -819,7 +827,10 @@ private:
                                   std::max(1U, depth_ >> level))
                             : 1U;
                 const std::size_t bytes =
-                    compressedLayerBytes(mips[level].size_) * face_count * mip_depth;
+                    layerBytes(mips[level].size_) * face_count * mip_depth;
+                if (mips[level].pixels_.size() < bytes) {
+                    throw std::runtime_error("mip 像素数据长度不足");
+                }
                 staging[level] = createRawBuffer(
                     context_, bytes, VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
                     VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT |
@@ -827,7 +838,7 @@ private:
                 void* mapped = nullptr;
                 requireSuccess(vkMapMemory(context_.device(), staging[level].memory_, 0,
                                            bytes, 0, &mapped),
-                               "BC7 mip 暂存映射");
+                               "mip 暂存映射");
                 std::memcpy(mapped, mips[level].pixels_.data(), bytes);
                 vkUnmapMemory(context_.device(), staging[level].memory_);
             }
