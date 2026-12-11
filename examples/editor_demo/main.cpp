@@ -137,6 +137,35 @@ std::vector<EntityRow> flattenHierarchy(
     return rows;
 }
 
+// 收集以 root 为根的子树（深度优先，包含 root 本身）
+std::vector<ow::life::Handle<ow::scene::Entity>> collectSubtree(
+    const ow::scene::Scene& scene,
+    ow::life::Handle<ow::scene::Entity> root) {
+    std::unordered_map<std::uint32_t, std::vector<ow::life::Handle<ow::scene::Entity>>>
+        children;
+    scene.forEachEntity([&](ow::life::Handle<ow::scene::Entity> handle,
+                            const ow::scene::Entity&) {
+        const auto parent = scene.parentOf(handle);
+        if (parent.has_value()) {
+            children[parent->index].push_back(handle);
+        }
+    });
+    std::vector<ow::life::Handle<ow::scene::Entity>> result{root};
+    std::function<void(ow::life::Handle<ow::scene::Entity>)> visit =
+        [&](ow::life::Handle<ow::scene::Entity> handle) {
+            const auto it = children.find(handle.index);
+            if (it == children.end()) {
+                return;
+            }
+            for (const auto child : it->second) {
+                result.push_back(child);
+                visit(child);
+            }
+        };
+    visit(root);
+    return result;
+}
+
 constexpr const char* kScenePath = "editor_scene.json";
 
 } // namespace
@@ -168,8 +197,13 @@ int main(int argc, char** argv) {
         rows = flattenHierarchy(tree, collapsed);
         ok = ok && rows.size() == 3 && rows[0].handle_ == root && rows[1].handle_ == child &&
              rows[1].collapsed_ && rows[2].handle_ == other;
+        const auto subtree = collectSubtree(tree, root);
+        const auto child_subtree = collectSubtree(tree, child);
+        ok = ok && subtree.size() == 3 && subtree[0] == root && subtree[1] == child &&
+             subtree[2] == grandchild && child_subtree.size() == 2 &&
+             collectSubtree(tree, grandchild).size() == 1;
         if (ok) {
-            std::printf("[OK] 层级树自检：深度、折叠与可见行\n");
+            std::printf("[OK] 层级树自检：深度、折叠、可见行与子树多选\n");
             return 0;
         }
         std::printf("[FAIL] 层级树自检失败\n");
@@ -811,6 +845,19 @@ int main(int argc, char** argv) {
                     } else {
                         select_only(handle);
                     }
+                }
+                if (ImGui::BeginPopupContextItem("entity_menu")) {
+                    if (ImGui::MenuItem("选中子树")) {
+                        const auto subtree = collectSubtree(scene, handle);
+                        selection.clear();
+                        // 逆序 toggle，让根最后加入并成为主选中（gizmo/属性面板目标）
+                        for (auto it = subtree.rbegin(); it != subtree.rend(); ++it) {
+                            selection.toggle(*it);
+                        }
+                        status = std::format("选中实体 #{} 的子树（{} 个）", handle.index,
+                                             subtree.size());
+                    }
+                    ImGui::EndPopup();
                 }
                 // 拖拽设置父级：把实体列表项拖到另一项上
                 if (ImGui::BeginDragDropSource()) {
