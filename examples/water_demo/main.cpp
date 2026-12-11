@@ -15,6 +15,7 @@
 #include <ow/gfx/window.hpp>
 #include <ow/input.hpp>
 #include <ow/log.hpp>
+#include <ow/physics/world.hpp>
 #include <ow/plugin/plugin.hpp>
 #include <ow/rhi/rhi.hpp>
 #include <ow/rhi/vulkan.hpp>
@@ -148,6 +149,40 @@ int main(int argc, char** argv) {
     water.field_extent_y_ = 1.2f;
     water.iso_threshold_ = 0.55f;
 
+    // 物理世界：地面 + 池壁静态体，供角色游泳演示使用
+    ow::physics::WorldDesc world_desc{};
+    world_desc.create_ground_plane_ = true;
+    world_desc.job_threads_ = 0;
+    ow::physics::World physics_world(world_desc);
+    const auto add_static_box = [&](glm::vec3 position, glm::vec3 half_extent) {
+        ow::physics::BodyDesc desc{};
+        desc.shape_.type_ = ow::physics::ShapeType::Box;
+        desc.shape_.half_extent_ = half_extent;
+        desc.position_ = position;
+        desc.dynamic_ = false;
+        return physics_world.createBody(desc);
+    };
+    add_static_box({POOL_CENTER.x, WALL_HEIGHT * 0.5f, POOL_CENTER.z + POOL_INNER + 0.1f},
+                   {POOL_INNER + 0.2f, WALL_HEIGHT * 0.5f, 0.1f});
+    add_static_box({POOL_CENTER.x, WALL_HEIGHT * 0.5f, POOL_CENTER.z - POOL_INNER - 0.1f},
+                   {POOL_INNER + 0.2f, WALL_HEIGHT * 0.5f, 0.1f});
+    add_static_box({POOL_CENTER.x + POOL_INNER + 0.1f, WALL_HEIGHT * 0.5f, POOL_CENTER.z},
+                   {0.1f, WALL_HEIGHT * 0.5f, POOL_INNER + 0.2f});
+    add_static_box({POOL_CENTER.x - POOL_INNER - 0.1f, WALL_HEIGHT * 0.5f, POOL_CENTER.z},
+                   {0.1f, WALL_HEIGHT * 0.5f, POOL_INNER + 0.2f});
+
+    // 游泳角色：脚底位置在池底，WASD 移动、Space 上浮、Ctrl 下潜
+    ow::physics::CharacterDesc character_desc{};
+    character_desc.position_ = {POOL_CENTER.x, 0.05f, POOL_CENTER.z};
+    const std::unique_ptr<ow::physics::Character> character =
+        physics_world.createCharacter(character_desc);
+    const auto swimmer_entity = scene.createEntity();
+    {
+        auto* swimmer = scene.getEntity(swimmer_entity);
+        swimmer->transform().scale_ = {0.5f, 1.2f, 0.5f};
+        swimmer->add<ow::gfx::MeshComponent>(cube_mesh, stone_material, "cube", "swimmer");
+    }
+
     ow::gfx::Renderer renderer(*device, OW_SHADER_DIR);
     renderer.setSunDirection(glm::normalize(glm::vec3{-0.3f, 0.85f, 0.45f}));
     renderer.setSunColor({1.0f, 0.96f, 0.9f}, 1.25f);
@@ -161,6 +196,7 @@ int main(int argc, char** argv) {
     plugin_context.device = device.get();
     plugin_context.renderer = &renderer;
     plugin_context.input = &input;
+    plugin_context.physics = &physics_world;
     ow::plugin::PluginHost plugins(plugin_context);
     plugins.start();
 
@@ -189,6 +225,46 @@ int main(int argc, char** argv) {
         delta_seconds = std::clamp(delta_seconds, 0.0f, 0.1f);
 
         plugins.update(delta_seconds);
+
+        // 角色游泳：胸腔在水下时关闭重力并允许垂直移动，出水后恢复重力
+        if (character != nullptr) {
+            const glm::vec3 chest = character->position() + glm::vec3(0.0f, 0.9f, 0.0f);
+            const bool swimming = water_plugin::isUnderwater(water, chest, 0.25f);
+            character->setGravityScale(swimming ? 0.0f : 1.0f);
+            glm::vec3 move{0.0f};
+            if (input.keyDown(ow::input::Key::W)) {
+                move.z -= 1.0f;
+            }
+            if (input.keyDown(ow::input::Key::S)) {
+                move.z += 1.0f;
+            }
+            if (input.keyDown(ow::input::Key::A)) {
+                move.x -= 1.0f;
+            }
+            if (input.keyDown(ow::input::Key::D)) {
+                move.x += 1.0f;
+            }
+            if (glm::length(move) > 0.0f) {
+                move = glm::normalize(move) * 2.0f;
+            }
+            character->setVelocity(move);
+            if (swimming) {
+                float vertical = 0.15f;
+                if (input.keyDown(ow::input::Key::Space)) {
+                    vertical = 1.8f;
+                } else if (input.keyDown(ow::input::Key::LeftCtrl)) {
+                    vertical = -1.5f;
+                }
+                character->setVerticalVelocity(vertical);
+            } else if (input.keyPressed(ow::input::Key::Space)) {
+                character->requestJump(4.0f);
+            }
+            character->update(delta_seconds);
+            if (auto* swimmer = scene.getEntity(swimmer_entity)) {
+                swimmer->transform().position_ =
+                    character->position() + glm::vec3(0.0f, 0.6f, 0.0f);
+            }
+        }
 
         // 演示用扰动：每 0.6 秒在池心水面最高处向下压一下，制造涟漪
         ripple_timer += delta_seconds;

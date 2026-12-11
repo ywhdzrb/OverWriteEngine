@@ -64,7 +64,7 @@
   （不参与刚体间碰撞响应）
 - 水体：纯 CPU SPH/PBF（1000 粒子级），与动态刚体有浮力/阻尼/入水扰动；
   `Character` 提供 `setGravityScale`/`setVerticalVelocity`，配合 `Water::isUnderwater`
-  可在应用层实现游泳/浮力；water_demo 未接入角色；
+  可在应用层实现游泳/浮力；water_demo 已接入角色（WASD 移动、Space 上浮、Ctrl 下潜）；
   水面网格每 2 个固定子步重建一次；Water 组件参数参与场景序列化（粒子不保存，
   加载后由调用方 `resetParticles`/`initializeWater` 重建）
 - 纹理：默认 2K 上限 + CPU box 降采样（sRGB 在线性空间平均）；BC7 已接入
