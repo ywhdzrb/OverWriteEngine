@@ -199,7 +199,7 @@ if (device.beginFrame()) {
 
 - [架构总览](../architecture.md)：模块边界、一帧数据流、关键契约
 - [示例与性能](../examples.md)：示例程序、操作键位、基准数据
-- [2D 与 UI 路线图](../roadmap.md)：2D-A 已实现，UI 阶段计划
+- [2D 与 UI 路线图](../roadmap.md)：2D-A/UI-A/2D-B 已实现，剩余阶段计划
 - [发行路线图](../shipping_roadmap.md)：外部开发者发行闭环
 - [已知边界](../limitations.md)：当前实现的限制
 - [插件系统](../plugin_system.md)：插件的接入方式与生命周期
