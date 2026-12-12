@@ -279,7 +279,10 @@ glm::vec2 drawText(SpriteBatch& batch, Font& font, std::string_view text,
             sprite.size_ = size;
             sprite.anchor_ = glm::vec2(0.5f);
             sprite.color_ = color;
-            sprite.uv_ = glyph_info->uv_;
+            // 精灵 UV 约定：uv.xy = 精灵左下角，uv.zw = 右上角；stb 字形的
+            // uv 是(y 向下)左上/右下，这里交换 v 让文字正立
+            sprite.uv_ = glm::vec4(glyph_info->uv_.x, glyph_info->uv_.w,
+                                   glyph_info->uv_.z, glyph_info->uv_.y);
             batch.draw(sprite, font.atlas());
         }
         pen.x += advance;
