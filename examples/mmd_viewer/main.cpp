@@ -224,7 +224,12 @@ int main(int argc, char** argv) {
         material->double_sided_ = part.material_.double_sided_;
         material->specular_ =
             std::clamp(pmx.materials_[i].specular_strength_, 0.0f, 1.0f) * 0.35f;
-        material->rim_ = 0.15f;
+        // MMD 描边宽度是模型单位（常见 1.0），按缩放换算到世界单位；
+        // 关闭 Toon 边缘光，MMD 风格只有几何描边
+        material->rim_ = 0.0f;
+        // 屏幕高度比例（与距离无关）：MMD edge size 1.0 ≈ 2.5px @1080p
+        material->outline_width_ =
+            std::clamp(pmx.materials_[i].edge_size_ * 0.0025f, 0.0005f, 0.01f);
         if (part.material_.alpha_blend_) {
             material->alpha_ = std::min(material->alpha_, 0.999f);
         }
@@ -262,11 +267,13 @@ int main(int argc, char** argv) {
     }
 
     ow::gfx::Camera camera;
-    camera.setPerspective(45.0f, 0.1f, 100.0f);
+    camera.bindToWindow(window);  // 宽高比跟随窗口，避免拉伸模型比例
+    // 长焦 + 远距离：MMD 默认视角接近正交，广角近距离会把腿拉长
+    camera.setPerspective(30.0f, 0.1f, 100.0f);
     float yaw = 0.0f;
-    float pitch = 0.22f;
-    float distance = 3.2f;
-    const glm::vec3 target{0.0f, 0.9f, 0.0f};
+    float pitch = 0.12f;
+    float distance = 5.0f;
+    const glm::vec3 target{0.0f, 0.85f, 0.0f};
 
     ow::gfx::Renderer renderer(*device, OW_SHADER_DIR);
     renderer.setSunColor({1.0f, 0.98f, 0.95f}, 1.15f);

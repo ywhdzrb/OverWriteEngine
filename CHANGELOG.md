@@ -42,6 +42,10 @@
   形态键滑条、轨道相机。
 - 蒙皮：关节容量从 256 提升到 1360 骨骼（矩阵按 3x4 压缩上传，64KB UBO 槽），
   蒙皮 Toon 使用独立 toon.frag 管线（修复 Toon 材质被地形 splat 分支误判发白）。
+- 渲染：Toon 几何描边改为屏幕空间固定宽度（`Material::outline_width_`，
+  屏幕高度比例，默认 0.004 ≈ 1080p 4px），不再随相机距离近粗远细。
+- 示例：MMD 查看器相机绑定窗口宽高比（窗口拉伸不再改变模型比例），
+  描边宽度按 PMX 材质的 edge size 映射。
 - 渲染：虚拟几何簇级简化索引（`buildMeshClusters` 可选 `lod_indices`，
   meshoptimizer 逐簇生成；`Renderer::setClusterLodDistance` 在 CPU 逐簇与
   GPU compute 剔除路径都按相机距离切换，GPU 路径使用 mesh 索引 + LOD 索引

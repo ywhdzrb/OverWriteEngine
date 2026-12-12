@@ -1014,7 +1014,7 @@ RendererStats Renderer::render(rhi::CommandList& commands, rhi::Extent2D extent,
                     *instance_buffers_[device_.frameSlot()],
                     group.start_ * static_cast<std::uint32_t>(sizeof(InstanceTransform)));
                 PushConstants push = makePushConstants(*first.material_, glm::mat4(1.0f));
-                push.params2_.z = 0.04f;
+                push.params2_.z = first.material_->outline_width_;
                 commands.pushConstants(&push, static_cast<std::uint32_t>(sizeof(push)));
                 commands.drawIndexedInstanced(first.mesh_->indexCount(),
                                               static_cast<std::uint32_t>(group.items_.size()));
@@ -1040,7 +1040,7 @@ RendererStats Renderer::render(rhi::CommandList& commands, rhi::Extent2D extent,
                 outline_bound = true;
             }
             PushConstants push = makePushConstants(*item.material_, item.model_);
-            push.params2_.z = 0.04f;  // 世界单位描边宽度
+            push.params2_.z = item.material_->outline_width_;  // 世界单位描边宽度
             commands.pushConstants(&push, static_cast<std::uint32_t>(sizeof(push)));
             commands.bindVertexBuffer(item.mesh_->vertexBuffer());
             commands.bindIndexBuffer(item.mesh_->indexBuffer());
@@ -1107,7 +1107,7 @@ RendererStats Renderer::render(rhi::CommandList& commands, rhi::Extent2D extent,
                 transparent_outline_bound = true;
             }
             PushConstants push = makePushConstants(*item.material_, item.model_);
-            push.params2_.z = 0.04f;
+            push.params2_.z = item.material_->outline_width_;
             commands.pushConstants(&push, static_cast<std::uint32_t>(sizeof(push)));
             commands.bindVertexBuffer(item.mesh_->vertexBuffer());
             commands.bindIndexBuffer(item.mesh_->indexBuffer());
@@ -2493,7 +2493,7 @@ void Renderer::drawSkinnedItems(rhi::CommandList& commands, RendererStats& stats
             commands.bindJointBuffer(*skinned_joint_buffers_[device_.frameSlot()],
                                      item.slot_ * kJointSlotBytes);
             PushConstants push = makePushConstants(material, item.model_);
-            push.params2_.z = 0.04f;  // 世界单位描边宽度
+            push.params2_.z = material.outline_width_;  // 世界单位描边宽度
             commands.pushConstants(&push, static_cast<std::uint32_t>(sizeof(push)));
             commands.drawIndexed(item.component_->mesh_->indexCount());
             ++stats.draw_calls_;

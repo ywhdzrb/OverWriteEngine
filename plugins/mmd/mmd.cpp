@@ -401,8 +401,8 @@ PmxModel parsePmx(std::span<const std::byte> bytes) {
         material.ambient_ = reader.vec3();
         const std::uint8_t draw_flags = reader.u8();
         material.double_sided_ = (draw_flags & 0x01U) != 0;
-        reader.vec4();  // 边缘颜色
-        reader.f32();   // 边缘尺寸
+        material.edge_color_ = reader.vec4();
+        material.edge_size_ = reader.f32();
         const std::int32_t texture_index = readIndex(reader, texture_index_size);
         material.texture_index_ =
             texture_index >= 0 ? static_cast<std::uint32_t>(texture_index) : 0xFFFFFFFFu;

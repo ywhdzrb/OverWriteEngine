@@ -54,6 +54,9 @@ struct PmxMaterial {
     float specular_strength_ = 0.0f;
     glm::vec3 ambient_{0.0f};
     bool double_sided_ = false;
+    // MMD 描边（edge）：颜色与模型单位下的宽度（常见 1.0）
+    glm::vec4 edge_color_{0.0f, 0.0f, 0.0f, 1.0f};
+    float edge_size_ = 1.0f;
     // 纹理索引（texture_paths_ 下标）；0xFFFFFFFF = 无纹理
     std::uint32_t texture_index_ = 0xFFFFFFFFu;
     std::uint32_t sphere_texture_index_ = 0xFFFFFFFFu;

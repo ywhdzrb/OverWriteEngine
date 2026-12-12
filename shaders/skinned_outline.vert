@@ -2,7 +2,7 @@
 
 // 蒙皮 Toon 描边：复用 skinned.vert 的 4 骨骼加权蒙皮，沿蒙皮后法线
 // （模型矩阵逆转置 × 蒙皮矩阵线性部分）挤出深色外壳。
-// 挤出宽度在 push constant params2.z（世界单位）。
+// 宽度在 push constant params2.z（屏幕高度比例），与相机距离无关。
 
 layout(location = 0) in vec3 in_position;
 layout(location = 1) in vec3 in_normal;
@@ -42,7 +42,7 @@ layout(push_constant) uniform PushConstants {
     vec4 base_color;
     vec4 params0;
     vec4 params1;
-    vec4 params2;  // z = 描边宽度（世界单位）
+    vec4 params2;  // z = 描边宽度（屏幕高度比例）
 } pc;
 
 void main() {
@@ -51,8 +51,14 @@ void main() {
                     + in_weights.z * jointMatrix(int(in_joints.z))
                     + in_weights.w * jointMatrix(int(in_joints.w));
 
-    vec4 world = pc.model * skin * vec4(in_position, 1.0);
+    const vec4 world = pc.model * skin * vec4(in_position, 1.0);
     const mat3 normal_matrix = transpose(inverse(mat3(pc.model))) * mat3(skin);
-    world.xyz += normalize(normal_matrix * in_normal) * pc.params2.z;
-    gl_Position = frame.view_projection * world;
+    const vec3 world_normal = normalize(normal_matrix * in_normal);
+    vec4 clip = frame.view_projection * world;
+    const vec4 clip_normal = frame.view_projection * vec4(world_normal, 0.0);
+    vec2 dir = clip_normal.xy;
+    const float len = length(dir);
+    dir = len > 1e-5 ? dir / len : normalize(clip.xy + vec2(1e-5));
+    clip.xy += dir * pc.params2.z * clip.w;
+    gl_Position = clip;
 }

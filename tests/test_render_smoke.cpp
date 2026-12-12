@@ -494,6 +494,8 @@ int main() {
             const auto toon_material = std::make_shared<ow::gfx::Material>();
             toon_material->shading_ = ow::gfx::ShadingModel::Toon;
             toon_material->base_color_ = glm::vec3(0.9f, 0.9f, 0.9f);
+            // 描边宽度是屏幕高度比例：256px 分辨率下 0.012 约 3px，保证可采样
+            toon_material->outline_width_ = 0.012f;
             ow::scene::Scene toon_scene;
             {
                 const auto handle = toon_scene.createEntity();
@@ -552,6 +554,8 @@ int main() {
             const auto instanced_toon_material = std::make_shared<ow::gfx::Material>();
             instanced_toon_material->shading_ = ow::gfx::ShadingModel::Toon;
             instanced_toon_material->base_color_ = glm::vec3(0.9f, 0.9f, 0.9f);
+            // 描边宽度是屏幕高度比例：256px 分辨率下 0.012 约 3px，保证可采样
+            instanced_toon_material->outline_width_ = 0.012f;
             ow::scene::Scene instanced_toon_scene;
             for (int i = 0; i < 4; ++i) {
                 const auto handle = instanced_toon_scene.createEntity();

@@ -70,6 +70,9 @@ struct Material {
     // NPR（Toon）
     float rim_ = 0.6f;        // 边缘光强度
     float toon_steps_ = 3.0f;  // 光照色阶数量
+    // 几何描边宽度（屏幕高度比例，与相机距离无关；1080p 下 0.004 ≈ 4px）。
+    // MMD 的 edge size 可映射到这里。
+    float outline_width_ = 0.004f;
 
     [[nodiscard]] bool transparent() const noexcept {
         return alpha_ < 0.999f;
