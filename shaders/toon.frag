@@ -1,7 +1,9 @@
 #version 450
 
-// NPR（Toon）片段着色器：光照色阶量化 + 阈值高光 + 边缘光。
+// NPR（Toon）片段着色器：光照色阶量化 + 阈值高光 + 边缘光 + 距离雾。
 // 输出线性颜色，交换链 sRGB 编码。
+// 约定：params1.w（色阶数）< 0.5 时按"无光照"材质处理（眼睛/口内/脸部辅助），
+// 直接输出 albedo × base_color + 自发光，不参与色阶与阴影，避免五官被切碎。
 
 layout(location = 0) in vec3 in_world_position;
 layout(location = 1) in vec3 in_normal;
@@ -17,6 +19,16 @@ layout(set = 0, binding = 0) uniform FrameUniforms {
     mat4 light_view_projection[4];  // 每级联光源投影（已含图集象限映射）
     vec4 shadow_params;  // x = 启用, y = bias, z = 1/图集尺寸, w = 级联数
     vec4 cascade_splits;  // 各联末端距离（世界单位）
+    vec4 sdf_bounds_min;
+    vec4 sdf_bounds_size;
+    vec4 gi_params;
+    vec4 world_gi_bounds_min;
+    vec4 world_gi_bounds_size;
+    vec4 point_light_count;
+    vec4 point_lights[64];
+    vec4 environment_params;
+    vec4 fog_color;   // rgb = 雾色（线性）
+    vec4 fog_params;  // x = 密度, y = 基准高度, z = 高度衰减, w = 起始距离
 } frame;
 
 layout(set = 1, binding = 0) uniform sampler2D albedo_texture;
@@ -29,16 +41,24 @@ layout(push_constant) uniform PushConstants {
     mat4 model;
     vec4 base_color;
     vec4 params0;  // x = 高光强度，zw = 贴图平铺倍数
-    vec4 params1;  // z = 边缘光强度，w = 色阶数
+    vec4 params1;  // z = 边缘光强度，w = 色阶数（< 0.5 = 无光照）
     vec4 params2;  // x = alpha cutoff（0 = 关闭）
 } pc;
 
 layout(location = 0) out vec4 out_color;
 
-
 vec2 directionToEquirectUV(vec3 direction) {
     return vec2(atan(direction.z, direction.x) * 0.15915494309 + 0.5,
                 acos(clamp(direction.y, -1.0, 1.0)) * 0.31830988618);
+}
+
+// 距离雾：按相机距离与高度衰减做空气透视（密度为 0 时恒等）。
+vec3 applyDistanceFog(vec3 color, vec3 world_position) {
+    const float height = max(world_position.y - frame.fog_params.y, 0.0);
+    const float density = frame.fog_params.x * exp(-height * frame.fog_params.z);
+    const float distance =
+        max(length(world_position - frame.camera_position.xyz) - frame.fog_params.w, 0.0);
+    return mix(color, frame.fog_color.rgb, 1.0 - exp(-distance * density));
 }
 
 float shadowFactor(vec3 world_position, vec3 normal) {
@@ -110,8 +130,6 @@ float shadowFactor(vec3 world_position, vec3 normal) {
 }
 
 // 8x8 Bayer 屏幕空间抖动（LOD 过渡互补丢弃用）。
-// 选有序抖动而非蓝噪声纹理：零资产依赖、结果确定可测；8x8 提供 64 级覆盖，
-// 无 TAA 时图案比 4x4 更细。若后续引入 TAA/时空蓝噪声可替换此函数。
 float bayer8x8(vec2 position) {
     const float matrix[64] = float[64](
         0.0, 32.0, 8.0, 40.0, 2.0, 34.0, 10.0, 42.0,
@@ -146,6 +164,18 @@ void main() {
     }
     vec3 albedo = texel.rgb * pc.base_color.rgb * in_color;
 
+    // 自发光：直接叠加，不受光照/阴影影响（黑纹理 = 无自发光）
+    const vec3 emissive = texture(emissive_texture, in_uv * pc.params0.zw).rgb *
+                          texture(emissive_factor_texture, vec2(0.5)).rgb;
+
+    // 无光照材质：脸部辅助/眼睛/口内等，用 albedo 平铺 + 自发光
+    if (pc.params1.w < 0.5) {
+        const vec3 flat_color = albedo * (0.86 + 0.14 * frame.ambient_color.rgb) + emissive;
+        out_color = vec4(applyDistanceFog(flat_color, in_world_position),
+                         texel.a * pc.base_color.a);
+        return;
+    }
+
     vec3 normal = normalize(in_normal);
     vec3 light_dir = normalize(frame.sun_direction.xyz);
     vec3 view_dir = normalize(frame.camera_position.xyz - in_world_position);
@@ -171,8 +201,30 @@ void main() {
     float shadow = shadowFactor(in_world_position, normalize(in_normal));
     vec3 color = ambient + (diffuse + sun * specular) * shadow +
                  mix(albedo, vec3(1.0), 0.5) * rim;
-    // 自发光：直接叠加，不受光照/阴影影响（黑纹理 = 无自发光）
-    const vec3 emissive = texture(emissive_texture, in_uv * pc.params0.zw).rgb *
-                          texture(emissive_factor_texture, vec2(0.5)).rgb;
-    out_color = vec4(color + emissive, texel.a * pc.base_color.a);
+
+    // 点光：暖灯 / 星屑光。二次元风格下同样做色阶量化，避免写实渐变糊掉块面
+    for (int index = 0; index < 16; ++index) {
+        if (index >= int(frame.point_light_count.x)) {
+            break;
+        }
+        const vec4 position_radius = frame.point_lights[index * 4];
+        const vec4 color_intensity = frame.point_lights[index * 4 + 1];
+        const vec3 to_light = position_radius.xyz - in_world_position;
+        const float dist = length(to_light);
+        if (dist >= position_radius.w) {
+            continue;
+        }
+        const vec3 local_dir = to_light / max(dist, 1e-4);
+        const float local_ndotl = max(dot(normal, local_dir), 0.0);
+        if (local_ndotl <= 0.0) {
+            continue;
+        }
+        float attenuation = clamp(1.0 - dist / position_radius.w, 0.0, 1.0);
+        attenuation *= attenuation;
+        const float local_band = floor(local_ndotl * steps + 0.5) / steps;
+        color += albedo * color_intensity.rgb * color_intensity.w * attenuation *
+                 local_band;
+    }
+    out_color = vec4(applyDistanceFog(color + emissive, in_world_position),
+                     texel.a * pc.base_color.a);
 }
