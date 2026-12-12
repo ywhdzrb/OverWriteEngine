@@ -3,6 +3,15 @@
 版本遵循语义化版本。`0.1.x` 不承诺 API/ABI 稳定，升级前阅读
 [docs/migration](docs/migration/README.md)。
 
+## [未发布]
+
+- 后处理：`PostProcess` 增加二次元向调色（Uchimura/GT tonemap + 保色相混合、前段对比/饱和、
+  暗部/高光染色、色差、dither、暗角强度可调），并提供 `compositeTo(RenderTarget&)`
+  离屏合成，用于截图/photo mode；旧参数默认值保持原观感。
+- NPR：`toon.frag` 增加距离雾、`toon_steps_ < 0.5` 的 unlit 分支（眼睛/口内/脸部辅助）与点光；
+  `toon_outline.frag` 描边颜色改为暖棕。
+- UI：修正 `Font::drawText` 字形 V 朝向（精灵 UV 约定与 stb 字形行序相反，之前文字上下颠倒）。
+
 ## [0.1.0] - 2026-12-11
 
 首个公开版本。

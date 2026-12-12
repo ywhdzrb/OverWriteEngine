@@ -106,9 +106,16 @@ void PostProcess::createPipelines(std::string_view shader_dir) {
     composite_desc.depthWrite_ = false;
     composite_desc.cullBack_ = false;
     composite_desc.texture_ = true;
-    composite_desc.pushConstantSize_ = 32U;  // params + white_balance
+    composite_desc.pushConstantSize_ = 112U;  // 7 个 vec4：调色/tone/highlight/CA
     composite_desc.pushConstantsToFragment_ = true;
     composite_pipeline_ = device_.createPipeline(composite_desc);
+
+    // 截图/photo mode 用的合成分支：同一套着色器，输出与交换链同格式的离屏目标，
+    // 这样 UI（SpriteBatch 默认跟随交换链格式）也能画进同一张截图。
+    rhi::PipelineDesc capture_desc = composite_desc;
+    capture_desc.color_format_ = device_.swapchainFormat();
+    capture_desc.sample_count_ = 1;
+    composite_capture_pipeline_ = device_.createPipeline(capture_desc);
 }
 
 void PostProcess::prepare(rhi::CommandList& commands, rhi::Texture& scene_color) {
@@ -182,19 +189,50 @@ void PostProcess::setWhiteBalanceTemperature(float kelvin) {
     white_balance_ = gains;
 }
 
+void PostProcess::pushCompositeConstants(rhi::CommandList& commands) const {
+    const struct {
+        float params[4];         // x = Bloom 强度, y = 曝光档数, z = 饱和度, w = 对比度
+        float white_balance[4];  // rgb = 白平衡增益, w = 暗角强度
+        float grade[4];          // x = lift, y = gain, z = 颗粒强度, w = 时间
+        float tint[4];           // rgb = 暗部染色, w = 强度
+        float tone[4];           // x = hue-safe k, y = tonemap 前对比, z = 前饱和, w = dither
+        float highlight[4];      // rgb = 高光染色, w = 强度
+        float ca[4];             // x = 径向色差强度, 其余保留
+    } push{
+        {bloom_strength_, exposure_, saturation_, contrast_},
+        {white_balance_.r, white_balance_.g, white_balance_.b, vignette_},
+        {lift_, gain_, grain_, grade_time_},
+        {shadow_tint_.r, shadow_tint_.g, shadow_tint_.b, shadow_tint_strength_},
+        {tonemap_hue_safe_, pre_contrast_, pre_saturation_, dither_},
+        {highlight_tint_.r, highlight_tint_.g, highlight_tint_.b,
+         highlight_tint_strength_},
+        {chromatic_aberration_, 0.0f, 0.0f, 0.0f},
+    };
+    commands.pushConstants(&push, 112);
+}
+
 void PostProcess::composite(rhi::CommandList& commands, rhi::Texture& scene_color) {
     commands.bindPipeline(*composite_pipeline_);
     commands.bindTexture(scene_color, rhi::TextureSlot::Albedo);
     commands.bindTexture(*bloom_a_, rhi::TextureSlot::Normal);  // set2 = Bloom
-    const struct {
-        float params[4];
-        float white_balance[4];
-    } push{
-        {bloom_strength_, exposure_, 0.0f, 0.0f},
-        {white_balance_.r, white_balance_.g, white_balance_.b, 1.0f},
-    };
-    commands.pushConstants(&push, 32);
+    pushCompositeConstants(commands);
     commands.draw(3);
+}
+
+void PostProcess::compositeTo(rhi::CommandList& commands, rhi::Texture& scene_color,
+                              rhi::RenderTarget& target) {
+    std::array<rhi::RenderTarget*, 1> targets{&target};
+    rhi::RenderPassDesc pass{};
+    pass.color_targets_ = targets;
+    pass.clear_color_enabled_ = true;
+    pass.clear_color_ = {.red_ = 0.0f, .green_ = 0.0f, .blue_ = 0.0f, .alpha_ = 1.0f};
+    commands.beginPass(pass);
+    commands.bindPipeline(*composite_capture_pipeline_);
+    commands.bindTexture(scene_color, rhi::TextureSlot::Albedo);
+    commands.bindTexture(*bloom_a_, rhi::TextureSlot::Normal);
+    pushCompositeConstants(commands);
+    commands.draw(3);
+    commands.endPass();
 }
 
 } // namespace ow::gfx
