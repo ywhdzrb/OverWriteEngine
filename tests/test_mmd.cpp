@@ -99,6 +99,8 @@ std::vector<std::byte> makePmx() {
     writer.u8(2);  // 形态键索引 16 位
     writer.u8(4);  // 刚体索引 32 位
     writePmxString(writer, "test");
+    writePmxString(writer, "test_en");
+    writePmxString(writer, "");
     writePmxString(writer, "");
 
     writer.i32(4);
@@ -145,27 +147,29 @@ std::vector<std::byte> makePmx() {
     writer.i32(-1);                       // 球面纹理
     writer.u8(0);                         // 球面模式
     writer.u8(1);                         // 内置 toon
-    writer.f32(0.0f);                     // toon 编号
+    writer.u8(0);                         // toon 编号（1 字节）
     writePmxString(writer, "");           // 备注
     writer.i32(6);                        // 面数量（索引数）
 
     writer.i32(2);
-    // bone 0: root
+    // bone 0: root，flags bit0 = tail 是骨骼索引
     writePmxString(writer, "root");
     writePmxString(writer, "");
     writer.vec3(0.0f, 0.0f, 0.0f);
     writer.i16(-1);
     writer.i32(0);
-    writer.u16(0x0002);  // 可旋转
-    writer.vec3(0.0f, 1.0f, 0.0f);
-    // bone 1: child，父为 root
+    writer.u16(0x0003);  // tail 索引 + 可旋转
+    writer.u16(1);       // tail 骨骼 = child
+    // bone 1: child，父为 root，0x0100 付与（父索引 + 比例）
     writePmxString(writer, "child");
     writePmxString(writer, "");
     writer.vec3(0.0f, 2.0f, 0.0f);
     writer.i16(0);
     writer.i32(0);
-    writer.u16(0x0002);
+    writer.u16(0x0102);  // 付与 + 可旋转
     writer.vec3(0.0f, 1.0f, 0.0f);
+    writer.i16(0);       // 付与父
+    writer.f32(1.0f);    // 付与比例
 
     writer.i32(1);
     writePmxString(writer, "smile");

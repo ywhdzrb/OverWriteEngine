@@ -38,6 +38,10 @@
   VMD 2.0 骨骼/形态键轨道解析，转换为 `gfx::SkeletalModel`、
   `anim::AnimationClip`、`anim::MorphClip`；左手系镜像、骨架拓扑排序、
   BDEF1/2/4/QDEF/SDEF 权重。
+- 示例：`ow_mmd_viewer` 查看 PMX 模型（可选 VMD 动作）：Toon 渲染、纹理加载、
+  形态键滑条、轨道相机。
+- 蒙皮：关节容量从 256 提升到 1360 骨骼（矩阵按 3x4 压缩上传，64KB UBO 槽），
+  蒙皮 Toon 使用独立 toon.frag 管线（修复 Toon 材质被地形 splat 分支误判发白）。
 - 渲染：虚拟几何簇级简化索引（`buildMeshClusters` 可选 `lod_indices`，
   meshoptimizer 逐簇生成；`Renderer::setClusterLodDistance` 在 CPU 逐簇与
   GPU compute 剔除路径都按相机距离切换，GPU 路径使用 mesh 索引 + LOD 索引

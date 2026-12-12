@@ -44,6 +44,19 @@ std::vector<std::byte> readBinaryFile(const std::string& path) {
     return buffer;
 }
 
+// 蒙皮矩阵 4x4 → 3x4 压缩（48B/骨骼）：丢弃恒定的最后一行，
+// 上传后 shader 用三个 vec4 行重组 mat4。这样 64KB 关节槽能放 1365 骨骼。
+void packJointMatrices(std::span<const glm::mat4> matrices,
+                       std::vector<glm::vec4>& out) {
+    out.resize(matrices.size() * 3U);
+    for (std::size_t i = 0; i < matrices.size(); ++i) {
+        const glm::mat4& m = matrices[i];
+        out[i * 3U + 0U] = glm::vec4(m[0][0], m[1][0], m[2][0], m[3][0]);
+        out[i * 3U + 1U] = glm::vec4(m[0][1], m[1][1], m[2][1], m[3][1]);
+        out[i * 3U + 2U] = glm::vec4(m[0][2], m[1][2], m[2][2], m[3][2]);
+    }
+}
+
 } // namespace
 
 namespace {
@@ -1501,8 +1514,9 @@ void Renderer::renderVelocity(rhi::CommandList& commands, rhi::RenderTarget& tar
             if (!anim::computeSkinningMatrices(skeleton, *pose, joint_scratch_)) {
                 return;
             }
+            packJointMatrices(joint_scratch_, joint_upload_);
             skinned_joint_buffers_[device_.frameSlot()]->updateRange(
-                std::as_bytes(std::span(joint_scratch_)), skinned_slot * kJointSlotBytes);
+                std::as_bytes(std::span(joint_upload_)), skinned_slot * kJointSlotBytes);
             const glm::mat4 model = scene.worldMatrix(handle);
             const std::uint64_t key =
                 (static_cast<std::uint64_t>(handle.generation) << 32U) |
@@ -2443,8 +2457,9 @@ bool Renderer::prepareSkinnedSlot(const SkinnedDrawItem& item, std::uint32_t slo
         return false;
     }
     offset = slot * kJointSlotBytes;
+    packJointMatrices(joint_scratch_, joint_upload_);
     skinned_joint_buffers_[device_.frameSlot()]->updateRange(
-        std::as_bytes(std::span(joint_scratch_)), offset);
+        std::as_bytes(std::span(joint_upload_)), offset);
     return true;
 }
 
@@ -2545,19 +2560,27 @@ void Renderer::drawSkinnedItems(rhi::CommandList& commands, RendererStats& stats
     bool bound_double_sided = false;
     bool bound_instanced = false;
     bool bound_pbr = false;
+    bool bound_toon = false;
     for (std::size_t group_index = 0; group_index < groups.size(); ++group_index) {
         const Group& group = groups[group_index];
         const Material& material = *group.material_;
         const bool double_sided = material.double_sided_;
         const bool instantiate = instancing_enabled_ && group.items_.size() >= 2;
         const bool pbr = material.shading_ == ShadingModel::Pbr;
+        const bool toon = material.shading_ == ShadingModel::Toon;
         if (!pipeline_bound || double_sided != bound_double_sided ||
-            instantiate != bound_instanced || pbr != bound_pbr) {
+            instantiate != bound_instanced || pbr != bound_pbr || toon != bound_toon) {
             if (instantiate) {
-                commands.bindPipeline(double_sided ? *skinned_instanced_double_
-                                                   : *skinned_instanced_);
+                commands.bindPipeline(toon ? (double_sided
+                                                  ? *skinned_instanced_toon_double_
+                                                  : *skinned_instanced_toon_)
+                                           : (double_sided ? *skinned_instanced_double_
+                                                           : *skinned_instanced_));
             } else if (pbr) {
                 commands.bindPipeline(double_sided ? *skinned_pbr_double_ : *skinned_pbr_);
+            } else if (toon) {
+                commands.bindPipeline(double_sided ? *skinned_toon_double_
+                                                   : *skinned_toon_);
             } else {
                 commands.bindPipeline(double_sided ? *skinned_pipeline_double_
                                                    : *skinned_pipeline_);
@@ -2566,6 +2589,7 @@ void Renderer::drawSkinnedItems(rhi::CommandList& commands, RendererStats& stats
             bound_double_sided = double_sided;
             bound_instanced = instantiate;
             bound_pbr = pbr;
+            bound_toon = toon;
         }
         commands.bindUniformBuffer(*frame_uniforms_[device_.frameSlot()]);
         commands.bindVertexBuffer(group.mesh_->vertexBuffer());
@@ -2643,8 +2667,13 @@ void Renderer::drawTransparentSkinnedItem(rhi::CommandList& commands,
     const Material& material = item.component_->material_ != nullptr
                                    ? *item.component_->material_
                                    : default_material_;
-    commands.bindPipeline(material.double_sided_ ? *skinned_transparent_
-                                                 : *skinned_transparent_culled_);
+    if (material.shading_ == ShadingModel::Toon) {
+        commands.bindPipeline(material.double_sided_ ? *skinned_toon_transparent_
+                                                     : *skinned_toon_transparent_culled_);
+    } else {
+        commands.bindPipeline(material.double_sided_ ? *skinned_transparent_
+                                                     : *skinned_transparent_culled_);
+    }
     commands.bindUniformBuffer(*frame_uniforms_[device_.frameSlot()]);
     commands.bindVertexBuffer(item.component_->mesh_->vertexBuffer());
     commands.bindIndexBuffer(item.component_->mesh_->indexBuffer());
@@ -2720,6 +2749,7 @@ struct ShadowPushConstants {
     glm::mat4 model_;
 };
 static_assert(sizeof(ShadowPushConstants) == 128, "阴影推送常量必须为 128 字节");
+
 } // namespace
 
 void Renderer::drawClusterItems(rhi::CommandList& commands, const Frustum& view_frustum,
@@ -3285,6 +3315,12 @@ void Renderer::reloadShaders(std::string_view shader_dir) {
     auto old_skinned_transparent = std::move(skinned_transparent_);
     auto old_skinned_transparent_culled = std::move(skinned_transparent_culled_);
     auto old_skinned_shadow = std::move(skinned_shadow_pipeline_);
+    auto old_skinned_toon = std::move(skinned_toon_);
+    auto old_skinned_toon_double = std::move(skinned_toon_double_);
+    auto old_skinned_toon_transparent = std::move(skinned_toon_transparent_);
+    auto old_skinned_toon_transparent_culled = std::move(skinned_toon_transparent_culled_);
+    auto old_skinned_instanced_toon = std::move(skinned_instanced_toon_);
+    auto old_skinned_instanced_toon_double = std::move(skinned_instanced_toon_double_);
     auto old_shadow = std::move(shadow_pipeline_);
     auto old_shadow_instanced = std::move(shadow_instanced_pipeline_);
     auto old_sky = std::move(sky_pipeline_);
@@ -3302,6 +3338,12 @@ void Renderer::reloadShaders(std::string_view shader_dir) {
         skinned_transparent_ = std::move(old_skinned_transparent);
         skinned_transparent_culled_ = std::move(old_skinned_transparent_culled);
         skinned_shadow_pipeline_ = std::move(old_skinned_shadow);
+        skinned_toon_ = std::move(old_skinned_toon);
+        skinned_toon_double_ = std::move(old_skinned_toon_double);
+        skinned_toon_transparent_ = std::move(old_skinned_toon_transparent);
+        skinned_toon_transparent_culled_ = std::move(old_skinned_toon_transparent_culled);
+        skinned_instanced_toon_ = std::move(old_skinned_instanced_toon);
+        skinned_instanced_toon_double_ = std::move(old_skinned_instanced_toon_double);
         shadow_pipeline_ = std::move(old_shadow);
         shadow_instanced_pipeline_ = std::move(old_shadow_instanced);
         sky_pipeline_ = std::move(old_sky);
@@ -4047,6 +4089,18 @@ void Renderer::createPipelines(rhi::Device& device, std::string_view shader_dir)
         skinned_pbr_double_ =
             device.createPipeline(make_skinned_desc(false, false, skinned_pbr_fragment));
 
+        // 蒙皮 Toon：此前蒙皮 Toon 复用 object.frag，色阶参数被地形 splat
+        // 分支误读导致整体发白；这里用真正的 toon.frag
+        const std::vector<std::byte> skinned_toon_fragment =
+            readBinaryFile(std::format("{}/toon.frag.spv", shader_dir));
+        skinned_toon_ = device.createPipeline(make_skinned_desc(true, false, skinned_toon_fragment));
+        skinned_toon_double_ =
+            device.createPipeline(make_skinned_desc(false, false, skinned_toon_fragment));
+        skinned_toon_transparent_ =
+            device.createPipeline(make_skinned_desc(false, true, skinned_toon_fragment));
+        skinned_toon_transparent_culled_ =
+            device.createPipeline(make_skinned_desc(true, true, skinned_toon_fragment));
+
         // Toon 蒙皮描边：蒙皮顶点 + 沿逆转置法线挤出，双面、不写深度
         {
             const std::vector<std::byte> outline_vertex = readBinaryFile(
@@ -4099,10 +4153,11 @@ void Renderer::createPipelines(rhi::Device& device, std::string_view shader_dir)
             {.location_ = 8, .offset_ = 32, .componentCount_ = 4, .binding_ = 1},
             {.location_ = 9, .offset_ = 48, .componentCount_ = 4, .binding_ = 1},
         };
-        const auto make_skinned_instanced_desc = [&](bool cull_back, bool transparent) {
+        const auto make_skinned_instanced_desc = [&](bool cull_back, bool transparent,
+                                                     const std::vector<std::byte>& fragment) {
             rhi::PipelineDesc desc{};
             desc.vertexShader_ = skinned_instanced_vertex;
-            desc.fragmentShader_ = skinned_fragment;
+            desc.fragmentShader_ = fragment;
             desc.vertexLayout_ = {
                 .stride_ = static_cast<std::uint32_t>(sizeof(SkinnedVertex)),
                 .attributes_ = skinned_instanced_attributes,
@@ -4121,9 +4176,14 @@ void Renderer::createPipelines(rhi::Device& device, std::string_view shader_dir)
             }
             return desc;
         };
-        skinned_instanced_ = device.createPipeline(make_skinned_instanced_desc(true, false));
+        skinned_instanced_ =
+            device.createPipeline(make_skinned_instanced_desc(true, false, skinned_fragment));
         skinned_instanced_double_ =
-            device.createPipeline(make_skinned_instanced_desc(false, false));
+            device.createPipeline(make_skinned_instanced_desc(false, false, skinned_fragment));
+        skinned_instanced_toon_ = device.createPipeline(
+            make_skinned_instanced_desc(true, false, skinned_toon_fragment));
+        skinned_instanced_toon_double_ = device.createPipeline(
+            make_skinned_instanced_desc(false, false, skinned_toon_fragment));
         ensureSkinnedInstanceCapacity(kInstanceCapacityInitial);
 
         // 蒙皮速度管线：skinned 顶点布局 + 当前/上一帧模型矩阵

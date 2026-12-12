@@ -650,6 +650,15 @@ target_compile_definitions(ow_instancing_demo PRIVATE
 )
 
 # 骨骼动画示例：glTF 蒙皮模型 + 关键帧动画 + GPU 蒙皮
+# MMD 模型查看器：PMX + VMD，Toon 渲染与形态键面板
+add_executable(ow_mmd_viewer examples/mmd_viewer/main.cpp)
+target_link_libraries(ow_mmd_viewer PRIVATE ow_engine ow_plugin_mmd imgui)
+target_compile_options(ow_mmd_viewer PRIVATE ${OW_WARNINGS})
+add_dependencies(ow_mmd_viewer ow_shaders)
+target_compile_definitions(ow_mmd_viewer PRIVATE
+    OW_SHADER_DIR="${OW_SHADER_DIR}"
+)
+
 add_executable(ow_skinned_demo examples/skinned_demo/main.cpp)
 target_link_libraries(ow_skinned_demo PRIVATE ow_engine imgui)
 target_compile_options(ow_skinned_demo PRIVATE ${OW_WARNINGS})
@@ -1560,6 +1569,16 @@ if(BUILD_TESTING)
     target_compile_options(test_nav_mesh PRIVATE ${OW_WARNINGS})
     target_include_directories(test_nav_mesh PRIVATE plugins/nav_mesh)
     ow_test(test_nav_mesh test_nav_mesh)
+
+    add_executable(test_skinned_toon tests/test_skinned_toon.cpp)
+    target_link_libraries(test_skinned_toon PRIVATE ow_engine)
+    target_compile_options(test_skinned_toon PRIVATE ${OW_WARNINGS})
+    add_dependencies(test_skinned_toon ow_shaders)
+    target_compile_definitions(test_skinned_toon PRIVATE
+        OW_SHADER_DIR="${OW_SHADER_DIR}"
+        OW_ASSET_DIR="${CMAKE_CURRENT_SOURCE_DIR}/examples/assets"
+    )
+    ow_test(test_skinned_toon test_skinned_toon)
 
     add_executable(test_mmd tests/test_mmd.cpp)
     target_link_libraries(test_mmd PRIVATE ow_engine ow_plugin_mmd)

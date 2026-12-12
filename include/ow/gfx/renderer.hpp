@@ -574,8 +574,12 @@ private:
     static constexpr std::uint32_t kDefaultShadowCascadeResolution = 2048;
     std::uint32_t shadow_cascade_resolution_ = kDefaultShadowCascadeResolution;
     std::uint32_t shadow_atlas_size_ = kDefaultShadowCascadeResolution * 2;
-    static constexpr std::uint32_t kMaxJoints = 256;
-    static constexpr std::uint32_t kJointSlotBytes = kMaxJoints * 64;
+    // 每蒙皮对象骨骼上限：1360 × 48B = 65280B（64/256 字节对齐，满足
+    // UNIFORM_BUFFER_DYNAMIC 偏移要求，且不超过 maxUniformBufferRange 65536）。
+    // 关节矩阵按 3x4 压缩上传（省去恒定的最后一行），MMD 模型常见的
+    // 500-1300 根骨骼可以放进单个槽。
+    static constexpr std::uint32_t kMaxJoints = 1360;
+    static constexpr std::uint32_t kJointSlotBytes = kMaxJoints * 48;
     // 关节槽：0..63 给场景/阴影 pass，64..127 给速度 pass（完全隔离）
     static constexpr std::uint32_t kSkinnedSlots = 128;
     static constexpr std::uint32_t kSceneSkinnedSlots = kSkinnedSlots / 2;
@@ -629,6 +633,13 @@ private:
     std::unique_ptr<rhi::Pipeline> skinned_instanced_double_;
     std::unique_ptr<rhi::Pipeline> skinned_pbr_;
     std::unique_ptr<rhi::Pipeline> skinned_pbr_double_;
+    // 蒙皮 Toon 管线（skinned.vert + toon.frag）：色阶/边缘光与普通网格一致
+    std::unique_ptr<rhi::Pipeline> skinned_toon_;
+    std::unique_ptr<rhi::Pipeline> skinned_toon_double_;
+    std::unique_ptr<rhi::Pipeline> skinned_toon_transparent_;
+    std::unique_ptr<rhi::Pipeline> skinned_toon_transparent_culled_;
+    std::unique_ptr<rhi::Pipeline> skinned_instanced_toon_;
+    std::unique_ptr<rhi::Pipeline> skinned_instanced_toon_double_;
     std::vector<std::unique_ptr<rhi::Buffer>> skinned_instance_buffers_;
     std::uint32_t skinned_instance_capacity_ = 0;
     std::vector<glm::mat4> skinned_instance_matrices_;
@@ -653,6 +664,8 @@ private:
     std::vector<bool> shadow_item_in_batch_;
     std::unordered_set<Mesh*> shadow_instanced_meshes_;
     std::vector<glm::mat4> joint_scratch_;
+    // 3x4 压缩后的关节上传缓冲（每骨骼 3 个 vec4）
+    std::vector<glm::vec4> joint_upload_;
     bool environment_set_ = false;
     glm::mat4 light_view_projection_{1.0f};  // 阴影 pass 当前级联矩阵（临时）
     std::array<glm::mat4, kCascadeCount> cascade_matrices_{};

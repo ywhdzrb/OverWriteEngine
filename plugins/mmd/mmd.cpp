@@ -293,8 +293,11 @@ PmxModel parsePmx(std::span<const std::byte> bytes) {
     (void)morph_index_size;
 
     PmxModel model;
-    readPmxString(reader, text_encoding);  // 模型名
-    readPmxString(reader, text_encoding);  // 注释
+    // 头部四个字符串：模型名（本地/英文）、注释（本地/英文）
+    readPmxString(reader, text_encoding);
+    readPmxString(reader, text_encoding);
+    readPmxString(reader, text_encoding);
+    readPmxString(reader, text_encoding);
 
     const std::int32_t vertex_count = reader.i32();
     if (vertex_count < 0) {
@@ -411,7 +414,7 @@ PmxModel parsePmx(std::span<const std::byte> bytes) {
         if (toon_reference == 0) {
             readIndex(reader, texture_index_size);  // 纹理 toon，不导入
         } else {
-            reader.f32();  // 内置 toon 编号
+            reader.u8();  // 内置 toon 编号（1 字节，不是 float）
         }
         readPmxString(reader, text_encoding);  // 备注
         material.surface_count_ = reader.i32();
@@ -434,22 +437,38 @@ PmxModel parsePmx(std::span<const std::byte> bytes) {
         bone.parent_ = readIndex(reader, bone_index_size);
         reader.i32();                            // 变形层级
         const std::uint16_t flags = reader.u16();
-        reader.vec3();                           // 尾端位置
-        if ((flags & (1U << 6)) != 0 || (flags & (1U << 7)) != 0) {
-            readIndex(reader, bone_index_size);  // 继承父
-            reader.f32();                        // 继承比例
+        // flags bit0：尾端是骨骼索引；否则是尾端位置 vec3
+        if ((flags & 0x0001U) != 0) {
+            readIndex(reader, bone_index_size);
+        } else {
+            reader.vec3();
         }
-        if ((flags & (1U << 8)) != 0) {
+        // 官方 PMX 位定义：0x0080 付与、0x0100 付与旋转、0x0200 付与移动
+        // （各一组父索引 + 比例；mmd_tool 等导出器在 2.0 文件里也用 0x0100）、
+        // 0x0400 固定轴、0x0800 局部轴（X/Z 各 vec3）、0x2000 外部父键。
+        if ((flags & 0x0080U) != 0) {
+            readIndex(reader, bone_index_size);
+            reader.f32();
+        }
+        if ((flags & 0x0100U) != 0) {
+            readIndex(reader, bone_index_size);
+            reader.f32();
+        }
+        if ((flags & 0x0200U) != 0) {
+            readIndex(reader, bone_index_size);
+            reader.f32();
+        }
+        if ((flags & 0x0400U) != 0) {
             reader.vec3();                       // 固定轴
         }
-        if ((flags & (1U << 9)) != 0) {
+        if ((flags & 0x0800U) != 0) {
             reader.vec3();                       // 局部 X 轴
             reader.vec3();                       // 局部 Z 轴
         }
-        if ((flags & (1U << 11)) != 0) {
+        if ((flags & 0x2000U) != 0) {
             reader.i32();                        // 外部父键
         }
-        if ((flags & (1U << 5)) != 0) {          // IK 数据
+        if ((flags & 0x0020U) != 0) {            // IK 数据
             readIndex(reader, bone_index_size);  // 目标骨骼
             reader.i32();                        // 迭代次数
             reader.f32();                        // 角度限制

@@ -28,8 +28,8 @@ void requireSuccess(VkResult result, const char* operation) {
 }
 
 // GPU 蒙皮：每角色关节矩阵槽位（64 字节矩阵 × 256 骨骼），与 skinned.vert 的数组容量一致
-constexpr std::uint32_t kMaxJoints = 256;
-constexpr std::uint32_t kJointSlotBytes = kMaxJoints * 64;
+constexpr std::uint32_t kMaxJoints = 1360;
+constexpr std::uint32_t kJointSlotBytes = kMaxJoints * 48;
 
 struct RawBuffer {
     VkBuffer buffer_ = VK_NULL_HANDLE;
@@ -3136,12 +3136,12 @@ private:
     void createDefaultJointBuffer() {
         // 全单位矩阵占位：非蒙皮管线不读 set0 binding1，占位保证描述符始终有效
         std::vector<std::byte> identity(kJointSlotBytes);
+        // 3x4 压缩布局：每骨骼 3 个 vec4 行，单位矩阵只有行内对角元
         for (std::uint32_t joint = 0; joint < kMaxJoints; ++joint) {
-            auto* matrix = reinterpret_cast<float*>(identity.data() + joint * 64);
-            matrix[0] = 1.0f;
-            matrix[5] = 1.0f;
-            matrix[10] = 1.0f;
-            matrix[15] = 1.0f;
+            auto* rows = reinterpret_cast<float*>(identity.data() + joint * 48);
+            rows[0] = 1.0f;
+            rows[5] = 1.0f;
+            rows[10] = 1.0f;
         }
         BufferDesc desc{};
         desc.usage_ = BufferUsage::Uniform;

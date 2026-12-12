@@ -27,9 +27,23 @@ layout(set = 0, binding = 0) uniform FrameUniforms {
     mat4 previous_view_projection;
 } frame;
 
+// 3x4 压缩关节：每骨骼 3 个 vec4 行（48 字节），64KB 槽容纳 1360 骨骼；
+// 容量与 C++ 侧 kJointSlotBytes 一致。
 layout(set = 0, binding = 1) uniform JointUniforms {
-    mat4 joints[256];
+    vec4 joints[4080];
 } joint_uniforms;
+
+// 由三个行向量重组骨骼矩阵（最后一行恒为 0,0,0,1）
+mat4 jointMatrix(int index) {
+    const int base = index * 3;
+    const vec4 row0 = joint_uniforms.joints[base];
+    const vec4 row1 = joint_uniforms.joints[base + 1];
+    const vec4 row2 = joint_uniforms.joints[base + 2];
+    return mat4(vec4(row0.x, row1.x, row2.x, 0.0),
+                vec4(row0.y, row1.y, row2.y, 0.0),
+                vec4(row0.z, row1.z, row2.z, 0.0),
+                vec4(row0.w, row1.w, row2.w, 1.0));
+}
 
 layout(push_constant) uniform PushConstants {
     mat4 current_model;
@@ -39,10 +53,10 @@ layout(push_constant) uniform PushConstants {
 layout(location = 0) out vec2 out_velocity;
 
 void main() {
-    const mat4 skin = in_weights.x * joint_uniforms.joints[in_joints.x] +
-                      in_weights.y * joint_uniforms.joints[in_joints.y] +
-                      in_weights.z * joint_uniforms.joints[in_joints.z] +
-                      in_weights.w * joint_uniforms.joints[in_joints.w];
+    const mat4 skin = in_weights.x * jointMatrix(int(in_joints.x)) +
+                      in_weights.y * jointMatrix(int(in_joints.y)) +
+                      in_weights.z * jointMatrix(int(in_joints.z)) +
+                      in_weights.w * jointMatrix(int(in_joints.w));
     const vec4 local = skin * vec4(in_position, 1.0);
     const vec4 current_clip = frame.view_projection * pc.current_model * local;
     const vec4 previous_clip = frame.previous_view_projection * pc.previous_model * local;

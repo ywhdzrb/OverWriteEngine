@@ -20,6 +20,8 @@
 ./build/ow_tech_tour           # 第一人称技术漫游：塔/回廊/物理/材质球 + 世界 GI
 ./build/ow_streaming_demo      # 场景流送：49 个分块按距离加载/卸载
 ./build/ow_skinned_demo        # 骨骼动画：多模型、剪辑切换、实例化蒙皮
+./build/ow_mmd_viewer --model <model.pmx> [--motion <motion.vmd>]
+                               # MMD 模型查看：PMX+VMD、Toon 渲染、形态键面板
 ./build/ow_instancing_demo     # 实例化与热重载：大批实例 + 纹理/网格/着色器运行时替换
 ./build/ow_editor_demo         # 场景编辑器：gizmo、多选、撤销栈、资源浏览器、存读
 ./build/ow_bench_perf          # CPU 侧基准（场景遍历/组件查询/SPH/Surface Nets）
