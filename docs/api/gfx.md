@@ -197,8 +197,13 @@ mat->shading_ = ow::gfx::ShadingModel::Pbr;
 | `emissive_factor_` | (1,1,1) | 乘在 `emissive_` 上的线性 HDR 因子（glTF emissiveFactor × strength） |
 | `emission_` | (0,0,0) | 无贴图时的自发光颜色，同时作为 SDF/GI 的代表色 |
 | `rim_ / toon_steps_` | 0.6 / 3 | Toon 边缘光与色阶数 |
+| `outline_width_` | 0.004 | Toon 几何描边宽度（屏幕高度比例，与相机距离无关；1080p 下约 4px） |
 
 `transparent()` 返回 `alpha_ < 0.999`。
+
+Toon 材质的几何描边是 inverted hull：先画沿法线外扩的深色外壳，本体随后覆盖内部。
+外扩在裁剪空间按屏幕方向偏移（`outline_width_ × clip.w`），描边像素宽度不随相机距离
+变化；MMD 的 edge size 可映射到该值。
 
 ## 网格组件
 

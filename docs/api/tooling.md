@@ -153,4 +153,5 @@ if (auto morph = mmd::buildMorphClip(motion, model)) {
 - 骨架按拓扑序重排（parent < index），顶点权重索引同步重映射；支持 BDEF1/BDEF2/BDEF4/QDEF，SDEF 按 BDEF2 处理（球体参数忽略）。
 - 按材质 `surface_count` 拆分 parts；每个 part 的形态键与 `model.vertex_morphs_` 顺序一致（无影响顶点的形态键为零偏移占位），同一个 `MorphClip` 可对全部 parts 采样。
 - VMD 固定 30fps，忽略贝塞尔插值曲线；无关键帧的骨骼生成 rest 常量通道，避免采样塌到原点。
-- 不导入 IK、物理刚体/关节与显示帧。材质纹理按 `PmxMaterial::texture_index_` 映射 `PmxModel::texture_paths_`，用 `gfx::loadImageFile` 加载。
+- 不导入 IK、物理刚体/关节与显示帧。材质纹理按 `PmxMaterial::texture_index_` 映射 `PmxModel::texture_paths_`，用 `gfx::loadImageFile` 加载；`edge_size_` 可映射到 `Material::outline_width_`（屏幕高度比例）。
+- 完整示例见 [示例与性能](../examples.md) 的 `ow_mmd_viewer`（PMX+VMD、纹理、形态键面板、描边）。

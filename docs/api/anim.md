@@ -120,7 +120,7 @@ entity->add<ow::gfx::SkinnedMeshComponent>(component);
 | `SkinnedVertex` | 位置/法线/UV/颜色 + 4 关节索引与权重，80 字节 |
 | `SkeletalModel` | `parts_` + 主 `skeleton_`/`clips_` + `skins_`（每 skin 的骨架/动画） |
 | `SkinnedPart::skin_index_` | 该网格块所属的 skin |
-| `loadSkeletalModel(path)` | glTF/GLB/FBX；无 skin 抛异常 |
+| `loadSkeletalModel(path)` | glTF/GLB/FBX；无 skin 抛异常。MMD 的 PMX 经 `ow_plugin_mmd` 转换（见 [工具与插件](tooling.md) 的 MMD 导入插件） |
 | `SkinnedMesh::create(device, part)` | 上传 GPU 资源 |
 
 骨骼模型的 `part.material_` 与静态模型一致：glTF 读取 base color/normal/ORM/AO/emissive
@@ -137,3 +137,5 @@ rest 常量填充）；`Animator` 的骨骼数必须与所选 skin 骨架一致�
 `SkinnedMeshComponent` 的 `animator_` 为空时渲染 rest 姿态；`pose_override_` 优先于 animator，用于状态机合成姿态。`model_` 必须比 mesh/animator 活得久，共享指针保证。
 
 渲染器为每个蒙皮实体维护关节槽，按骨架+skin+剪辑+时间量化共享槽位；淡化中的实例不共享。
+单对象骨骼上限 1360（关节矩阵按 3x4 压缩上传，48 字节/骨骼，单个 64KB UBO 槽）；超出时
+该实例跳过并记录警告。Toon 材质的蒙皮走独立 toon.frag 管线，色阶与边缘光和普通网格一致。

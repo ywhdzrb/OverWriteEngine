@@ -12,12 +12,18 @@
   可用 `loadGltfMorphClips` + `anim::MorphClip` + `anim::MorphPlayer` 采样，
   再把权重传给网格；
   FBX blend shapes 的多 keyframe 通道按 target_weight 分段插值
-  （`setMorphChannelWeights`），超出权重轴两端夹到端点形状
+  （`setMorphChannelWeights`），超出权重轴两端夹到端点形状。
+  MMD 的 PMX/VMD 经 `ow_plugin_mmd` 解析：SDEF 按 BDEF2 处理（球体参数不参与），
+  IK、物理刚体/关节、显示帧不导入，非顶点形态键跳过；VMD 固定 30fps、忽略
+  贝塞尔插值曲线，无关键帧的骨骼生成 rest 常量通道
 - 渲染：三种着色模型共用同一套光照与透明管线；天空按方向采样 equirect HDRI，IBL 反射
   全局环境和 cube 探针都用 6 级 GGX 预过滤；CSM 默认覆盖 80m，
   远处不投影，阴影 pass 有 alpha test 与 LOD；点光/聚光最多 16 盏，可选 SDF 软阴影
   （近似，alpha 卡片不参与）；Toon 用
-  inverted hull 几何描边；透明按包围盒中心从远到近排序，普通单物体、透明实例化
+  inverted hull 几何描边，宽度是屏幕高度比例（`Material::outline_width_`，与
+  相机距离无关，1080p 下 0.004 约 4px）；蒙皮单对象骨骼上限 1360（关节矩阵
+  3x4 压缩上传，48 字节/骨骼，单个 64KB UBO 槽），Toon 蒙皮走独立 toon.frag
+  管线；透明按包围盒中心从远到近排序，普通单物体、透明实例化
   区段与透明蒙皮统一参与排序（实例化组作为整体，组内近似降序）；普通透明网格
   按三角形中心逐三角排序，消除网格内部层内伪影（无固定索引上限，成本随三角形数
   增长，超大网格建议拆分）；透明实例化组/蒙皮仍按整体顺序，粒子在透明之后单独
