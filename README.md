@@ -83,8 +83,6 @@ target_link_libraries(my_game PRIVATE OverWriteEngine::engine)
 | [插件系统](docs/plugin_system.md) | 插件接入与生命周期 |
 | [作为 SDK 使用](docs/sdk.md) | 安装、`find_package`、模板 |
 | [已知边界](docs/limitations.md) | 当前实现的限制 |
-| [2D 与 UI 路线图](docs/roadmap.md) | 2D-A/UI-A/2D-B 已实现，剩余阶段计划 |
-| [发行路线图](docs/shipping_roadmap.md) | 外部开发者发行闭环 |
 | [GPU 显存验证](docs/gpu_memory_verification.md) | 显存外部测量方法 |
 
 ## 许可证与贡献
