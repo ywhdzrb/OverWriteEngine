@@ -5,8 +5,8 @@
 <h1 align="center">OverWriteEngine</h1>
 
 <p align="center">
-  Linux / Wayland 优先的 C++20 游戏引擎<br>
-  渲染、物理、动画、资产管线与发行工具
+  一个在linux / wayland下的游戏引擎～ (∠・ω< )⌒★<br>
+  <sub>你说的对，但是《OverWriteEngine》是由 ywhdzrb 自主研发的一款以 Linux / Wayland 为优先目标的全新 C++20 游戏引擎。引擎构建在一个被称作「Wayland」的显示协议之上，在这里，被引擎选中的开发者将被授予「Vulkan RHI」，导引渲染与计算之力。你将扮演一位名为「引擎开发者」的神秘角色，在自由的构建与调试中邂逅性格各异、能力独特的插件们——物理、水体、NPR 渲染、SDF GI——和它们一起击败帧率瓶颈，找回失散的 Linux 游戏开发体验；同时，逐步发掘「OverWriteEngine」的真相。</sub>
 </p>
 
 <p align="center">
