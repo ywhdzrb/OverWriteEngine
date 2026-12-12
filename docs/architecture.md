@@ -5,8 +5,9 @@
 - 语言与构建：C++20、CMake 3.28+、Ninja、Clang 或 GCC
 - 平台：SDL3，Wayland 优先，X11 可用
 - 图形：Vulkan 1.3 动态渲染，自研 RHI，GLSL 经 `glslc` 编译为 SPIR-V
-- 第三方库（`third_party/`）：Jolt Physics、Dear ImGui、Lua 5.4、sol2、stb_image、
-  tinyobjloader、cgltf、ufbx、meshoptimizer、bc7enc、miniaudio、nlohmann/json
+- 第三方库（`third_party/`）：Jolt Physics、Dear ImGui、Lua 5.4、sol2、stb（image/
+  truetype）、tinyobjloader、cgltf、ufbx、meshoptimizer、bc7enc、miniaudio、
+  nlohmann/json、tinyexr、Basis Universal（KTX2 转码）、zstd（KTX2 解压）
 
 ## 分层
 
@@ -17,6 +18,7 @@ examples/ plugins/            玩法、演示、编辑工具
 gfx/                         窗口、相机、网格、材质、2D 精灵、渲染器、流送、SDF/GI、后处理
         │
         ├── anim/            骨骼、剪辑、动画器、状态机、根运动
+        ├── ui/              控件树、字体与 2D 文本
         ├── physics/         Jolt 封装（刚体/约束/查询/角色）
         ├── audio/           miniaudio
         ├── script/          Lua + sol2
@@ -39,12 +41,13 @@ rhi/     Device/Buffer/Texture/RenderTarget/Pipeline/CommandList
 
 ```text
 include/ow/        引擎公共头（log / life / task / input / rhi / gfx / scene / asset /
-                   anim / physics / audio / script / debug / editor / plugin）
+                   anim / physics / audio / script / debug / editor / ui / plugin）
 src/               引擎实现
 plugins/           内置插件（物理：physics / physics_joints / physics_sensor /
                    physics_character / physics_ragdoll / physics_fracture /
                    physics_vehicle / physics_buoyancy；渲染：render_pbr / render_npr；
-                   water / spin / webview / raytrace / gpu_sort / nav_grid / mmd）
+                   water / spin / webview / raytrace / gpu_sort / nav_grid / nav_mesh /
+                   mmd）
 examples/          示例与示例资产
 shaders/           GLSL 着色器（构建期编译为 SPIR-V）
 tests/             自检（CTest，CPU 逻辑 + GPU 像素回读）

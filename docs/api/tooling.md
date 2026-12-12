@@ -155,3 +155,72 @@ if (auto morph = mmd::buildMorphClip(motion, model)) {
 - VMD 固定 30fps，忽略贝塞尔插值曲线；无关键帧的骨骼生成 rest 常量通道，避免采样塌到原点。
 - 不导入 IK、物理刚体/关节与显示帧。材质纹理按 `PmxMaterial::texture_index_` 映射 `PmxModel::texture_paths_`，用 `gfx::loadImageFile` 加载；`edge_size_` 可映射到 `Material::outline_width_`（屏幕高度比例）。
 - 完整示例见 [示例与性能](../examples.md) 的 `ow_mmd_viewer`（PMX+VMD、纹理、形态键面板、描边）。
+
+## 水体插件
+
+`ow_plugin_water`（`plugins/water`）：PBF（Position Based Fluids）粒子流体 +
+Surface Nets 等值面网格，纯 CPU 模拟与重建。
+
+```cpp
+water_plugin::Water water;
+water_plugin::initializeWater(water, device);          // 创建固定容量渲染网格
+water_plugin::resetParticles(water);                   // 按 spawn_center 重排粒子
+water_plugin::stepWater(water, 1.0f / 60.0f);          // 模拟一步（世界坐标）
+water_plugin::updateBuoyancy(water, physics_world, dt); // 给刚体施加浮力
+if (water_plugin::isUnderwater(water, point, margin)) { /* 角色游泳 */ }
+entity->add<water_plugin::Water>(std::move(water));    // 网格经 MeshComponent 绘制
+```
+
+粒子在世界坐标模拟（实体保持原点）；间距、核半径、粘性、重力、边界与等值面阈值都在
+`Water` 组件上。`water_demo` 演示角色在池中游泳。
+
+## WebView 插件
+
+`ow_plugin_webview`（`plugins/webview`）：WebKitGTK 离屏渲染到引擎纹理。
+
+```cpp
+webview::WebView view(device, 1280, 720);
+view.loadUrl("https://example.com");   // 或 loadHtml(html, base_uri)
+view.update();                         // 主线程每帧上传新快照
+view.texture()->rhiTexture();          // 作为材质/ImGui 图像使用
+```
+
+- 构造时启动共享 GTK 线程，全部 WebKit 操作在该线程；多个 WebView 共享。
+- 默认 10fps 快照刷新（`setRefreshInterval`），`update()` 上传纹理。
+- 输入注入：`click`、`sendKey`（ASCII 白名单）、`scroll`、`drag`（合成鼠标序列，
+  不触发原生 HTML5 拖放）、`imeCompose`（合成 composition 事件，不接管系统输入法）。
+- 依赖系统 webkit2gtk-4.1，缺失时插件不构建；`available()` 报告可用性。
+
+## CPU 路径追踪插件
+
+`ow_plugin_raytrace`（`plugins/raytrace`）：场景三角形 BVH + 渐进路径追踪，
+输出 Rgba16Float 辐射度（`linear_output_`）或 RGBA8 预览。
+
+```cpp
+raytrace::RayTracer tracer(device, {.width_ = 640, .height_ = 360,
+                                    .linear_output_ = true});
+tracer.build(scene);
+tracer.render(camera, 4);              // 每帧累积；相机变化自动清空历史
+renderer.setGiTexture(tracer.texture()->rhiTexture());
+```
+
+离线预览用途：只取网格基础色（不采样贴图），不处理蒙皮/粒子/透明，不参与主渲染管线。
+
+## GPU 深度排序插件
+
+`ow_plugin_gpu_sort`（`plugins/gpu_sort`）：计算着色器 bitonic sort（≤2048 元素）。
+
+```cpp
+gpu_sort::DepthSorter sorter(device, 2048);
+sorter.sort(depths, /*descending=*/true, indices);   // 同步：内部提交并等待
+// 帧内：sorter.record(commands, depths, true) + waitIdle 后 readback
+renderer.setTransparentSorter(&gpu_sorter);          // GpuTransparentSorter 适配器
+```
+
+`GpuTransparentSorter` 同步排序并把结果交给 Renderer 的透明单元排序；单元数超过容量时
+回退 CPU 排序。资源须早于 Device 销毁。
+
+## 旋转插件
+
+`ow_plugin_spin`（`plugins/spin`）：`spin_plugin::SpinComponent` 每帧按
+`angular_velocity_`（方向为轴、模长为弧度/秒）累积旋转，组件可序列化。

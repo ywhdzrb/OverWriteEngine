@@ -34,6 +34,7 @@ string view 实现版权归 Serge A. Zaitsev，MIT。
 | Vulkan Loader / Headers | Apache-2.0 | 图形后端 |
 | OpenGL Mathematics (GLM) | MIT | 数学类型 |
 | zlib | zlib | 压缩 |
+| zstd（可选） | BSD-3-Clause | KTX2 的 Zstd 超压缩解压（Basis 转码）；缺失时只支持无 Zstd 的 KTX2 |
 | WebKitGTK 4.1（可选） | LGPL-2.1-or-later | WebView 插件；缺失时不构建 |
 | Noto Sans CJK（可选） | SIL OFL-1.1 | 调试 UI 运行时从系统加载字体；随游戏分发字体文件时需遵守 OFL |
 

@@ -116,6 +116,11 @@ GI pass 与世界 GI 纹理已创建、验证层零错误。
 `ow_terrain_demo`：高度图分块地形（EXR/8-bit 导入）+ LOD 与裙边，抖动网格植被与
 风摆，静态 HeightField 碰撞。支持运行时笔刷编辑与脏区重建。
 
+`ow_mmd_viewer --model <model.pmx> [--motion <motion.vmd>]`：MMD 模型查看器。按 PMX
+内相对路径加载纹理，Toon 材质 + 屏幕空间固定宽度描边；面板列出前 16 个形态键滑条，
+提供 VMD 时自动播放骨骼与形态键动画（可切回手动）。左键拖动旋转、滚轮缩放、空格
+暂停、Esc 退出；`--spin` 缓慢自转，`--scale` 覆盖单位缩放（默认 0.08）。
+
 示例都支持：
 
 - `--frames N`：渲染 N 帧后自动退出（用于冒烟验证）
