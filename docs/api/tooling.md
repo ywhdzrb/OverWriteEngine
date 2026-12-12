@@ -132,3 +132,25 @@ std::vector<nav_mesh::Triangle> triangles = /* 世界坐标 XZ 三角形 */;
 mesh.addChunk(0, triangles);
 const std::vector<glm::vec2> path = mesh.findPath(start_xz, end_xz);
 ```
+
+## MMD 导入插件
+
+`ow_plugin_mmd`（`plugins/mmd`）把 PMX 模型与 VMD 动作转换为引擎数据，纯 CPU：
+
+```cpp
+const mmd::PmxModel model = mmd::loadPmxFile("model.pmx");
+ow::gfx::SkeletalModel skeletal = mmd::buildSkeletalModel(model);  // scale 默认 0.08
+const mmd::VmdMotion motion = mmd::loadVmdFile("motion.vmd");
+if (auto clip = mmd::buildAnimationClip(motion, skeletal.skeleton_)) {
+    animator.play(&*clip);
+}
+if (auto morph = mmd::buildMorphClip(motion, model)) {
+    // MorphClip 的 target 顺序与 part.morphs_ 一致，可对全部 parts 采样
+}
+```
+
+- 坐标从 MMD 左手系镜像到引擎右手系（位置/法线/位移的 z 取反，旋转四元数 z 分量取反），`BuildOptions::scale_` 控制单位缩放。
+- 骨架按拓扑序重排（parent < index），顶点权重索引同步重映射；支持 BDEF1/BDEF2/BDEF4/QDEF，SDEF 按 BDEF2 处理（球体参数忽略）。
+- 按材质 `surface_count` 拆分 parts；每个 part 的形态键与 `model.vertex_morphs_` 顺序一致（无影响顶点的形态键为零偏移占位），同一个 `MorphClip` 可对全部 parts 采样。
+- VMD 固定 30fps，忽略贝塞尔插值曲线；无关键帧的骨骼生成 rest 常量通道，避免采样塌到原点。
+- 不导入 IK、物理刚体/关节与显示帧。材质纹理按 `PmxMaterial::texture_index_` 映射 `PmxModel::texture_paths_`，用 `gfx::loadImageFile` 加载。

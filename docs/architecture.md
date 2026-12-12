@@ -44,7 +44,7 @@ src/               引擎实现
 plugins/           内置插件（物理：physics / physics_joints / physics_sensor /
                    physics_character / physics_ragdoll / physics_fracture /
                    physics_vehicle / physics_buoyancy；渲染：render_pbr / render_npr；
-                   water / spin / webview / raytrace / gpu_sort / nav_grid）
+                   water / spin / webview / raytrace / gpu_sort / nav_grid / mmd）
 examples/          示例与示例资产
 shaders/           GLSL 着色器（构建期编译为 SPIR-V）
 tests/             自检（CTest，CPU 逻辑 + GPU 像素回读）

@@ -34,6 +34,10 @@
 - 植被：`GpuGrass` 实例化草渲染（交叉草叶、顶点风摆、高度渐变、视距/哈希
   密度剔除、单面低模 LOD、草叶贴图 alpha cutout、独立低模网格按距离切换，
   主网格与低模两次 draw 共用实例缓冲）。
+- 插件：MMD 导入（`ow_plugin_mmd`）：PMX 2.0/2.1 顶点/材质/骨骼/顶点形态键与
+  VMD 2.0 骨骼/形态键轨道解析，转换为 `gfx::SkeletalModel`、
+  `anim::AnimationClip`、`anim::MorphClip`；左手系镜像、骨架拓扑排序、
+  BDEF1/2/4/QDEF/SDEF 权重。
 - 渲染：虚拟几何簇级简化索引（`buildMeshClusters` 可选 `lod_indices`，
   meshoptimizer 逐簇生成；`Renderer::setClusterLodDistance` 在 CPU 逐簇与
   GPU compute 剔除路径都按相机距离切换，GPU 路径使用 mesh 索引 + LOD 索引

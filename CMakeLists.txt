@@ -463,6 +463,11 @@ ow_add_plugin(ow_plugin_nav_grid
     SOURCES plugins/nav_grid/nav_grid.cpp
     INCLUDE_DIRS plugins/nav_grid)
 
+# MMD 资产导入：PMX 模型与 VMD 动作解析（纯 CPU 数据接口）
+ow_add_plugin(ow_plugin_mmd
+    SOURCES plugins/mmd/mmd.cpp plugins/mmd/mmd_plugin.cpp
+    INCLUDE_DIRS plugins/mmd)
+
 # 多边形导航：三角形单元 + 共享边邻接 + A* + 漏斗平滑（支持分块流式）
 ow_add_plugin(ow_plugin_nav_mesh
     SOURCES plugins/nav_mesh/nav_mesh.cpp
@@ -1555,6 +1560,11 @@ if(BUILD_TESTING)
     target_compile_options(test_nav_mesh PRIVATE ${OW_WARNINGS})
     target_include_directories(test_nav_mesh PRIVATE plugins/nav_mesh)
     ow_test(test_nav_mesh test_nav_mesh)
+
+    add_executable(test_mmd tests/test_mmd.cpp)
+    target_link_libraries(test_mmd PRIVATE ow_engine ow_plugin_mmd)
+    target_compile_options(test_mmd PRIVATE ${OW_WARNINGS})
+    ow_test(test_mmd test_mmd)
 
     add_executable(test_nav_grid tests/test_nav_grid.cpp)
     target_link_libraries(test_nav_grid PRIVATE ow_engine ow_plugin_nav_grid)
